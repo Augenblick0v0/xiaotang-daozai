@@ -68,7 +68,11 @@ pub const BAR_H_MIN: f32 = 4.5;
 /// 撑开量平分到两侧，所以这里约等于「角标宽度 × 2」。
 pub(crate) const ISLAND_BADGE_W: f32 = 96.0;
 /// 只画进度环（不开速度）时的撑开量。
-pub(crate) const ISLAND_BADGE_RING_W: f32 = 24.0;
+pub(crate) const ISLAND_BADGE_GAP: f32 = 8.0;
+/// 进度环半径：药丸里只放得下这么小一个环，够看出「大概到哪了」。
+pub(crate) const ISLAND_BADGE_RING_R: f32 = 5.5;
+/// 环本身 + 环与文字之间的空隙，预留宽度按这一段另加。
+pub(crate) const ISLAND_BADGE_RING_W: f32 = 20.0;
 /// 只画速度文字（不开进度环）时的撑开量：省掉环占的 11 点，字照旧放得下。
 pub(crate) const ISLAND_BADGE_TEXT_W: f32 = 64.0;
 pub const FLARE: f32 = 17.6; // 顶部外翻肩宽
@@ -2401,21 +2405,30 @@ impl App {
     /// 药丸平时只包住常驻内容（左右各 16 点），所以留的位置要按角标宽度加倍（平分到两侧）。
     fn island_badge_reserve(&self)->f32 {
         if self.open || self.effective_minimal() {return 0.0;}
+        // 只按「这一帧真的要画什么」预留：速度文字按字符数估宽，进度环另算一段。
         let Some(badge)=self.island_badge() else {return 0.0;};
-        // 两个来源各受自己的开关管：AI 任务看 `task_island_*`，下载看 `download_island_speed`
-        //（下载的进度环没有单独开关——读到真实百分比就该画出来）。
-        let (want_speed,want_ring)=match badge.rate_unit {
-            crate::task_ui::BadgeUnit::Tokens=>(self.settings.task_island_speed,self.settings.task_island_progress),
-            crate::task_ui::BadgeUnit::Bytes=>(self.settings.download_island_speed,true),
-        };
-        let ring=badge.progress.is_some()&&want_ring;
-        let speed=badge.rate>0.0&&want_speed;
-        match (ring,speed) {
-            (true,true)=>ISLAND_BADGE_W,
-            (false,true)=>ISLAND_BADGE_TEXT_W,
-            (true,false)=>ISLAND_BADGE_RING_W,
-            (false,false)=>0.0,
+        let mut w=0.0;
+        if let Some(text)=badge.text() {
+            w+=text.chars().count() as f32 * 5.2;
         }
+        if badge.progress.is_some() {
+            w+=ISLAND_BADGE_RING_W;
+        }
+        if w<=0.0 {return 0.0;}
+        // 只多留「这一段字/环 + 一点边距」，再多就只是白边了。
+        w + ISLAND_BADGE_GAP
+    }
+    /// 角标只占药丸一侧，而药丸是按预留宽度**对称**撑开的：常驻内容必须整体挪半个
+    /// 预留宽度，否则留在原位的那几件（天气徽标、额度环、宠物、音乐条、铃铛、专注条）
+    /// 会跟挪过的电池/时钟互相压——这就是「☀19° 压在 11:19 上」的成因。
+    pub(crate) fn island_badge_shift(&self)->f32 {
+        if self.open || self.effective_minimal() {return 0.0;}
+        // 与绘制同口径：歌词/通知占着药丸、或弹的是 HUD 提醒时不画角标，也就不挪。
+        if self.island_lyrics_active() || self.notice.is_some() {return 0.0;}
+        if self.hud_notice.as_ref().is_some_and(|a|a.is_hud()) {return 0.0;}
+        let half=self.island_badge_reserve()/2.0;
+        if half<=0.0 {return 0.0;}
+        if self.settings.task_badge_side==1 {-half} else {half}
     }
     /// 自检用：现在岛上有没有正在显示的「会话完成」横幅。
     pub fn task_banner_shown(&self)->bool {self.task_banner.is_some()}
@@ -4307,15 +4320,17 @@ impl App {
             && !self.island_ticker_active()
             && self.notice.is_none()
             && !self.hud_notice.as_ref().is_some_and(|a| a.is_hud());
-        let badge_visible = !self.open && !self.effective_minimal() && badge_quiet && self.island_badge_reserve() > 0.0;
+        // 展开以后顶栏是「日期 + 时钟」那一套，收起态角标必须退场，否则会压到日期上。
+        let badge = if badge_quiet && !self.open && !self.effective_minimal() { self.island_badge() } else { None };
         let badge_side_right = self.settings.task_badge_side == 1;
         // 药丸起点布局
         let has_music=self.media.is_music();
         let layout=self.resident.current();
         // 角标占左侧（或右侧）那一段，把常驻内容整体往反方向挪半个预留宽度，
         // 这样药丸两端的边距才一样宽，不会一边贴着图标、一边空一大块。
-        let badge_shift = if badge_visible {let half=self.island_badge_reserve()/2.0; if badge_side_right {-half} else {half}} else {0.0};
+        let badge_shift = if badge.is_some() {self.island_badge_shift()} else {0.0};
         let pill_cx = local_cx + badge_shift;
+        let pill_w = layout.width + self.island_badge_reserve();
         let pb=(pill_cx+layout.x[bar::BATTERY].unwrap_or(0.0),15.0);
         let pcx=layout.x[bar::CLOCK].map_or(hc,|x|{
             let width=if resident_day.is_some(){layout.widths[bar::CLOCK]}else{
@@ -4341,68 +4356,37 @@ impl App {
         if a_head > 0.0 {
             paint::clock(&base.faded(a_head),cpos.0,cpos.1-0.5,&clock,size::CLOCK*fit);
         }
-        // 收起态岛角标：`[环][速度]`。
-        // 谁先来：正在跑的下载（字节/秒）压过 AI 任务（token/秒），两者共用这一处版式，
-        // 单位由 `rate_unit` 决定。只在收起、非极简、对应设置打开时画；
-        // 展开后任务页/下载页本身有更完整的呈现。
-        // 歌词/字幕占着药丸（它们比常驻内容宽得多）时不画：那会儿药丸里是封面和文字，
-        // 角标压上去只会糊成一片，等滚动条退场自然就回来了。
-        let badge_quiet = lyric_alpha <= 0.003
-            && !self.island_ticker_active()
-            && self.notice.is_none()
-            && !self.hud_notice.as_ref().is_some_and(|a| a.is_hud());
-        if self.island_badge_reserve() > 0.0 && badge_quiet {
-            if let Some(badge)=self.island_badge() {
-                let ring_r=5.5;
-                let (speed_on,ring_on)=match badge.rate_unit {
-                    crate::task_ui::BadgeUnit::Tokens=>(self.settings.task_island_speed,self.settings.task_island_progress),
-                    crate::task_ui::BadgeUnit::Bytes=>(self.settings.download_island_speed,true),
-                };
-                let show_speed=speed_on && badge.rate>0.0;
-                let text=if show_speed {
-                    match badge.rate_unit {
-                        crate::task_ui::BadgeUnit::Tokens=>if badge.rate>=1000.0 {format!("{:.1}k t/s",badge.rate/1000.0)}else{format!("{:.0} t/s",badge.rate)},
-                        // 下载按 MB/s 报；不到 1 MB/s 换成 KB/s，别写着 `0.0 MB/s`。
-                        crate::task_ui::BadgeUnit::Bytes=>if badge.rate>=1.0 {format!("{:.1} MB/s",badge.rate)}else{format!("{:.0} KB/s",badge.rate*1024.0)},
-                    }
-                } else {String::new()};
-                let progress=if ring_on {badge.progress} else {None};
-                // 左边那份右对齐到常驻内容左边缘，右边那份左对齐到内容右边缘；
-                // 文字宽度只用来把环放在字的外侧，字本身用对齐锚定位，量宽误差不会压到图标。
-                let ink_left=pill_cx-layout.width/2.0+16.0;
-                let ink_right=pill_cx+layout.width/2.0-16.0;
-                let text_w=base.text_w(&text,9.5,W::Regular);
-                if badge_side_right {
-                    let anchor=ink_right+8.0;
-                    if show_speed {
-                        base.text(anchor,18.6,&text,9.5,W::Regular,theme::GRAY,H::Left);
-                    }
-                    if let Some(progress)=progress {
-                        let ring_x=anchor+text_w+4.0;
-                        let center=(ring_x+ring_r,BAR_H/2.0);
-                        base.ring(center.0,center.1,ring_r,2.0,theme::DIM);
-                        let sweep=progress.clamp(0.0,1.0);
-                        if sweep>0.002 {
-                            base.arc(center.0,center.1,ring_r,-FRAC_PI_2,-FRAC_PI_2+TAU*sweep,2.0,theme::SOFT_GREEN);
-                        }
-                    }
-                } else {
-                    let anchor=ink_left-8.0;
-                    if show_speed {
-                        base.text(anchor,18.6,&text,9.5,W::Regular,theme::GRAY,H::Right);
-                    }
-                    if let Some(progress)=progress {
-                        let ring_x=anchor-text_w-4.0-ring_r*2.0;
-                        let center=(ring_x+ring_r,BAR_H/2.0);
-                        base.ring(center.0,center.1,ring_r,2.0,theme::DIM);
-                        let sweep=progress.clamp(0.0,1.0);
-                        if sweep>0.002 {
-                            base.arc(center.0,center.1,ring_r,-FRAC_PI_2,-FRAC_PI_2+TAU*sweep,2.0,theme::SOFT_GREEN);
-                        }
-                    }
+        // 收起态岛角标：总 token 速度 +「报了待办的会话合起来」的总进度环。
+        // 进度用环说，不再拼成 `611 t/s · 0%` 那种长串：那串字里的百分比只算一个会话，
+        // 而且把药丸撑得很长。环贴在文字朝药丸外侧那一边，文字紧挨常驻内容。
+        if let Some(badge)=&badge {
+            // `layout.x[]` 是从常驻内容**左边缘**量的中心点，所以内容占 [pill_cx, pill_cx+width]：
+            // 角标贴药丸内侧画，两端边距都是 10 点，角标只在它那一侧多占一段。
+            let inset=10.0;
+            let (edge,anchor)= if badge_side_right {
+                (local_cx + pill_w/2.0 - inset, H::Right)
+            } else {
+                (local_cx - pill_w/2.0 + inset, H::Left)
+            };
+            let text=badge.text();
+            let text_w= if let Some(text)=&text {
+                base.text(edge,18.6,text,9.5,W::Regular,theme::GRAY,anchor);
+                base.text_w(text,9.5,W::Regular)
+            } else {
+                0.0
+            };
+            if let Some(progress)=badge.progress {
+                // 环画在文字外侧（左边那份角标→环在字的右边，右边那份→环在字的左边）；
+                // 不开速度、只剩环时，环就占文字本该在的位置。
+                let gap=if text.is_some() {4.0} else {0.0};
+                let step=gap+ISLAND_BADGE_RING_R;
+                let ring_cx= if badge_side_right { edge - text_w - step } else { edge + text_w + step };
+                let ring_cy=BAR_H/2.0;
+                base.ring(ring_cx,ring_cy,ISLAND_BADGE_RING_R,2.0,theme::DIM);
+                let sweep=progress.clamp(0.0,1.0);
+                if sweep>0.002 {
+                    base.arc(ring_cx,ring_cy,ISLAND_BADGE_RING_R,-FRAC_PI_2,-FRAC_PI_2+TAU*sweep,2.0,theme::SOFT_GREEN);
                 }
-                // 速度会随 token 继续涨：一秒重画一次就够，别为了角标整岛狂转。
-                base.ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000));
             }
         }
         // 日期随内容淡入，从药丸方向轻轻滑出

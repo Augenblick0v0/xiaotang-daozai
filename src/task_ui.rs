@@ -45,6 +45,13 @@ pub(crate) struct IslandBadge {
     pub progress: Option<f32>,
 }
 
+impl IslandBadge {
+    /// 角标上的文字：只写速度。进度用环说，不写成百分比。
+    pub(crate) fn text(&self) -> Option<String> {
+        (self.rate >= 1.0).then(|| speed_text(self.rate))
+    }
+}
+
 impl App {
     /// 每帧调用：只有页面（或它的设置分页）开着的时候才去读盘。
     pub(crate) fn task_tick(&mut self) {
@@ -209,15 +216,15 @@ impl App {
             ui.separator();
             setting_row(
                 ui,
-                "显示完成百分比",
-                "角标里带上当前任务的完成百分比；只有客户端报了真实待办才有",
+                "显示进度环",
+                "角标里的环画所有报了待办的会话合起来的总进度；没报待办就不画",
                 &mut self.settings.task_island_progress,
             );
             ui.separator();
             settings_control_row_right(ui, "角标位置", |ui| {
                 settings_segmented(ui, &mut self.settings.task_badge_side, &[(0u8, "左侧"), (1u8, "右侧")], 84.0);
             });
-            settings_hint(ui, "速度与百分比画在药丸的哪一侧；换边后药丸会自己重新腾位置。");
+            settings_hint(ui, "速度与进度环画在药丸的哪一侧；换边后药丸会自己重新腾位置。");
         });
         settings_label(ui, "说明");
         settings_card(ui, |ui| {
@@ -226,7 +233,7 @@ impl App {
                     "岛仔只读本机已经写好的会话记录，不联网、不上传。\
                      进度来自客户端自己报的待办清单：DeepSeek Harness 的待办、\
                      Codex 的 update_plan、Claude Code 的 TodoWrite；\
-                     客户端没报计划时就显示成转圈的弧，不猜百分比。\
+                     客户端没报计划就不画环，不猜百分比。\
                      需要你回复或确认的会话标成琥珀色。\
                      父会话展开后能看到它名下的子 agent，子任务也占行数。",
                 )
@@ -236,11 +243,44 @@ impl App {
         });
     }
 
-    /// 收起态岛角标要显示的那一个任务：等你确认的优先，其次最近有动静的。
-    /// 收起态岛角标要显示的那一个任务：等你确认的优先，其次最近有动静的。
-    /// 没有在跑的（或既没速度也没真实进度、画出来也是空的）就给 `None`。
+    /// 与 island_badge 同义：下载角标复用同一份总速度/总进度。
     pub(crate) fn task_badge(&self) -> Option<IslandBadge> {
-        badge_for(pick_island_task(self.task.items())?, self.island_rate())
+        self.task_island_badge()
+    }
+
+    /// 收起态岛角标要画的两样东西：总速度 + 有任务进度会话合起来的总进度。
+    /// 没有在跑的、也没真实进度时给 `None`。开关各管一样：速度受 `task_island_speed`，
+    /// 环受 `task_island_progress`。
+    pub(crate) fn task_island_badge(&self) -> Option<IslandBadge> {
+        let items = self.task.items();
+        // 岛上只在「有东西在跑或等你」时才有意义：收场的会话不上岛。
+        pick_island_task(items)?;
+        let rate = if self.settings.task_island_speed {
+            self.island_rate()
+        } else {
+            0.0
+        };
+        let progress = if self.settings.task_island_progress {
+            self.island_progress()
+        } else {
+            None
+        };
+        badge_for(rate, progress)
+    }
+
+    /// 环画的那个数：**所有报了待办的会话合起来的总进度**，不是一个会话一份。
+    /// 条数拿得到就按条数加权（见 `progress_share`），所以清单长的会话不会被
+    /// 一个只有三条待办的会话平分掉；没报过待办的会话根本不进这个环。
+    pub(crate) fn island_progress(&self) -> Option<f32> {
+        let mut done = 0.0f32;
+        let mut total = 0.0f32;
+        for item in self.task.items() {
+            if let Some((part_done, part_total)) = progress_share(item) {
+                done += part_done;
+                total += part_total;
+            }
+        }
+        (total > 0.0).then(|| (done / total).clamp(0.0, 1.0))
     }
 
     /// 角标用的总速度：优先用平滑之后的值，还没有平滑值时退回本次扫描的合计。
@@ -253,28 +293,12 @@ impl App {
         }
     }
 
-    /// 收起态角标要显示的文字：总速度 +（可选）当前任务的完成百分比。
+    /// 收起态角标要显示的文字：只有总速度。
     /// 速度是全岛的合计值：单个会话的数字一秒钟能跳好几次，看起来像坏了。
-    /// 整段文字由这里拼好，外壳只负责放置（左/右），不再自己拼字符串。
+    /// 完成度改用环画（见 `island_badge`），不再往这段字后面接百分比：
+    /// 「611 t/s · 0%」这种长串会把药丸撑得很长，而且那个百分比只算一个会话。
     pub(crate) fn island_badge_text(&self) -> Option<String> {
-        let with_speed = self.settings.task_island_speed;
-        let with_progress = self.settings.task_island_progress;
-        if !(with_speed || with_progress) {
-            return None;
-        }
-        let items = self.task.items();
-        let total = if with_speed { self.island_rate() } else { 0.0 };
-        // 百分比仍按「岛上挑中的那个任务」算：它和用户看到的那个进度环是同一个会话。
-        let progress = if with_progress { pick_island_task(items).and_then(live_progress) } else { None };
-        let mut parts: Vec<String> = Vec::with_capacity(2);
-        if total >= 1.0 {
-            parts.push(speed_text(total));
-        }
-        if let Some(progress) = progress {
-            parts.push(percent_text(progress));
-        }
-        // 只剩一个空字符串时角标不如不画，免得岛上留一块空药丸。
-        (!parts.is_empty()).then(|| parts.join(" · "))
+        self.task_island_badge()?.text()
     }
 
     /// 收起态也要有数据：只在任务页打开时才扫描的话，角标永远是空的。
@@ -301,11 +325,20 @@ impl App {
     }
 }
 
-/// 把挑出来的任务翻成角标要画的两样东西：速度（`< 1.0` 当作没有）和真实进度。
-/// `rate` 是全岛合计速度，由调用方算好传进来——角标不再关心是哪个会话在产 token。
-fn badge_for(task: &TaskItem, rate: f32) -> Option<IslandBadge> {
+/// 把一个会话折成「进度的一份」：拿得到待办条数就按条数算（`(已完成条数, 总条数)`），
+/// 只有百分比时按一份算——这样老数据（还没带条数的）也照样能合成总进度，不至于被丢掉。
+/// 收场的会话不算（`live_progress` 的门槛），留着上一次的 10% 会拖累整岛的环。
+fn progress_share(task: &TaskItem) -> Option<(f32, f32)> {
+    let progress = live_progress(task)?;
+    match task.progress_items {
+        Some((done, total)) if total > 0 => Some((done as f32, total as f32)),
+        _ => Some((progress, 1.0)),
+    }
+}
+
+/// 把算好的速度（`< 1.0` 当作没有）和总进度翻成角标：两样都没有时给 `None`。
+fn badge_for(rate: f32, progress: Option<f32>) -> Option<IslandBadge> {
     let rate = if rate >= 1.0 { rate } else { 0.0 };
-    let progress = live_progress(task);
     // 两样都没有：角标是空的，不如不画（也免得岛白转一帧）。
     if rate <= 0.0 && progress.is_none() {
         return None;
@@ -659,6 +692,7 @@ mod tests {
             model: "gpt-6.2-sol".into(),
             stage,
             progress,
+            progress_items: None,
             started_ms: 0,
             updated_ms: 0,
             turn_ms: 0,
@@ -818,7 +852,7 @@ mod tests {
         let picked = pick_island_task(&items).expect("有任务在等你，就该挑出来");
         assert_eq!(picked.stage, Stage::WaitingApproval);
         // 等你确认、但客户端没报待办时，环也不该凭空出现。
-        assert!(badge_for(picked, 0.0).is_none());
+        assert!(badge_for(0.0, live_progress(picked)).is_none());
     }
 
     #[test]
@@ -839,24 +873,51 @@ mod tests {
 
         // 速度 < 1.0 当作没有；又没真实进度时不画角标。
         let idle = badge_task(Stage::Tool, None, 0.4, 1_000);
-        assert!(badge_for(&idle, 0.4).is_none());
+        assert!(badge_for(0.4, live_progress(&idle)).is_none());
 
         // 有真实进度就够了：环还能画。
         let with_plan = badge_task(Stage::Tool, Some(0.45), 0.0, 1_000);
-        let badge = badge_for(&with_plan, 0.0).expect("有真实待办就画环");
+        let badge = badge_for(0.0, live_progress(&with_plan)).expect("有真实待办就画环");
         assert_eq!(badge.rate, 0.0);
         assert_eq!(badge.progress, Some(0.45));
     }
 
     #[test]
-    fn island_badge_text_shows_total_speed_and_optional_percent() {
-        // 有速度、客户端没报计划：只有速度段。
+    fn island_badge_text_is_speed_only_and_progress_goes_to_the_ring() {
+        // 没报计划：只有速度，没有环。
         let app = app_with(vec![badge_task(Stage::Tool, None, 176.3, 1_000)], true, true, "speed");
         assert_eq!(app.island_badge_text().as_deref(), Some("176 t/s"));
+        assert_eq!(app.island_progress(), None, "没人报待办就不画环");
 
-        // 有真实计划就把百分比接在后面，形状和用户要的「176 t/s · 67%」一致。
+        // 报了计划：文字还是只有速度，完成度交给环。
         let app = app_with(vec![badge_task(Stage::Tool, Some(0.67), 176.3, 1_000)], true, true, "both");
-        assert_eq!(app.island_badge_text().as_deref(), Some("176 t/s · 67%"));
+        assert_eq!(app.island_badge_text().as_deref(), Some("176 t/s"));
+        assert_eq!(app.island_progress(), Some(0.67));
+    }
+
+    #[test]
+    fn island_progress_sums_every_session_that_reports_todos() {
+        // 两个会话：3/4 和 1/2。合起来是 4/6（按待办条数加权），不是 0.75 和 0.5 平分。
+        let mut first = badge_task(Stage::Tool, Some(0.75), 10.0, 2_000);
+        first.id = "dsh:first".into();
+        first.progress_items = Some((3, 4));
+        let mut second = badge_task(Stage::Tool, Some(0.5), 10.0, 1_000);
+        second.id = "codex:second".into();
+        second.progress_items = Some((1, 2));
+        // 没报待办的会话不进环。
+        let mut silent = badge_task(Stage::Tool, None, 10.0, 1_500);
+        silent.id = "claude:silent".into();
+        // 收场的会话也不算：身上挂着的上一次 9/9 不该把环顶满。
+        let mut finished = badge_task(Stage::Done, Some(1.0), 0.0, 3_000);
+        finished.id = "dsh:finished".into();
+        finished.progress_items = Some((9, 9));
+
+        let app = app_with(vec![first, second, silent, finished], true, true, "sum");
+        let progress = app.island_progress().expect("两个会话都报了待办");
+        assert!(
+            (progress - 4.0 / 6.0).abs() < 0.001,
+            "总进度应按待办条数合起来，实际 {progress}"
+        );
     }
 
     #[test]
@@ -866,9 +927,14 @@ mod tests {
     }
 
     #[test]
-    fn island_badge_text_keeps_the_percent_when_speed_is_off() {
+    fn island_badge_keeps_the_ring_when_speed_is_off() {
+        // 关掉速度也要能看进度：这时候角标只剩一个环、没有文字。
         let app = app_with(vec![badge_task(Stage::Tool, Some(0.67), 176.3, 1_000)], false, true, "pct");
-        assert_eq!(app.island_badge_text().as_deref(), Some("67%"));
+        assert_eq!(app.island_badge_text(), None);
+        assert_eq!(app.island_progress(), Some(0.67));
+        let badge = app.island_badge().expect("有进度的会话就该画环");
+        assert_eq!(badge.rate, 0.0);
+        assert_eq!(badge.progress, Some(0.67));
     }
 
     #[test]
@@ -931,7 +997,7 @@ mod tests {
         std::env::set_var("DAOZAI_DATA_DIR", dir.join("data"));
 
         let ppp = 2.0_f32;
-        // 位置（左/右）× 有没有百分比：四种都看一眼，才知道撑开的药丸把角标挤到哪儿去了。
+        // 位置（左/右）× 有没有进度环：四种都看一眼，才知道撑开的药丸把角标挤到哪儿去了。
         for (name, side, progress) in [
             ("badge-left-speed", 0u8, false),
             ("badge-right-speed", 1u8, false),

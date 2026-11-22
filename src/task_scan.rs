@@ -135,6 +135,9 @@ pub struct TaskItem {
     pub stage: Stage,
     /// 0.0..=1.0；只有能真实算出来时才 `Some`。
     pub progress: Option<f32>,
+    /// 待办清单的原始条数 `(已完成, 总数)`：角标的进度环要把所有报了待办的会话合起来算，
+    /// 光有百分比凑不出「总进度」。拿不到给 `None`。
+    pub progress_items: Option<(u32, u32)>,
     /// 本轮（或当前这一步）的起点。岛上「已跑」只按这个算，不要拿会话创建时间。
     pub started_ms: i64,
     /// 本轮已经跑了多久（毫秒）。收场之后仍然有用：岛上会说「本轮 1 分 51 秒」。
@@ -844,18 +847,10 @@ fn parse_dsh(
     };
     let _ = kind;
 
-    let progress = dsh_row(rows, "todos")
+    let progress_items = dsh_row(rows, "todos")
         .and_then(Value::as_array)
-        .and_then(|list| {
-            if list.is_empty() {
-                return None;
-            }
-            let completed = list
-                .iter()
-                .filter(|t| t.get("status").and_then(Value::as_str) == Some("completed"))
-                .count();
-            Some(completed as f32 / list.len() as f32)
-        });
+        .and_then(|list| todo_counts(list));
+    let progress = progress_items.map(|(done, total)| done as f32 / total as f32);
 
     let model = dsh_row(rows, "modelSelection")
         .and_then(|v| v.get("lastUsed"))
@@ -902,6 +897,7 @@ fn parse_dsh(
         model,
         stage,
         progress,
+        progress_items,
         started_ms,
         turn_ms,
         updated_ms,
@@ -995,16 +991,17 @@ enum TailKind {
     Thinking,
 }
 
-/// 待办清单的完成率：只有真有条目时才给百分比，空清单不许瞎估。
-fn todo_progress(list: &[Value]) -> Option<f32> {
+/// 待办清单的原始条数：`(已完成, 总数)`。空清单给 `None`——没条目就别瞎估。
+/// 百分比由调用方自己算：岛上那个环要把多个会话的条数合起来，只留百分比就没法加权了。
+fn todo_counts(list: &[Value]) -> Option<(u32, u32)> {
     if list.is_empty() {
         return None;
     }
     let done = list
         .iter()
         .filter(|step| step.get("status").and_then(Value::as_str) == Some("completed"))
-        .count();
-    Some(done as f32 / list.len() as f32)
+        .count() as u32;
+    Some((done, list.len() as u32))
 }
 
 fn parse_codex(path: &Path, mtime: i64) -> Option<TaskItem> {
@@ -1023,6 +1020,7 @@ fn parse_codex(path: &Path, mtime: i64) -> Option<TaskItem> {
     let mut output_tokens: u64 = 0;
     let mut rate: f32 = 0.0;
     let mut progress: Option<f32> = None;
+    let mut progress_items: Option<(u32, u32)> = None;
     let mut prev_usage: Option<(i64, u64)> = None;
     let mut saw_event = false;
 
@@ -1132,8 +1130,9 @@ fn parse_codex(path: &Path, mtime: i64) -> Option<TaskItem> {
                                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                             {
                                 if let Some(plan) = parsed.get("plan").and_then(Value::as_array) {
-                                    if let Some(value) = todo_progress(plan) {
-                                        progress = Some(value);
+                                    if let Some((done, total)) = todo_counts(plan) {
+                                        progress = Some(done as f32 / total as f32);
+                                        progress_items = Some((done, total));
                                     }
                                 }
                             }
@@ -1202,6 +1201,7 @@ fn parse_codex(path: &Path, mtime: i64) -> Option<TaskItem> {
         model: model.unwrap_or_default(),
         stage,
         progress,
+        progress_items,
         started_ms: last_started_ms.or(complete_ms).unwrap_or(mtime),
         turn_ms: {
             // 这一轮从 task_started 到 task_complete（或最后一条事件）的时长。
@@ -1310,6 +1310,7 @@ fn parse_claude(path: &Path, stem: &str, mtime: i64) -> Option<TaskItem> {
     // 末尾是不是一条「用户在说话」的行（新一轮已经发出、模型还没答）。
     let mut tail_is_user = false;
     let mut progress: Option<f32> = None;
+    let mut progress_items: Option<(u32, u32)> = None;
 
     for line in text.lines() {
         let line = line.trim();
@@ -1408,8 +1409,9 @@ fn parse_claude(path: &Path, stem: &str, mtime: i64) -> Option<TaskItem> {
                                     .and_then(|input| input.get("todos"))
                                     .and_then(Value::as_array)
                                 {
-                                    if let Some(value) = todo_progress(list) {
-                                        progress = Some(value);
+                                    if let Some((done, total)) = todo_counts(list) {
+                                        progress = Some(done as f32 / total as f32);
+                                        progress_items = Some((done, total));
                                     }
                                 }
                             }
@@ -1463,6 +1465,7 @@ fn parse_claude(path: &Path, stem: &str, mtime: i64) -> Option<TaskItem> {
         model: model.unwrap_or_default(),
         stage,
         progress,
+        progress_items,
         started_ms: last_user_ts.or(first_ts).or(last_ts).unwrap_or(mtime),
         turn_ms: {
             // Claude 的 transcript 只有「真人提问 → 最后一条消息」这两端，差值就是这一轮耗时。
@@ -1592,6 +1595,8 @@ mod tests {
             "lastStepBoundary.kind=start 应判为调用工具"
         );
         assert_eq!(item.progress, Some(1.0 / 3.0));
+        // 岛上的环要把多个会话的条数合起来，所以条数也得留着（1/3 里的 1 和 3）。
+        assert_eq!(item.progress_items, Some((1, 3)));
         assert_eq!(item.model, "deepseek-v4.1-flash");
         assert_eq!(item.project, "demo_project");
         assert_eq!(item.title, "你是一个 Rust 工程师");
@@ -2164,6 +2169,7 @@ mod tests {
             Some(1.0 / 3.0),
             "completed 占全部步骤的比例就是进度"
         );
+        assert_eq!(items[0].progress_items, Some((1, 3)), "条数也要留着给岛上的环");
     }
 
     #[test]
@@ -2229,6 +2235,7 @@ mod tests {
         let items = scan(&roots, &cfg);
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].progress, Some(0.5), "TodoWrite 的完成比例就是进度");
+        assert_eq!(items[0].progress_items, Some((2, 4)), "条数也要留着给岛上的环");
     }
 
     #[test]
@@ -2366,6 +2373,7 @@ mod tests {
             model: "m".into(),
             stage,
             progress: None,
+            progress_items: None,
             started_ms: updated,
             turn_ms: 0,
             updated_ms: updated,

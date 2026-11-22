@@ -11980,7 +11980,7 @@ fn ai_task_page_gallery(){
     };
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let item=|id:&str,source:Source,title:&str,project:&str,model:&str,stage:Stage,progress:Option<f32>,mins:i64|TaskItem{
-        id:id.into(),parent:None,source,title:title.into(),project:project.into(),model:model.into(),stage,progress,
+        id:id.into(),parent:None,source,title:title.into(),project:project.into(),model:model.into(),stage,progress,progress_items:None,
         started_ms:now-mins*60_000,updated_ms:now-30_000,turn_ms:mins*60_000,output_tokens:41230,rate:96.4,log:None};
     h.app.task.inject(vec![
         item("dsh:1",Source::Dsh,"把任务进度搬上岛","Daozai_fork","deepseek-v4.1-flash",Stage::WaitingApproval,Some(0.62),12),
@@ -12229,7 +12229,7 @@ fn finished_task_raises_a_clickable_banner(){
     let mut h=H::new();
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let item=|stage:Stage|TaskItem{id:"dsh:banner".into(),parent:None,source:Source::Dsh,title:"整理下载中心的来源".into(),
-        project:"daozai".into(),model:"deepseek-v4.1-flash".into(),stage,progress:None,
+        project:"daozai".into(),model:"deepseek-v4.1-flash".into(),stage,progress:None,progress_items:None,
         started_ms:now-120_000,updated_ms:now-1_000,turn_ms:119_000,output_tokens:1024,rate:150.0,log:None};
     // 先有一条在跑的任务：首轮只记账，不能把「本来就在跑」当成「刚完成」报出来。
     h.app.task.inject(vec![item(Stage::Tool)]);
@@ -12273,5 +12273,80 @@ fn right_click_dismisses_an_unconfirmed_reminder(){
 }
 
 
+/// 回归：角标给常驻内容腾位置时，角标 / 时钟 / 天气三者的墨迹不能互相压。
+/// 旧版只把电池和时钟按 `pill_cx` 挪了半个预留宽度，天气徽标还留在 `local_cx`，
+/// 于是「☀19°」正好叠在「11:19」上——截图里那团糊字就是这么来的。
+#[test]
+fn island_badge_text_does_not_land_on_the_clock_or_weather(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.pet=false;
+    h.app.settings.task_island_speed=true;
+    h.app.settings.task_island_progress=true;
+    let now=chrono::Utc::now().timestamp_millis();
+    h.app.task.inject(vec![crate::task_scan::TaskItem{
+        id:"dsh:badge-shift".into(),
+        source:crate::task_scan::Source::Dsh,
+        parent:None,
+        title:"角标回归".into(),
+        project:"Daozai".into(),
+        model:"deepseek".into(),
+        stage:crate::task_scan::Stage::Tool,
+        progress:Some(0.0),
+        progress_items:None,
+        started_ms:now-60_000,
+        turn_ms:60_000,
+        updated_ms:now,
+        output_tokens:1_000,
+        rate:611.0,
+        log:None,
+    }]);
+    h.app.weather.snapshot=Some(crate::weather::Snapshot{place:"杭州".into(),temp:19.0,code:0,day:true,at:now/1000,..Default::default()});
+    for _ in 0..60 {h.frame(vec![]);}
+    let rect=|text:&str|h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()==text=>Some(t.visual_bounding_rect()),_=>None});
+    let badge=rect("611 t/s").expect("角标应显示「611 t/s」");
+    let clock=rect("09:41").expect("药丸应显示时钟");
+    let temp=rect("19°").expect("药丸应显示天气温度");
+    assert!(!clock.intersects(temp),"天气压在时钟上：clock={clock:?} temp={temp:?}");
+    assert!(!badge.intersects(clock),"角标压到时钟：badge={badge:?} clock={clock:?}");
+    assert!(!badge.intersects(temp),"角标压到天气：badge={badge:?} temp={temp:?}");
+}
 
-
+/// 角标位移必须整块一致：常驻件（电池/时钟/天气/宠物…）和角标文字共用同一段位移，
+/// 只挪一部分就会出现「☀19°」压在「11:19」上。这里把位移值本身钉住。
+#[test]
+fn island_badge_shift_moves_the_whole_resident_block(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.task_island_speed=true;
+    h.app.settings.task_island_progress=true;
+    let now=chrono::Utc::now().timestamp_millis();
+    h.app.task.inject(vec![crate::task_scan::TaskItem{
+        id:"dsh:badge-shift-value".into(),
+        source:crate::task_scan::Source::Dsh,
+        parent:None,
+        title:"位移值".into(),
+        project:"Daozai".into(),
+        model:"deepseek".into(),
+        stage:crate::task_scan::Stage::Tool,
+        progress:Some(0.0),
+        progress_items:None,
+        started_ms:now-60_000,
+        turn_ms:60_000,
+        updated_ms:now,
+        output_tokens:1_000,
+        rate:611.0,
+        log:None,
+    }]);
+    for _ in 0..60 {h.frame(vec![]);}
+    let reserve=h.app.island_badge_reserve();
+    // 「611 t/s」7 个字符 + 进度环那一段 + 边距。
+    assert_eq!(reserve,7.0*5.2+crate::app::ISLAND_BADGE_RING_W+crate::app::ISLAND_BADGE_GAP,"速度文字 + 进度环的预留宽度");
+    let half=reserve/2.0;
+    h.app.settings.task_badge_side=0;
+    assert!((h.app.island_badge_shift()-half).abs()<0.01,"左侧应右移半个预留宽度");
+    h.app.settings.task_badge_side=1;
+    assert!((h.app.island_badge_shift()+half).abs()<0.01,"右侧应左移半个预留宽度");
+    h.app.open=true;
+    assert_eq!(h.app.island_badge_shift(),0.0,"展开后不该有位移");
+}
