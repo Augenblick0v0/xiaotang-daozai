@@ -2403,7 +2403,7 @@ impl App {
     pub(crate) fn pet_space(&self)->f32 {if self.pet_enabled(){44.0}else{0.0}}
     /// 收起态岛角标要不要画、药丸要不要给它留位置：都按「这一帧真会画什么」算。
     /// 药丸平时只包住常驻内容（左右各 16 点），所以留的位置要按角标宽度加倍（平分到两侧）。
-    fn island_badge_reserve(&self)->f32 {
+    pub(crate) fn island_badge_reserve(&self)->f32 {
         if self.open || self.effective_minimal() {return 0.0;}
         // 只按「这一帧真的要画什么」预留：速度文字按字符数估宽，进度环另算一段。
         let Some(badge)=self.island_badge() else {return 0.0;};
@@ -2962,7 +2962,7 @@ impl App {
         let (offset,messenger_rect,notice_rect)=self.bar_parts(win,panel);
         let panel=panel.translate(offset);
         let cx=panel.center().x;
-        self.update_pet(env,cx,panel.top());
+        self.update_pet(env,cx + self.island_badge_shift(),panel.top());
         let appear=self.messenger_appear();
         let outside_badge=messenger_rect.filter(|_|appear>0.02);
         let pc = anim::clamp01(p);
@@ -3136,7 +3136,7 @@ impl App {
             let y=(h.min(self.base_size().1)-BAR_H).max(0.0)/2.0;
             // 吉祥物跟随皮肤换色：浅色底上变成深色版本，保持清晰。
             let fit=if self.island_ticker_active()||self.notice.is_some(){1.0}else{((WIN_W-32.0)/self.resident.target.width).min(1.0)};
-            self.pet.draw(&base.scaled(cx-origin.x,15.0,fit).shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.resident.position(bar::PET),self.t,self.skin_palette());
+            self.pet.draw(&base.scaled(cx-origin.x+self.island_badge_shift(),15.0,fit).shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.island_badge_shift()+self.resident.position(bar::PET),self.t,self.skin_palette());
         }
         let previous_scroll=self.content_scroll.take();
         let mut page_transition=false;
@@ -4427,7 +4427,7 @@ impl App {
             }
         }
         if has_music && (p>0.1 || layout.x[bar::MUSIC].is_some()) {
-            let x=lerp(local_cx+layout.x[bar::MUSIC].unwrap_or(0.0),367.0-self.header_music_shift(),m);
+            let x=lerp(pill_cx+layout.x[bar::MUSIC].unwrap_or(0.0),367.0-self.header_music_shift(),m);
             let y=lerp(15.0,18.0,m);
             paint::playback_bars(base,x,y,self.t,self.media.playing,theme::WHITE);
             if self.open && reveal>0.6 && base.hit(x-13.0,y-14.0,26.0,28.0,"header-music")
@@ -4443,17 +4443,17 @@ impl App {
         }
         if !self.compact_notices()&&p<0.1 {
             if let (Some(at),Some(x))=(self.notification_bell(),layout.x[bar::BELL]){
-                let x=local_cx+x;paint::bell(&base.scaled(x,14.0,1.2),x,14.0,theme::WHITE,paint::bell_swing(self.t-at));
+                let x=pill_cx+x;paint::bell(&base.scaled(x,14.0,1.2),x,14.0,theme::WHITE,paint::bell_swing(self.t-at));
                 base.circle(x+4.0,9.5,2.0,Color32::from_rgb(255,72,72));
                 if self.module_on(MAIL_PAGE)&&base.hit(x-14.0,3.0,28.0,25.0,"bell-mail").clicked(){self.show_page(MAIL_PAGE);}
             }
         }
         if compact_alpha>0.004 {
             let c=base.faded(compact_alpha);let c=if compact_alpha<0.8{c.ghost()}else{c};
-            self.draw_quota_bar(&c,local_cx,&layout);
-            if let Some(x)=layout.x[bar::PERFORMANCE] {self.performance_bar(&c,local_cx+x);}
-            self.draw_wireless_bar(&c,local_cx,&layout);
-            if let Some(x)=layout.x[bar::WEATHER] { self.draw_pill_weather(&c,local_cx+x,&layout); }
+            self.draw_quota_bar(&c,pill_cx,&layout);
+            if let Some(x)=layout.x[bar::PERFORMANCE] {self.performance_bar(&c,pill_cx+x);}
+            self.draw_wireless_bar(&c,pill_cx,&layout);
+            if let Some(x)=layout.x[bar::WEATHER] { self.draw_pill_weather(&c,pill_cx+x,&layout); }
             #[cfg(feature="sdk-js")]
             {
                 let theme = self.pinned_canvas_theme();
@@ -4461,7 +4461,7 @@ impl App {
                 for (slot, display) in layout.pinned_slots().zip(&self.pinned_displays) {
                     if let Some(x) = layout.x[slot] {
                         let (click, repaint_after, animating) =
-                            display.draw(&c, local_cx + x, 15.0, layout.widths[slot], false, theme);
+                            display.draw(&c, pill_cx + x, 15.0, layout.widths[slot], false, theme);
                         self.pinned_frame.include(repaint_after, animating);
                         if click {
                             clicked = Some(display.plugin.clone());
@@ -4474,7 +4474,7 @@ impl App {
             }
         }
         if self.pomo.running && compact_alpha>0.004 {
-            crate::focus_bar::draw(&base.faded(compact_alpha),local_cx+layout.x[bar::FOCUS].unwrap(),15.0,self.t,&self.pomo,self.phase_secs(self.pomo.phase),false);
+            crate::focus_bar::draw(&base.faded(compact_alpha),pill_cx+layout.x[bar::FOCUS].unwrap(),15.0,self.t,&self.pomo,self.phase_secs(self.pomo.phase),false);
         }
     }
 
