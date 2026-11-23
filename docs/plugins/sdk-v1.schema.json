@@ -77,10 +77,11 @@
           "wireless.receivers",
           "storage",
           "timer",
+          "action",
           "event",
+          "notice",
           "network",
           "file.read",
-          "notification",
           "appearance.pet",
           "appearance.icon"
         ]
@@ -126,7 +127,7 @@
             "oneOf": [
               {
                 "type": "object",
-                "properties": {"type": {"enum": ["state", "summary", "alert", "updated_at"]}},
+                "properties": {"type": {"enum": ["state", "summary", "alert", "updated_at", "actions", "fields"]}},
                 "required": ["type"],
                 "additionalProperties": false
               },
@@ -156,7 +157,9 @@
             {"contains": {"properties": {"type": {"const": "progress"}}}, "minContains": 0, "maxContains": 1},
             {"contains": {"properties": {"type": {"const": "metrics"}}}, "minContains": 0, "maxContains": 1},
             {"contains": {"properties": {"type": {"const": "alert"}}}, "minContains": 0, "maxContains": 1},
-            {"contains": {"properties": {"type": {"const": "updated_at"}}}, "minContains": 0, "maxContains": 1}
+            {"contains": {"properties": {"type": {"const": "updated_at"}}}, "minContains": 0, "maxContains": 1},
+            {"contains": {"properties": {"type": {"const": "actions"}}}, "minContains": 0, "maxContains": 1},
+            {"contains": {"properties": {"type": {"const": "fields"}}}, "minContains": 0, "maxContains": 1}
           ]
         },
         "style": {
@@ -171,6 +174,10 @@
       },
       "required": ["components"],
       "additionalProperties": false
+    },
+    "events": {
+      "description": "订阅宿主事件，声明 event 能力时必填。",
+      "const": ["focus.finished"]
     },
     "actions": {
       "description": "待宿主实现。列出可供用户点击或提交的动作名称。",
@@ -198,16 +205,6 @@
           "maxItems": 32,
           "uniqueItems": true
         },
-        "events": {
-          "type": "array",
-          "items": {
-            "enum": [
-              "focus.finished"
-            ]
-          },
-          "maxItems": 32,
-          "uniqueItems": true
-        },
         "files": {
           "type": "array",
           "items": {
@@ -215,9 +212,6 @@
           },
           "maxItems": 32,
           "uniqueItems": true
-        },
-        "notifications": {
-          "type": "boolean"
         },
         "screen.backdrop": {
           "const": true
@@ -472,6 +466,33 @@
       "then": {"properties": {"capabilities": {"contains": {"const": "status.page"}}}}
     },
     {
+      "if": {"properties": {"capabilities": {"contains": {"const": "event"}}}},
+      "then": {"required": ["events"]},
+      "else": {"not": {"required": ["events"]}}
+    },
+    {
+      "if": {"properties": {"capabilities": {"contains": {"enum": ["action", "event", "notice"]}}}},
+      "then": {
+        "properties": {
+          "runtime": {"const": "js"},
+          "owner": {"enum": ["tasks", "calendar", "quota", "status"]}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"capabilities": {"contains": {"const": "action"}}}},
+      "then": {"properties": {"capabilities": {"contains": {"const": "status.page"}}}},
+      "else": {
+        "properties": {
+          "statusLayout": {
+            "properties": {
+              "components": {"not": {"contains": {"properties": {"type": {"enum": ["actions", "fields"]}}}}}
+            }
+          }
+        }
+      }
+    },
+    {
       "if": {"properties": {"runtime": {"const": "material"}}},
       "then": {
         "required": ["entry", "material", "settings"],
@@ -607,21 +628,16 @@
       }
     },
     {
-      "if": {
-        "anyOf": [
-          {"properties": {"owner": {"const": "status"}}},
-          {"properties": {"capabilities": {"contains": {"const": "status.page"}}}}
-        ]
-      },
+      "if": {"properties": {"capabilities": {"contains": {"const": "status.page"}}}},
       "then": {
         "required": ["entry", "settings"],
         "properties": {
           "runtime": {"const": "js"},
-          "owner": {"const": "status"},
+          "owner": {"enum": ["tasks", "calendar", "quota", "status"]},
           "dataVersion": {"const": 1},
           "entry": {"pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.js$"},
           "capabilities": {
-            "items": {"enum": ["status.page", "settings", "timer", "storage"]},
+            "items": {"enum": ["status.page", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "event", "notice"]},
             "contains": {"const": "status.page"}
           },
           "permissions": {
@@ -634,6 +650,10 @@
         "if": {"properties": {"settings": {"minItems": 1}}},
         "then": {"properties": {"capabilities": {"contains": {"const": "settings"}}}}
       }
+    },
+    {
+      "if": {"properties": {"owner": {"const": "status"}}},
+      "then": {"properties": {"capabilities": {"contains": {"const": "status.page"}}}}
     },
     {
       "if": {
