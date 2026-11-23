@@ -229,7 +229,12 @@ impl LocalPlugins {
             }
     }
 
-    pub(crate) fn draw_status_controls(&mut self, c: &Card, id: &str) -> InteractionResponse {
+    pub(crate) fn draw_status_controls(
+        &mut self,
+        c: &Card,
+        id: &str,
+        backdrop: plugin_status_ui::StatusBackdrop,
+    ) -> InteractionResponse {
         let Some((_, status, health)) = self.status_page(id) else {
             return InteractionResponse::default();
         };
@@ -237,7 +242,7 @@ impl LocalPlugins {
         let Some(controls) =
             status.filter(|status| !status.actions.is_empty() || !status.fields.is_empty())
         else {
-            plugin_status_ui::draw_status_page(c, status, health, layout);
+            plugin_status_ui::draw_status_page(c, id, status, health, layout, backdrop);
             return InteractionResponse::default();
         };
         let status = controls.clone();
@@ -258,8 +263,10 @@ impl LocalPlugins {
         let mut interaction = Interaction::new(id, revision, form, enabled);
         plugin_status_ui::draw_interactive_status_page(
             c,
+            id,
             &status,
             layout.as_ref(),
+            backdrop,
             &mut interaction,
         );
         let (response, action) = interaction.finish();

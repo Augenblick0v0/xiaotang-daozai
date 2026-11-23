@@ -122,12 +122,12 @@
         "components": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 6,
+          "maxItems": 8,
           "items": {
             "oneOf": [
               {
                 "type": "object",
-                "properties": {"type": {"enum": ["state", "summary", "alert", "updated_at", "actions", "fields"]}},
+                "properties": {"type": {"enum": ["state", "summary", "alert", "updated_at", "actions", "fields", "list", "chart", "text", "badge"]}},
                 "required": ["type"],
                 "additionalProperties": false
               },
@@ -156,6 +156,10 @@
             {"contains": {"properties": {"type": {"const": "summary"}}}, "minContains": 0, "maxContains": 1},
             {"contains": {"properties": {"type": {"const": "progress"}}}, "minContains": 0, "maxContains": 1},
             {"contains": {"properties": {"type": {"const": "metrics"}}}, "minContains": 0, "maxContains": 1},
+            {"contains": {"properties": {"type": {"const": "list"}}}, "minContains": 0, "maxContains": 1},
+            {"contains": {"properties": {"type": {"const": "chart"}}}, "minContains": 0, "maxContains": 1},
+            {"contains": {"properties": {"type": {"const": "text"}}}, "minContains": 0, "maxContains": 1},
+            {"contains": {"properties": {"type": {"const": "badge"}}}, "minContains": 0, "maxContains": 1},
             {"contains": {"properties": {"type": {"const": "alert"}}}, "minContains": 0, "maxContains": 1},
             {"contains": {"properties": {"type": {"const": "updated_at"}}}, "minContains": 0, "maxContains": 1},
             {"contains": {"properties": {"type": {"const": "actions"}}}, "minContains": 0, "maxContains": 1},
@@ -167,7 +171,9 @@
           "properties": {
             "accent": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "minLength": 7, "maxLength": 7},
             "density": {"enum": ["comfortable", "compact"], "default": "comfortable"},
-            "surface": {"enum": ["card", "plain"], "default": "card"}
+            "surface": {"enum": ["card", "plain"], "default": "card"},
+            "emphasis": {"enum": ["normal", "strong"], "default": "normal"},
+            "icon": {"enum": ["battery", "cup", "clock", "chart"]}
           },
           "additionalProperties": false
         }

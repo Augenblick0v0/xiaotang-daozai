@@ -245,7 +245,11 @@ fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
     crate::theme::load_fonts(&ctx);
     let mut draw = |ui: &mut egui::Ui| {
         let card = Card::new(ui, egui::Pos2::ZERO, ui.max_rect());
-        host.draw_status_controls(&card, ID);
+        host.draw_status_controls(
+            &card,
+            ID,
+            crate::plugin_status_ui::StatusBackdrop { palette: None, island: egui::Color32::BLACK },
+        );
     };
     let before = frame(&ctx, vec![], &mut draw);
     assert!(has_text(&before, "0 / 8 杯"));
@@ -259,7 +263,11 @@ fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
 
     let after = frame(&ctx, vec![], |ui| {
         let card = Card::new(ui, egui::Pos2::ZERO, ui.max_rect());
-        host.draw_status_controls(&card, ID);
+        host.draw_status_controls(
+            &card,
+            ID,
+            crate::plugin_status_ui::StatusBackdrop { palette: None, island: egui::Color32::BLACK },
+        );
     });
     assert!(has_text(&after, "1 / 8 杯"));
     assert_eq!(host.records[ID].storage["note"], "常温");
