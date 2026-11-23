@@ -204,7 +204,7 @@ fn https_manifest_combination_and_public_sample() -> Result<()> {
     )?;
     let input = SourceInput::Ready { text: r#"{"stargazers_count":123}"#.into() };
     assert_eq!(
-        package.render_input(&Values::new(), &Value::Null, TODAY, input)?.card,
+        package.render_input(&Values::new(), &Value::Null, TODAY, input, interactions::Call::Refresh)?.card,
         "Rust · 123 星标"
     );
     let original: Value = serde_json::from_str(manifest)?;
