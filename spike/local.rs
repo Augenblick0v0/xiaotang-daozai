@@ -1,10 +1,15 @@
 //! 本地开发包的安装、状态及卡片执行。每次操作原子保存一个插件的快照。
-#[path = "appearance_assets.rs"]
-pub(crate) mod appearance_assets;
 #[path = "plugin_interactions.rs"]
 mod interactions;
+#[path = "appearance_assets.rs"]
+pub(crate) mod appearance_assets;
 #[path = "capabilities.rs"]
 mod capabilities;
+#[path = "plugin_devtools.rs"]
+mod devtools;
+#[path = "pinned.rs"]
+mod pinned;
+pub(crate) use pinned::PinnedDisplay;
 #[path = "cover.rs"]
 mod cover;
 #[cfg(windows)]
@@ -21,6 +26,10 @@ mod market_state;
 mod source_https;
 #[path = "source_read.rs"]
 mod source_read;
+#[path = "script_settings.rs"]
+mod script_settings;
+#[path = "package_data.rs"]
+mod package_data;
 #[path = "local_ui.rs"]
 mod ui;
 use super::{fail, Result};
@@ -29,6 +38,8 @@ use crate::quota_plugin::PluginQuota;
 use capabilities::Surface;
 use cover::{CoverPng, COVER_FILE};
 use interactions::{Call, EventName, InteractionState, NoticeHistory, ScriptNotice};
+use script_settings::{valid_field, valid_fields, Choice};
+use package_data::PackageData;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use source_read::{SourceGrant, SourceKind};
@@ -78,6 +89,12 @@ struct Field {
         skip_serializing_if = "Option::is_none"
     )]
     precision: Option<u8>,
+    #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
+    choices: Option<Vec<Choice>>,
+    #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
+    item: Option<Vec<Field>>,
+    #[serde(rename = "maxItems", default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
+    max_items: Option<usize>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,6 +153,9 @@ struct Manifest {
     #[cfg(windows)]
     #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
     network: Option<source_https::Network>,
+    #[cfg(windows)]
+    #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
+    attribution: Option<source_https::Attribution>,
     settings: Vec<Field>,
     #[serde(default = "default_refresh")]
     refresh_seconds: u32,
@@ -153,6 +173,10 @@ struct Manifest {
         skip_serializing_if = "Option::is_none"
     )]
     events: Option<[EventName; 1]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    data: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    timezones: bool,
 }
 fn default_refresh() -> u32 {
     60
@@ -164,6 +188,8 @@ struct Package {
     source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cover: Option<CoverPng>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    data: PackageData,
     #[serde(skip)]
     page_shortcut_colors: OnceLock<BTreeMap<String, [u8; 3]>>,
     #[serde(skip)]
@@ -188,6 +214,9 @@ struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_grant: Option<SourceGrant>,
     #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_refresh_seconds: Option<u32>,
+    #[cfg(windows)]
     #[serde(default, skip_serializing_if = "is_false")]
     market_revoked: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -211,8 +240,8 @@ impl Record {
             return None;
         }
         #[cfg(windows)]
-        if let SourceGrant::Https { url } = grant {
-            self.network()?.address(url).ok()?;
+        if grant.kind() == SourceKind::Https && !self.network()?.accepts(grant) {
+            return None;
         }
         Some(grant)
     }
@@ -220,6 +249,15 @@ impl Record {
     #[cfg(windows)]
     fn network(&self) -> Option<&source_https::Network> {
         self.package.as_ref()?.manifest.network.as_ref()
+    }
+
+    fn refresh_interval(&self) -> Duration {
+        let seconds = self.package.as_ref().unwrap().manifest.refresh_seconds;
+        #[cfg(windows)]
+        let seconds = self.network().map_or(seconds, |network| {
+            network.refresh_seconds(seconds, self.source_refresh_seconds)
+        });
+        Duration::from_secs(u64::from(seconds))
     }
 
     fn read_source(&self, grant: &SourceGrant, cancelled: &AtomicBool) -> std::io::Result<String> {
@@ -233,6 +271,9 @@ impl Record {
     }
 
     fn valid(&self, id: &str) -> bool {
+        if !script_settings::valid_storage(&self.storage) {
+            return false;
+        }
         self.package.as_ref().is_none_or(|package| {
             let manifest = &package.manifest;
             manifest.id == id
@@ -241,6 +282,7 @@ impl Record {
                 && manifest.cover.is_some() == package.cover.is_some()
                 && !package.source.trim().is_empty()
                 && package.source.len() as u64 <= manifest.source_limit()
+                && package_data::valid_snapshot(&manifest.data, &package.data)
                 && package.validate_page_shortcut_colors().is_ok()
                 && package.validate_appearance().is_ok()
                 && manifest.settings.iter().all(|field| {
@@ -297,16 +339,33 @@ struct Output {
     status: Option<PluginStatus>,
     #[serde(default)]
     notice: Option<ScriptNotice>,
+    pinned: Option<pinned::Pinned>,
     #[serde(default)]
     storage: Value,
+    #[serde(default)]
+    next_refresh_at: Option<i64>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum SourceInput {
     Unconfigured,
     Ready { text: String },
     Offline,
+    #[cfg(windows)]
+    #[serde(skip)]
+    Multiple(BTreeMap<String, SourceInput>),
+}
+
+impl SourceInput {
+    fn ready(&self) -> bool {
+        match self {
+            Self::Ready { .. } => true,
+            #[cfg(windows)]
+            Self::Multiple(sources) => sources.values().any(Self::ready),
+            _ => false,
+        }
+    }
 }
 
 fn bounded(path: &Path, max: u64) -> Result<String> {
@@ -328,34 +387,20 @@ fn valid_id(id: &str) -> bool {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
 }
-fn valid_field(f: &Field, v: &str) -> bool {
-    if f.kind != "number" && (f.unit.is_some() || f.precision.is_some()) {
-        return false;
-    }
-    match f.kind.as_str() {
-        "text" if f.min.is_none() && f.max.is_none() && f.step.is_none() => {
-            !v.trim().is_empty() && v.chars().count() <= 80
-        }
-        "date" if f.min.is_none() && f.max.is_none() && f.step.is_none() => {
-            chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").is_ok_and(|d| d.to_string() == v)
-        }
-        "number" => {
-            let (Some(min), Some(max), Some(step)) = (f.min, f.max, f.step) else {
-                return false;
-            };
-            let width = max - min;
-            width.is_finite()
-                && step > 0.0
-                && step <= width
-                && f.unit.as_ref().is_none_or(|unit| unit.chars().count() <= 4)
-                && f.precision.is_none_or(|precision| precision <= 3)
-                && v.parse::<f32>()
-                    .is_ok_and(|number| number.is_finite() && (min..=max).contains(&number))
-        }
-        _ => false,
-    }
-}
 impl Manifest {
+    fn has_settings(&self) -> bool {
+        if !self.settings.is_empty() {
+            return true;
+        }
+        #[cfg(windows)]
+        if self.source_kind() == Some(SourceKind::Https)
+            && self.network.as_ref().is_some_and(|network| network.min_refresh_seconds.is_some())
+        {
+            return true;
+        }
+        false
+    }
+
     fn decode(contents: &str) -> Result<Self> {
         #[derive(Deserialize)]
         struct ApiHeader {
@@ -465,6 +510,11 @@ impl Manifest {
         if m.has_capability("event") != m.events.is_some() {
             return Err(fail("声明 event 时须在 events 中订阅一次 focus.finished"));
         }
+        if (!m.data.is_empty() || m.timezones) && m.runtime != "js"
+            || !package_data::valid_names(&m.data)
+        {
+            return Err(fail("只有脚本插件可声明时区与包根目录中的 JSON 数据文件"));
+        }
         if let Some(layout) = &m.status_layout {
             if !m.is_status_page() {
                 return Err(fail("statusLayout 只适用于声明了 status.page 的插件"));
@@ -477,12 +527,24 @@ impl Manifest {
             }
         }
         #[cfg(windows)]
-        match (m.source_kind(), &m.network) {
-            (Some(SourceKind::Https), Some(network)) if network.valid() => {}
-            (Some(SourceKind::Https), _) | (_, Some(_)) => {
-                return Err(fail("只有 HTTPS 数据源可声明 network，且须提供有效的域名白名单"));
+        {
+            let https = m.source_kind() == Some(SourceKind::Https);
+            let action = m.capabilities.iter().any(|capability| capability == "action");
+            if let Some(network) = &m.network {
+                let defaults = m.settings.iter().map(|field| {
+                    (field.key.clone(), field.default.clone())
+                }).collect();
+                if (!https && !(action && network.only_hosts())) || !network.valid(&defaults) {
+                    return Err(fail("HTTPS 数据源或宿主打开链接需要有效的域名白名单和地址"));
+                }
+            } else if https {
+                return Err(fail("HTTPS 数据源需要声明 network"));
             }
-            _ => {}
+            if let Some(attribution) = &m.attribution {
+                if !https || !m.network.as_ref().is_some_and(|network| attribution.valid(network)) {
+                    return Err(fail("数据来源标注须使用已声明的 HTTPS 域名和有效名称"));
+                }
+            }
         }
         let material = m.is_material();
         if m.is_wireless() {
@@ -541,21 +603,9 @@ impl Manifest {
         {
             return Err(fail("脚本插件只能申请 source.read 一项权限，且不能带材质参数"));
         }
-        let mut keys = std::collections::BTreeSet::new();
         if m.settings.len() > 32
             || (!m.settings.is_empty() && !m.capabilities.iter().any(|c| c == "settings"))
-            || !m.settings.iter().all(|f| {
-                (f.kind == "number") == material
-                    && valid_field(f, &f.default)
-                    && !f.label.trim().is_empty()
-                    && f.label.chars().count() <= 80
-                    && f.key.starts_with(|c: char| c.is_ascii_lowercase())
-                    && f.key.len() <= 40
-                    && f.key.bytes().all(|b| {
-                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
-                    })
-                    && keys.insert(&f.key)
-            })
+            || !valid_fields(&m.settings, material)
         {
             return Err(fail("设置项名称、类型、默认值或显示格式无效"));
         }
@@ -667,7 +717,10 @@ impl Package {
             validate_code_free_files(&base, &base.join("plugin.json"), &resolved, manifest.is_material())?;
         }
         let source = bounded(&resolved, manifest.source_limit())?;
-        Self::from_entry(manifest, source, cover)
+        let data = package_data::read_data(&manifest.data, |name| package_data::read_file(&base, name))?;
+        let mut package = Self::from_entry(manifest, source, cover)?;
+        package.data = data;
+        Ok(package)
     }
 
     fn from_entry(manifest: Manifest, source: String, cover: CoverPng) -> Result<Self> {
@@ -678,6 +731,7 @@ impl Package {
             source,
             manifest,
             cover: Some(cover),
+            data: BTreeMap::new(),
             page_shortcut_colors: OnceLock::new(),
             appearance: OnceLock::new(),
         };
@@ -760,29 +814,57 @@ impl Package {
         source: SourceInput,
         call: Call,
     ) -> Result<Output> {
-        let runtime = rquickjs::Runtime::new()?;
-        runtime.set_memory_limit(4 * 1024 * 1024);
-        runtime.set_max_stack_size(128 * 1024);
-        let ctx = rquickjs::Context::full(&runtime)?;
+        self.render_input_with(values, storage, today, source, call, None, &mut Vec::new())
+            .map(|(output, _)| output)
+    }
+
+    fn render_input_with(
+        &self,
+        values: &Values,
+        storage: &Value,
+        today: &str,
+        source: SourceInput,
+        call: Call,
+        mock: Option<&devtools::MockInput>,
+        logs: &mut Vec<String>,
+    ) -> Result<(Output, String)> {
         let mut input = json!({"settings":values,"storage":storage,"today":today});
+        script_settings::time_input(&mut input, chrono::Utc::now(), self.manifest.timezones, &self.manifest.settings, values);
+        if !self.data.is_empty() {
+            input["data"] = serde_json::to_value(package_data::data_input(&self.data)?)?;
+        }
         let require_source = self.manifest.source_kind().is_some();
-        let ready = !require_source || matches!(&source, SourceInput::Ready { .. });
+        let ready = !require_source
+            || source.ready()
+            || mock.is_some_and(|mock| mock.sources.is_some());
         if require_source {
-            input["source"] = serde_json::to_value(source)?;
+            #[cfg(windows)]
+            if let Some(sources) = self.manifest.network.as_ref().and_then(|n| n.sources.as_ref()) {
+                let sources = match source {
+                    SourceInput::Multiple(sources) => sources,
+                    _ => sources.iter().map(|source| {
+                        (source.key.clone(), SourceInput::Unconfigured)
+                    }).collect(),
+                };
+                input["sources"] = serde_json::to_value(sources)?;
+            } else {
+                input["source"] = serde_json::to_value(source)?;
+            }
+            #[cfg(not(windows))]
+            {
+                input["source"] = serde_json::to_value(source)?;
+            }
         }
         let invocation = call.prepare(&mut input);
-        let input = input.to_string();
-        let end = Instant::now() + Duration::from_millis(30);
-        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= end)));
-        let raw = ctx.with(|c| -> rquickjs::Result<String> {
-            c.eval::<(), _>(self.source.as_bytes())?;
-            c.globals().set("__input", input)?;
-            c.eval(invocation)
-        })?;
-        if raw.len() > 16 * 1024 {
-            return Err(fail("插件输出超过 16 KiB"));
+        if let Some(mock) = mock {
+            mock.apply(&mut input);
         }
-        let mut output: Output = serde_json::from_str(&raw)?;
+        let raw = devtools::run_script(
+            self.source.as_bytes(), &self.manifest.entry, input.to_string(), invocation, logs,
+        )?;
+        let (output, storage) = script_settings::split_output(&raw)?;
+        let mut output: Output = serde_json::from_value(output)?;
+        output.storage = storage;
         let surfaces = self.manifest.surfaces();
         let has = |surface| surfaces.contains(&surface);
         if self.manifest.legacy_calendar_card() {
@@ -798,14 +880,13 @@ impl Package {
             if !has(Surface::StatusPage) {
                 return Err(fail("此插件未声明状态页能力"));
             }
-            if !self.manifest.has_capability("action")
-                && (!status.actions.is_empty() || !status.fields.is_empty())
-            {
-                return Err(fail("此插件未声明按钮和表单能力"));
+            if !self.manifest.has_capability("action") && status.has_interactions() {
+                return Err(fail("此插件未声明状态页交互能力"));
             }
             if !status.valid() {
                 return Err(fail("状态页需要返回格式有效的 status 或 null"));
             }
+            self.manifest.check_action_links(status)?;
         }
         if let Some(quota) = &output.quota {
             if !has(Surface::Quota) {
@@ -820,9 +901,13 @@ impl Package {
         }) {
             return Err(fail("插件提醒需要 notice 能力以及格式有效的 id、title 和 body"));
         }
+        if output.pinned.as_ref().is_some_and(|pinned| !has(Surface::IslandPinned) || !pinned.valid()) {
+            return Err(fail("常驻位需要声明 island.pinned 并返回符合格式的 pinned"));
+        }
         if !ready {
             output.status = None;
             output.quota = None;
+            output.pinned = None;
         }
         if has(Surface::TasksCard) {
             // 只有卡片一种输出时必须有字；同时有其他输出时，空字表示这次不显示卡片。
@@ -843,7 +928,7 @@ impl Package {
         if !output.storage.is_null() && !self.manifest.capabilities.iter().any(|s| s == "storage") {
             return Err(fail("未声明私有存储"));
         }
-        Ok(output)
+        Ok((output, raw))
     }
 }
 
@@ -861,10 +946,14 @@ enum Rendered {
 struct Job {
     cancelled: Arc<AtomicBool>,
     reading_source: bool,
+    #[cfg(windows)]
+    fetch: std::sync::mpsc::Receiver<source_https::FetchState>,
     result: std::thread::JoinHandle<std::result::Result<Rendered, String>>,
 }
 pub struct LocalPlugins {
     jobs: BTreeMap<String, Job>,
+    devtools: devtools::DevTools,
+    pinned: pinned::PinnedState,
     #[cfg(windows)]
     wireless: crate::bt::compat::Store,
     #[cfg(windows)]
@@ -891,6 +980,8 @@ pub struct LocalPlugins {
     interactions: InteractionState,
     calendar_day: String,
     next: BTreeMap<String, Instant>,
+    #[cfg(windows)]
+    source_fetch: BTreeMap<String, source_https::FetchState>,
     errors: BTreeMap<String, String>,
     notice: String,
     pending: Option<String>,
@@ -904,6 +995,8 @@ impl LocalPlugins {
     pub fn open(dir: PathBuf) -> Self {
         let mut s = Self {
             jobs: BTreeMap::new(),
+            devtools: devtools::DevTools::default(),
+            pinned: pinned::PinnedState::open(&dir),
             #[cfg(windows)]
             wireless: Default::default(),
             #[cfg(windows)]
@@ -931,6 +1024,8 @@ impl LocalPlugins {
             interactions: InteractionState::default(),
             calendar_day: String::new(),
             next: BTreeMap::new(),
+            #[cfg(windows)]
+            source_fetch: BTreeMap::new(),
             errors: BTreeMap::new(),
             notice: String::new(),
             pending: None,
@@ -953,7 +1048,8 @@ impl LocalPlugins {
                 if !valid_id(id) {
                     continue;
                 }
-                let parsed = bounded(&p, 2 * 1024 * 1024)
+                // 快照中的脚本、包数据和设置字符串在 JSON 中还会转义。
+                let parsed = bounded(&p, 4 * 1024 * 1024)
                     .ok()
                     .and_then(|v| serde_json::from_str::<Record>(&v).ok());
                 let valid = parsed.as_ref().is_some_and(|r| r.valid(id));
@@ -968,6 +1064,7 @@ impl LocalPlugins {
         if let Err(e) = read {
             s.notice = e.to_string()
         }
+        s.restore_pins();
         s.refresh_page_shortcuts();
         s.retain_available_appearance();
         #[cfg(windows)]
@@ -1012,6 +1109,7 @@ impl LocalPlugins {
         }
         crate::model::atomic_write(&self.path(id), &serde_json::to_vec(&r)?)?;
         self.records.insert(id.into(), r);
+        self.restore_pins();
         if shortcuts_changed {
             self.refresh_page_shortcuts();
         }
@@ -1157,7 +1255,10 @@ impl LocalPlugins {
         self.quota.remove(id);
         self.status.remove(id);
         self.interactions.forget(id);
+        self.pinned.output.remove(id);
         self.next.remove(id);
+        #[cfg(windows)]
+        self.source_fetch.remove(id);
         self.errors.remove(id);
         self.drafts.remove(id);
     }
@@ -1183,6 +1284,8 @@ impl LocalPlugins {
             storage: Value::Null,
             material_granted: false,
             source_grant: None,
+            #[cfg(windows)]
+            source_refresh_seconds: None,
             #[cfg(windows)]
             market_revoked: false,
             status_page_disabled: false,
@@ -1273,8 +1376,10 @@ impl LocalPlugins {
             return Err(fail("数据源类型与插件申请不一致"));
         }
         let credential = record.network().and_then(|network| network.credential.as_ref());
-        let previous_secret = if let Some(SourceGrant::Https { url }) = &grant {
-            record.network().unwrap().address(url)?;
+        let previous_secret = if let Some(grant) = grant.as_ref().filter(|grant| grant.kind() == SourceKind::Https) {
+            if !record.network().is_some_and(|network| network.accepts(grant)) {
+                return Err(fail("授权范围与插件的 HTTPS 数据源声明不一致"));
+            }
             if let Some(config) = credential {
                 let secret = secret.ok_or_else(|| fail("请输入数据源密钥"))?;
                 config.header_value(secret)?;
@@ -1308,6 +1413,19 @@ impl LocalPlugins {
     }
     fn save(&mut self, id: &str, v: Values) -> Result<()> {
         let mut r = self.installed(id)?;
+        #[cfg(windows)]
+        let v = {
+            let mut values = v;
+            if let Some(seconds) = values.remove(source_https::REFRESH_FIELD) {
+                let min = r.network().and_then(|network| network.min_refresh_seconds)
+                    .ok_or_else(|| fail("此插件未开放刷新间隔设置"))?;
+                let seconds = seconds.parse::<u32>().ok()
+                    .filter(|value| (min..=source_https::MAX_REFRESH_SECONDS).contains(value))
+                    .ok_or_else(|| fail("刷新间隔超出允许范围"))?;
+                r.source_refresh_seconds = Some(seconds);
+            }
+            values
+        };
         if !r
             .package
             .as_ref()
@@ -1317,7 +1435,7 @@ impl LocalPlugins {
             .iter()
             .all(|f| v.get(&f.key).is_some_and(|s| valid_field(f, s)))
         {
-            return Err(fail("请检查文本和日期格式 YYYY-MM-DD"));
+            return Err(fail("请检查设置格式和取值范围"));
         }
         r.values = v;
         self.put(id, r)?;
@@ -1358,6 +1476,7 @@ impl LocalPlugins {
             }
         }
         self.forget_view(id);
+        self.restore_pins();
         Ok(())
     }
     /// 移除重启检查没通过的安装记录。插件已经停止运行，这里只删掉留下的记录文件。
@@ -1390,6 +1509,9 @@ impl LocalPlugins {
         self.next.retain(|id, _| !belongs(id));
         self.status.retain(|id, _| !belongs(id));
         self.interactions.retain(|id| !belongs(id));
+        #[cfg(windows)]
+        self.source_fetch.retain(|id, _| !belongs(id));
+        self.pinned.output.retain(|id, _| !belongs(id));
         for (id, job) in &self.jobs {
             if belongs(id) {
                 job.cancelled.store(true, Ordering::Release);
@@ -1403,6 +1525,7 @@ impl LocalPlugins {
     }
 
     pub(crate) fn tick_features(&mut self, tasks_on: bool, calendar_on: bool, quota_on: bool, today: &str) {
+        self.poll_local_reloads(Instant::now());
         #[cfg(windows)]
         self.poll_market();
         let new_day = calendar_on && self.calendar_day != today;
@@ -1440,6 +1563,13 @@ impl LocalPlugins {
             if job.cancelled.load(Ordering::Acquire) {
                 continue;
             }
+            #[cfg(windows)]
+            if let Ok(fetch) = job.fetch.try_recv() {
+                if let Some(next) = fetch.next_due() {
+                    self.next.insert(id.clone(), next);
+                }
+                self.source_fetch.insert(id.clone(), fetch);
+            }
             let result = job
                 .result
                 .join()
@@ -1456,7 +1586,7 @@ impl LocalPlugins {
                     Ok(Some(output))
                 });
             match result {
-                Ok(Some(Output { card, marker, quota, status, notice, .. })) => {
+                Ok(Some(Output { card, marker, quota, status, notice, next_refresh_at, pinned, .. })) => {
                     self.interactions.forms.remove(&id);
                     #[cfg(windows)]
                     if let Some(notice) = notice {
@@ -1465,19 +1595,32 @@ impl LocalPlugins {
                     #[cfg(not(windows))]
                     let _ = notice;
                     self.errors.remove(&id);
-                    let Some(surfaces) = self
+                    let Some(manifest) = self
                         .records
                         .get(&id)
                         .and_then(|record| record.package.as_ref())
-                        .map(|package| package.manifest.surfaces())
+                        .map(|package| &package.manifest)
                     else {
                         continue;
                     };
+                    if let Some(at) = next_refresh_at {
+                        if manifest.capabilities.iter().any(|cap| cap == "timer") {
+                            let delay = script_settings::next_delay(chrono::Utc::now().timestamp(), at, manifest.refresh_seconds);
+                            let now = Instant::now();
+                            if let Some(next) = self.next.get_mut(&id) {
+                                *next = (*next).min(now + delay).max(now + Duration::from_secs(60));
+                            }
+                        }
+                    }
                     let live = self.live.clone();
-                    for surface in surfaces {
+                    for surface in manifest.surfaces() {
                         // 模块关着时这一位置的结果直接丢掉，重新打开时会补算。
                         let shown = surface == Surface::StatusPage || live.contains(&surface);
                         match surface {
+                            Surface::IslandPinned => match &pinned {
+                                Some(value) => { self.pinned.output.insert(id.clone(), value.clone()); }
+                                None => { self.pinned.output.remove(&id); }
+                            },
                             Surface::StatusPage => match &status {
                                 Some(status) => {
                                     self.interactions.revision += 1;
@@ -1515,6 +1658,7 @@ impl LocalPlugins {
                 Ok(None) => {
                     self.errors.remove(&id);
                     self.interactions.forms.remove(&id);
+                    self.pinned.output.remove(&id);
                     self.status.insert(id, Err(StatusHealth::Offline));
                 }
                 Err(e) => {
@@ -1523,6 +1667,7 @@ impl LocalPlugins {
                     self.quota.remove(&id);
                     self.status.remove(&id);
                     self.interactions.forms.remove(&id);
+                    self.pinned.output.remove(&id);
                     self.errors.insert(id, e);
                 }
             }
@@ -1559,11 +1704,8 @@ impl LocalPlugins {
             let call = self.interactions.pop_call(&id);
             let mut r = self.records[&id].clone();
             let today = today.to_owned();
-            let pkg = r.package.as_ref().unwrap();
-            self.next.insert(
-                id.clone(),
-                now + Duration::from_secs(pkg.manifest.refresh_seconds.into()),
-            );
+            let interval = r.refresh_interval();
+            self.next.insert(id.clone(), now + interval);
             static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let seq = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let stage = self
@@ -1571,8 +1713,29 @@ impl LocalPlugins {
                 .with_extension(format!("{}-{seq}.pending", std::process::id()));
             let cancelled = Arc::new(AtomicBool::new(false));
             let worker_cancelled = Arc::clone(&cancelled);
+            #[cfg(windows)]
+            let (send_fetch, fetch_report) = std::sync::mpsc::channel();
+            #[cfg(windows)]
+            let mut fetch = self.source_fetch.get(&id).cloned().unwrap_or_default();
+            let script_logs = self.devtools.logs.clone();
+            let plugin_id = id.clone();
             let result = std::thread::Builder::new().name("daozai-plugin-read".into()).spawn(move || {
                 let source = match r.source_grant() {
+                    #[cfg(windows)]
+                    Some(SourceGrant::HttpsSources { .. }) => {
+                        let package = r.package.as_ref().unwrap();
+                        let source = r.network().unwrap().read_sources(
+                            &package.manifest.id, &r.values, &worker_cancelled, &mut fetch, now, interval,
+                        );
+                        let _ = send_fetch.send(fetch);
+                        source
+                    }
+                    #[cfg(windows)]
+                    Some(grant @ SourceGrant::Https { .. }) => {
+                        let source = fetch.read("", now, interval, || r.read_source(grant, &worker_cancelled));
+                        let _ = send_fetch.send(fetch);
+                        source
+                    }
                     Some(grant) => match r.read_source(grant, &worker_cancelled) {
                         Ok(text) => SourceInput::Ready { text },
                         Err(_) => SourceInput::Offline,
@@ -1589,11 +1752,23 @@ impl LocalPlugins {
                 {
                     return Ok(Rendered::StatusOffline);
                 }
+                let mut logs = Vec::new();
+                #[cfg(windows)]
+                let status_offline = package.manifest.is_status_page()
+                    && matches!(&source, SourceInput::Multiple(_))
+                    && !source.ready();
                 let output = package
-                    .render_input(&r.values, &r.storage, &today, source, call)
-                    .map_err(|e| e.to_string())?;
+                    .render_input_with(&r.values, &r.storage, &today, source, call, None, &mut logs);
                 if worker_cancelled.load(Ordering::Acquire) {
                     return Err("读取已取消".into());
+                }
+                if !r.from_market {
+                    script_logs.append(&plugin_id, logs);
+                }
+                let (output, _) = output.map_err(|error| error.to_string())?;
+                #[cfg(windows)]
+                if status_offline {
+                    return Ok(Rendered::StatusOffline);
                 }
                 let staged = if r.storage != output.storage {
                     r.storage = output.storage.clone();
@@ -1607,7 +1782,13 @@ impl LocalPlugins {
             });
             match result {
                 Ok(result) => {
-                    self.jobs.insert(id, Job { cancelled, reading_source, result });
+                    self.jobs.insert(id, Job {
+                        cancelled,
+                        reading_source,
+                        #[cfg(windows)]
+                        fetch: fetch_report,
+                        result,
+                    });
                 }
                 Err(_) => {
                     self.status.remove(&id);
@@ -1682,6 +1863,16 @@ impl LocalPlugins {
             .as_ref()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn source_attribution(
+        &self,
+        id: &str,
+    ) -> Option<(&str, Option<&str>, Option<&chrono::DateTime<chrono::Local>>)> {
+        let attribution = self.records.get(id)?.package.as_ref()?.manifest.attribution.as_ref()?;
+        let last_success = self.source_fetch.get(id).and_then(|fetch| fetch.last_success.as_ref());
+        Some((&attribution.label, attribution.url.as_deref(), last_success))
+    }
+
     pub(crate) fn status_page(&self, id: &str) -> Option<(&str, Option<&PluginStatus>, StatusHealth)> {
         let record = self
             .records
@@ -1750,3 +1941,6 @@ mod quota_source_tests;
 #[cfg(all(test, windows))]
 #[path = "status_source_tests.rs"]
 mod status_source_tests;
+#[cfg(test)]
+#[path = "script_input_tests.rs"]
+mod script_input_tests;

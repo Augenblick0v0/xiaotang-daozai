@@ -71,6 +71,7 @@
           "lyrics.source",
           "quota.source",
           "status.page",
+          "island.pinned",
           "appearance.skin",
           "appearance.material",
           "navigation.shortcuts",
@@ -101,6 +102,20 @@
           }
         },
         "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"},
+        "sources": {
+          "description": "实验。每个来源的 key 须唯一。URL 占位符只能出现在路径和查询串。",
+          "type": "array", "minItems": 1, "maxItems": 3,
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
+              "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"}
+            },
+            "required": ["key", "url"],
+            "additionalProperties": false
+          }
+        },
+        "minRefreshSeconds": {"type": "integer", "minimum": 60, "maximum": 86400},
         "credential": {
           "type": "object",
           "properties": {
@@ -113,6 +128,17 @@
         }
       },
       "required": ["hosts"],
+      "not": {"required": ["url", "sources"]},
+      "additionalProperties": false
+    },
+    "attribution": {
+      "description": "实验。HTTPS 数据来源标注，链接域名须在 network.hosts 内。",
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": 80},
+        "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"}
+      },
+      "required": ["label"],
       "additionalProperties": false
     },
     "statusLayout": {
@@ -122,12 +148,12 @@
         "components": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 8,
+          "maxItems": 10,
           "items": {
             "oneOf": [
               {
                 "type": "object",
-                "properties": {"type": {"enum": ["state", "summary", "alert", "updated_at", "actions", "fields", "list", "chart", "text", "badge"]}},
+                "properties": {"type": {"enum": ["state", "summary", "alert", "updated_at", "actions", "fields", "list", "chart", "text", "badge", "counter", "clock", "countdown"]}},
                 "required": ["type"],
                 "additionalProperties": false
               },
@@ -163,7 +189,10 @@
             {"contains": {"properties": {"type": {"const": "alert"}}}, "minContains": 0, "maxContains": 1},
             {"contains": {"properties": {"type": {"const": "updated_at"}}}, "minContains": 0, "maxContains": 1},
             {"contains": {"properties": {"type": {"const": "actions"}}}, "minContains": 0, "maxContains": 1},
-            {"contains": {"properties": {"type": {"const": "fields"}}}, "minContains": 0, "maxContains": 1}
+            {"contains": {"properties": {"type": {"const": "fields"}}}, "minContains": 0, "maxContains": 1},
+            {"contains": {"properties": {"type": {"const": "counter"}}}, "minContains": 0, "maxContains": 4},
+            {"contains": {"properties": {"type": {"const": "clock"}}}, "minContains": 0, "maxContains": 4},
+            {"contains": {"properties": {"type": {"const": "countdown"}}}, "minContains": 0, "maxContains": 4}
           ]
         },
         "style": {
@@ -173,7 +202,7 @@
             "density": {"enum": ["comfortable", "compact"], "default": "comfortable"},
             "surface": {"enum": ["card", "plain"], "default": "card"},
             "emphasis": {"enum": ["normal", "strong"], "default": "normal"},
-            "icon": {"enum": ["battery", "cup", "clock", "chart"]}
+            "icon": {"enum": ["battery", "cup", "clock", "chart", "cloud", "calendar"]}
           },
           "additionalProperties": false
         }
@@ -247,187 +276,18 @@
     },
     "settings": {
       "type": "array",
-      "items": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "key": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_-]{0,39}$"
-              },
-              "label": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "type": {
-                "const": "switch"
-              },
-              "default": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "key",
-              "label",
-              "type",
-              "default"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "key": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_-]{0,39}$"
-              },
-              "label": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "type": {
-                "const": "segment"
-              },
-              "default": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "choices": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 80
-                },
-                "maxItems": 12,
-                "uniqueItems": true,
-                "minItems": 2
-              }
-            },
-            "required": [
-              "key",
-              "label",
-              "type",
-              "default",
-              "choices"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "key": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_-]{0,39}$"
-              },
-              "label": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "type": {
-                "const": "number"
-              },
-              "default": {
-                "type": ["number", "string"]
-              },
-              "min": {
-                "type": "number"
-              },
-              "max": {
-                "type": "number"
-              },
-              "step": {
-                "type": "number",
-                "exclusiveMinimum": 0
-              },
-              "unit": {
-                "type": "string",
-                "maxLength": 4,
-                "description": "材质滑块数值后的单位，只用于显示。"
-              },
-              "precision": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 3,
-                "description": "材质滑块显示的小数位数。未声明时沿用 step 的小数位数。"
-              }
-            },
-            "required": [
-              "key",
-              "label",
-              "type",
-              "default",
-              "min",
-              "max"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "key": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_-]{0,39}$"
-              },
-              "label": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "type": {
-                "const": "date"
-              },
-              "default": {
-                "type": "string",
-                "format": "date"
-              }
-            },
-            "required": [
-              "key",
-              "label",
-              "type",
-              "default"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "key": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_-]{0,39}$"
-              },
-              "label": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "type": {
-                "const": "text"
-              },
-              "default": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              }
-            },
-            "required": [
-              "key",
-              "label",
-              "type",
-              "default"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      },
-      "maxItems": 32,
-      "uniqueItems": true
+      "items": {"$ref": "#/$defs/setting"},
+      "maxItems": 32
+    },
+    "data": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[^./\\\\:*?\"<>|][^/\\\\:*?\"<>|]*\\.json$"},
+      "description": "实验。包根目录的 UTF-8 JSON 文件，单个最多 64 KiB，合计最多 256 KiB。"
+    },
+    "timezones": {
+      "type": "boolean",
+      "description": "实验。为设置中的 IANA 时区名提供当前偏移和夏令时状态。"
     },
     "assets": {
       "type": "array",
@@ -453,6 +313,59 @@
     "permissions"
   ],
   "additionalProperties": false,
+  "$defs": {
+    "setting": {
+      "type": "object",
+      "required": ["key", "label", "type", "default"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
+        "label": {"type": "string", "minLength": 1, "maxLength": 80},
+        "type": {"enum": ["text", "date", "switch", "choice", "number", "time", "weekdays", "list"]},
+        "default": {"type": "string"},
+        "min": {"type": "number"},
+        "max": {"type": "number"},
+        "step": {"type": "number", "exclusiveMinimum": 0},
+        "unit": {"type": "string", "maxLength": 4},
+        "precision": {"type": "integer", "minimum": 0, "maximum": 3},
+        "choices": {
+          "type": "array", "minItems": 2, "maxItems": 6, "uniqueItems": true,
+          "items": {
+            "type": "object", "required": ["value", "label"], "additionalProperties": false,
+            "properties": {
+              "value": {"type": "string", "minLength": 1, "maxLength": 80},
+              "label": {"type": "string", "minLength": 1, "maxLength": 80}
+            }
+          }
+        },
+        "item": {
+          "type": "array", "minItems": 1, "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/setting",
+            "properties": {"type": {"enum": ["text", "choice", "number", "date", "time"]}}
+          }
+        },
+        "maxItems": {"type": "integer", "minimum": 1, "maximum": 8}
+      },
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "text"}}}, "then": {"properties": {"default": {"minLength": 1, "maxLength": 80}}}},
+        {"if": {"properties": {"type": {"const": "date"}}}, "then": {"properties": {"default": {"format": "date"}}}},
+        {"if": {"properties": {"type": {"const": "switch"}}}, "then": {"properties": {"default": {"enum": ["true", "false"]}}}},
+        {"if": {"properties": {"type": {"const": "time"}}}, "then": {"properties": {"default": {"pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}}},
+        {"if": {"properties": {"type": {"const": "weekdays"}}}, "then": {"properties": {"default": {"pattern": "^(?:[1-7](?:,[1-7]){0,6})?$"}}}},
+        {
+          "if": {"properties": {"type": {"const": "number"}}},
+          "then": {
+            "required": ["min", "max", "step"],
+            "properties": {"default": {"pattern": "^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"}}
+          },
+          "else": {"not": {"anyOf": [{"required": ["min"]}, {"required": ["max"]}, {"required": ["step"]}, {"required": ["unit"]}, {"required": ["precision"]}]}}
+        },
+        {"if": {"properties": {"type": {"const": "choice"}}}, "then": {"required": ["choices"]}, "else": {"not": {"required": ["choices"]}}},
+        {"if": {"properties": {"type": {"const": "list"}}}, "then": {"required": ["item", "maxItems"]}, "else": {"not": {"anyOf": [{"required": ["item"]}, {"required": ["maxItems"]}]}}}
+      ]
+    }
+  },
   "allOf": [
     {
       "if": {
@@ -465,7 +378,23 @@
         "required": ["network"],
         "properties": {"runtime": {"const": "js"}, "permissions": {"maxProperties": 1}}
       },
-      "else": {"not": {"required": ["network"]}}
+      "else": {
+        "not": {"required": ["attribution"]},
+        "if": {"required": ["network"]},
+        "then": {
+          "properties": {
+            "capabilities": {"contains": {"const": "action"}},
+            "network": {"not": {"anyOf": [
+              {"required": ["url"]}, {"required": ["sources"]},
+              {"required": ["credential"]}, {"required": ["minRefreshSeconds"]}
+            ]}}
+          }
+        }
+      }
+    },
+    {
+      "if": {"anyOf": [{"required": ["data"]}, {"required": ["timezones"]}]},
+      "then": {"properties": {"runtime": {"const": "js"}}}
     },
     {
       "if": {"required": ["statusLayout"]},
@@ -532,16 +461,7 @@
         "not": {"required": ["material"]},
         "properties": {
           "capabilities": {"not": {"contains": {"const": "appearance.material"}}},
-          "permissions": {"not": {"required": ["screen.backdrop"]}},
-          "settings": {
-            "items": {
-              "if": {"properties": {"type": {"const": "number"}}},
-              "then": {
-                "properties": {"default": {"type": "number"}},
-                "not": {"anyOf": [{"required": ["unit"]}, {"required": ["precision"]}]}
-              }
-            }
-          }
+          "permissions": {"not": {"required": ["screen.backdrop"]}}
         }
       }
     },
@@ -643,14 +563,13 @@
           "dataVersion": {"const": 1},
           "entry": {"pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.js$"},
           "capabilities": {
-            "items": {"enum": ["status.page", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "event", "notice"]},
+            "items": {"enum": ["status.page", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "event", "notice", "island.pinned"]},
             "contains": {"const": "status.page"}
           },
           "permissions": {
             "properties": {"source.read": {"enum": ["file", "loopback", "https"]}},
             "additionalProperties": false
-          },
-          "settings": {"items": {"properties": {"type": {"enum": ["text", "date"]}}}}
+          }
         },
         "not": {"anyOf": [{"required": ["assets"]}, {"required": ["actions"]}]},
         "if": {"properties": {"settings": {"minItems": 1}}},

@@ -143,6 +143,8 @@ pub struct Env {
     pub idle_seconds: Option<f64>,
     /// 当前会话是否处于锁屏（Win + L、自动锁屏、唤醒后的登录界面）。
     pub screen_locked: bool,
+    /// 正在生成岛仔演示录屏。
+    pub recording: bool,
     /// 因「全屏时隐藏」而隐藏岛体，沿用外壳对设置和所在屏幕的判断。
     pub fullscreen_hidden: bool,
     /// 前台浏览器的顶部是否与岛重叠；岛仔自身窗口或暂不可读时为 None。
@@ -767,6 +769,7 @@ pub struct App {
     pub(crate) plugins: crate::sdk_spike::local::LocalPlugins,
     #[cfg(feature="sdk-js")]
     plugin_form_focused: bool,
+    pub(crate) pinned_display: Option<crate::sdk_spike::local::PinnedDisplay>,
     pub opts: Options,
     pub settings: model::Settings,
     /// 由主程序应用原生截图保护后再保存。
@@ -1015,6 +1018,7 @@ impl App {
             plugins: crate::sdk_spike::local::LocalPlugins::open(model::config_dir().join("local-plugins")),
             #[cfg(feature="sdk-js")]
             plugin_form_focused: false,
+            pinned_display: None,
             opts,
             render_compat_running: settings.render_compat,
             settings,
@@ -2157,9 +2161,15 @@ impl App {
         #[cfg(feature="sdk-js")]
         {
             if let Some(index)=self.page.checked_sub(PAGE_NAMES.len()) {
-                return self.status_pages.get(index).map_or(
+                let page=self.status_pages.get(index);
+                let height=page.map_or(
                     crate::plugin_status_ui::STATUS_PAGE_H, |(id,_)|self.plugins.status_height(id),
                 );
+                #[cfg(windows)]
+                if page.is_some_and(|(id,_)|self.plugins.source_attribution(id).is_some()) {
+                    return height+crate::plugin_status_ui::ATTRIBUTION_HEIGHT;
+                }
+                return height;
             }
             if self.page==TODO_PAGE && self.plugins.has_card(){return PH+46.0;}
         }
@@ -2217,6 +2227,8 @@ impl App {
         let mut cmds = Vec::new();
 
         self.tick(env, dt, elapsed);
+        #[cfg(feature="sdk-js")]
+        if self.plugins.watch_files_enabled() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         self.sync_device(env);
         self.update_mail_code_alerts(env);
         self.tick_alerts();
@@ -2265,6 +2277,21 @@ impl App {
         // 放不下整组时不挤压其他常驻项，整组隐藏。
         let wireless_w=self.wireless_bar_width();
         if !wireless.is_empty()&&wireless_w<=WIN_W-32.0-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
+        #[cfg(feature="sdk-js")]
+        {
+            let width = (self.resident_limit() - layout.width - 12.0).min(156.0);
+            self.pinned_display = None;
+            let fits = if self.side() { self.side_bar_len() + crate::side_dock::PINNED_HEIGHT <= self.resident_limit() }
+                else { width >= 58.0 };
+            let suppress = self.open || self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
+                || plugin_notice_detail || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked
+                || !fits;
+            self.pinned_display = self.plugins.pinned_display(suppress).map(|(value, repaint)| {
+                if let Some(delay) = repaint { ctx.request_repaint_after(delay); }
+                if !self.side() { layout.append_slot(bar::PINNED, width); }
+                value
+            });
+        }
         if self.pet_enabled() {
             if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
             else if self.island_lyrics_active() {layout.x[bar::PET]=Some(60.0-self.lyric_bar_width()/2.0);}
@@ -2743,6 +2770,11 @@ impl App {
         let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0});
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
+        #[cfg(feature="sdk-js")]
+        if page_before!=self.page || !self.open || self.page<PAGE_NAMES.len()
+            || crate::plugin_status_ui::sensitive_values_blocked(self.settings.exclude_from_capture,env) {
+            crate::plugin_status_ui::clear_sensitive_reveal(&ctx);
+        }
         if page_before!=self.page && self.open {
             let previous=self.page_scroll_area.map_or(hit,|area|hit.union(area));
             // 滚轮续翻的空白带按最终页边界计算，点击区域则跟随当前画面。
@@ -3676,6 +3708,10 @@ impl App {
             if let Some(x)=layout.x[bar::PERFORMANCE] {self.performance_bar(&c,local_cx+x);}
             self.draw_wireless_bar(&c,local_cx,&layout);
             if let Some(x)=layout.x[bar::WEATHER] { self.draw_pill_weather(&c,local_cx+x,&layout); }
+            #[cfg(feature="sdk-js")]
+            if let (Some(x), Some(display)) = (layout.x[bar::PINNED], &self.pinned_display) {
+                display.draw(&c, local_cx+x, 15.0, layout.widths[bar::PINNED], false);
+            }
         }
         if self.pomo.running && compact_alpha>0.004 {
             crate::focus_bar::draw(&base.faded(compact_alpha),local_cx+layout.x[bar::FOCUS].unwrap(),15.0,self.t,&self.pomo,self.phase_secs(self.pomo.phase),false);
@@ -3961,7 +3997,14 @@ impl App {
             let backdrop=crate::plugin_status_ui::StatusBackdrop{
                 palette:self.island_palette(),island:self.island_overlay_fill(),
             };
-            let interaction=self.plugins.draw_status_controls(c,id,backdrop);
+            let privacy_blocked=!self.open
+                || crate::plugin_status_ui::sensitive_values_blocked(self.settings.exclude_from_capture,env);
+            let interaction=self.plugins.draw_status_controls(c,id,backdrop,privacy_blocked);
+            #[cfg(windows)]
+            if let Some((label,url,time))=self.plugins.source_attribution(id) {
+                let top=self.plugins.status_height(id);
+                crate::plugin_status_ui::draw_attribution(c,id,top,label,url,time);
+            }
             if c.live {
                 self.plugin_form_focused=interaction.focused;
                 if interaction.gained_focus {cmds.push(Cmd::Focus);}

@@ -1,8 +1,8 @@
 //! 插件集市的目录读取、作者工具与包校验。
 
 use super::{
-    bounded, cover::COVER_LIMIT, fail, valid_id, CoverPng, Manifest, Package, Result, Values,
-    COVER_FILE,
+    bounded, cover::COVER_LIMIT, devtools, fail, valid_id, CoverPng, Manifest, Package, Result,
+    SourceInput, Values, COVER_FILE,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::digest::{digest, SHA256};
@@ -16,13 +16,13 @@ use std::{
     io::{self, Cursor, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use url::Url;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 const MANIFEST_LIMIT: u64 = 32 * 1024;
-const ZIP_LIMIT: u64 = 576 * 1024;
+const ZIP_LIMIT: u64 = 832 * 1024;
 const CATALOG_LIMIT: u64 = 64 * 1024;
 const AVATAR_LIMIT: u64 = 64 * 1024;
 const CATALOG_FORMAT: u32 = 1;
@@ -477,22 +477,29 @@ fn supported(manifest: &Manifest) -> Result<()> {
 
 fn decode_zip(raw: &[u8]) -> Result<Package> {
     if raw.len() as u64 > ZIP_LIMIT {
-        return Err(fail("插件 ZIP 超过 576 KiB"));
+        return Err(fail("插件 ZIP 超过 832 KiB"));
     }
     let mut zip = ZipArchive::new(Cursor::new(raw))
         .map_err(|error| fail(&format!("插件 ZIP 格式无效：{error}")))?;
-    if zip.len() > 3
-        || zip.has_duplicate_names()
+    if zip.has_duplicate_names()
         || zip.offset() != 0
         || zip.has_overlapping_entries()?
     {
-        return Err(fail("插件 ZIP 只能包含清单、入口和封面三个根目录文件"));
+        return Err(fail("插件 ZIP 包含重复或无效文件"));
     }
     let manifest = Manifest::decode(&zip_text(&mut zip, "plugin.json", MANIFEST_LIMIT)?)?;
     supported(&manifest)?;
+    if zip.len() != 3 + manifest.data.len() {
+        return Err(fail("插件 ZIP 只能包含清单、入口、封面和声明的数据文件"));
+    }
     let source = zip_text(&mut zip, &manifest.entry, manifest.source_limit())?;
     let cover = CoverPng::decode(zip_bytes(&mut zip, COVER_FILE, COVER_LIMIT)?)?;
-    Package::from_entry(manifest, source, cover)
+    let data = super::package_data::read_data(&manifest.data, |name| {
+        zip_text(&mut zip, name, super::package_data::DATA_FILE_LIMIT)
+    })?;
+    let mut package = Package::from_entry(manifest, source, cover)?;
+    package.data = data;
+    Ok(package)
 }
 
 fn zip_text(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str, limit: u64) -> Result<String> {
@@ -557,6 +564,51 @@ pub(super) fn validate_project(path: &Path) -> Result<String> {
         "{} v{} 校验通过",
         package.manifest.id, package.manifest.version
     ))
+}
+
+pub(super) fn test_project(path: &Path, mock_path: Option<&Path>) -> Result<String> {
+    if path.file_name().and_then(|name| name.to_str()) != Some("plugin.json") {
+        return Err(fail("请指定插件根目录的 plugin.json"));
+    }
+    let manifest: Value = serde_json::from_str(&bounded(path, MANIFEST_LIMIT)?)?;
+    let report = devtools::capability_report(&manifest);
+    let package = Package::read(path)
+        .map_err(|error| fail(&format!("{}：{error}\n{report}", path.display())))?;
+    let manifest = &package.manifest;
+    let heading = format!("{} v{} 校验通过\n{report}", manifest.id, manifest.version);
+    if manifest.runtime != "js" {
+        if mock_path.is_some() {
+            return Err(fail("模拟输入只适用于 JavaScript 插件"));
+        }
+        if manifest.is_material() && !cfg!(feature = "sdk-material") {
+            return Err(fail(&format!("当前版本未启用 GPU 材质支持\n{report}")));
+        }
+        return Ok(heading);
+    }
+    let mock = mock_path
+        .map(|path| serde_json::from_str::<devtools::MockInput>(&bounded(path, 2 * 1024 * 1024)?)
+            .map_err(|error| fail(&format!("模拟输入 {} 无效：{error}", path.display()))))
+        .transpose()?
+        .unwrap_or_default();
+    let values = package.settings_values(mock.settings.as_ref().unwrap_or(&Values::new()));
+    let today = match mock.now {
+        Some(now) => chrono::DateTime::from_timestamp_millis(now)
+            .ok_or_else(|| fail("模拟输入 now 超出 Unix 毫秒时间戳的范围"))?
+            .with_timezone(&chrono::Local),
+        None => chrono::Local::now(),
+    }.date_naive().to_string();
+    let mut lines = Vec::new();
+    let started = Instant::now();
+    let run = package.render_input_with(
+        &values, &mock.storage, &today, SourceInput::Unconfigured, super::interactions::Call::Refresh,
+        Some(&mock), &mut lines,
+    );
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    let logs = if lines.is_empty() { String::new() } else {
+        format!("\n脚本日志\n{}", lines.join("\n"))
+    };
+    let (_, raw) = run.map_err(|error| fail(&format!("{error}\n{report}{logs}")))?;
+    Ok(format!("{heading}\nrefresh 用时 {elapsed:.2} ms\n{raw}{logs}"))
 }
 
 pub(super) fn create_template(
@@ -704,6 +756,10 @@ pub(super) fn pack(manifest_path: &Path, output: &Path) -> Result<()> {
     zip.start_file(COVER_FILE, options)?;
     let cover = package.cover.as_ref().ok_or_else(|| fail("缺少插件封面"))?;
     zip.write_all(cover.bytes())?;
+    for (name, text) in &package.data {
+        zip.start_file(name, options)?;
+        zip.write_all(text.as_bytes())?;
+    }
     let raw = zip.finish()?.into_inner();
     decode_zip(&raw)?;
     write_new(output, &raw)
@@ -800,13 +856,16 @@ pub(in crate::sdk_spike) fn author_command(args: &[OsString]) -> Option<ExitCode
     // Windows 图形程序的显式作者命令与父终端共用控制台。
     unsafe { AttachConsole(u32::MAX) };
     let result = match (operation, &args[2..]) {
-        ("--plugin-test", [manifest]) => validate_project(Path::new(manifest)),
+        ("--plugin-test", [manifest]) => test_project(Path::new(manifest), None),
+        ("--plugin-test", [manifest, flag, mock]) if flag == "--input" => {
+            test_project(Path::new(manifest), Some(Path::new(mock)))
+        }
         ("--plugin-pack", [manifest, output]) => pack(Path::new(manifest), Path::new(output))
             .map(|_| format!("已生成插件包 {}", Path::new(output).display())),
         ("--plugin-submit", [zip, catalog]) => submit(Path::new(zip), Path::new(catalog))
             .map(|_| format!("已提交到测试集市 {}", Path::new(catalog).display())),
         _ => Err(fail(match operation {
-            "--plugin-test" => "用法：--plugin-test <plugin.json>",
+            "--plugin-test" => "用法：--plugin-test <plugin.json> [--input <mock.json>]",
             "--plugin-pack" => "用法：--plugin-pack <plugin.json> <输出 ZIP>",
             _ => "用法：--plugin-submit <插件 ZIP> <catalog.json>",
         })),

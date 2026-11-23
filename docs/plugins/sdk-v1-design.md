@@ -23,20 +23,21 @@ function refresh({ settings, today }) {
 | --- | --- | --- |
 | 文本、日期设置 · 已实现 | 清单的 settings 列出字段，在上例读取 settings.title 和 settings.target | 归属模块的插件设置 |
 | 材质数字参数 · 已实现 | 清单声明 `type: "number"`、`min`、`max`、`step` 和字符串形式的 `default`，可选 `unit` 和 `precision`。着色器按清单顺序用 `param(index)` 取值，最多 32 项 | 「设置 → 外观 → 材质」，拖动滑块实时应用 |
-| 脚本插件的开关、分段、数字 · 待宿主实现 | 清单字段示意 `{key:"minutes",type:"number",min:5,max:180,default:45,label:"提醒间隔"}`。开关用 switch，选项用 segment 和 choices。函数读取 settings.minutes | 唯一归属设置页 |
+| 脚本插件设置 · 实验 | text、date、switch、choice、number、time、weekdays、list。默认值和保存值均为字符串 | 所属设置页 |
 | 文字卡、私有存储 · 已实现 | 上例返回 card 和 storage。首次的 storage 为 null，之后可用 `storage?.lastDays` 读回天数 | `owner: "tasks"` 显示在待办页 |
 | 日期标注 · 已实现 | 声明 `calendar.marker`，`refresh` 返回 `marker`，空字表示当天不标注。旧版 `owner: "calendar"` 加 `card` 的写法继续有效，`card` 即标注 | 展开「日程 → 日历」查看电脑当天日期下方的标注 |
 | 一个插件多处输出 · 测试版 | 在 capabilities 里同时列出几种输出，例如 `["card","calendar.marker","timer"]`，一次返回 `{card, marker}`。同时有多种输出时，某项返回空值表示这次不显示 | 每处输出只跟着自己所在模块的开关，关日程只撤日历标注；关掉插件归属的模块则整个插件暂停 |
 | 周期刷新 · 已实现 | 两个样例在清单声明 `"refreshSeconds":60` 和 timer 能力。到期由岛仔调用 refresh | 卡片按期更新 |
-| 常驻、固定、临时卡 · 待宿主实现 | `function refresh(i){return {cards:[{id:"job",mode:"temporary",text:i.settings.title,ttlMs:5000}]}}` | 常驻栏、临时位置，用户自行选择固定 |
+| 岛上常驻位 · 实验 | 声明 `island.pinned`，通过 `refresh` 返回 `pinned:{text:"今日金价",value:"850 元/克",icon:"coin"}` | 收起的岛，由用户选择并排序 |
 | 结构化状态卡和独立详情页 · 测试版 | 清单使用 `"owner":"status"` 和 `"capabilities":["status.page","timer"]`，`refresh` 返回 `status`。可用 `statusLayout` 选择组件、排序和样式，可加入列表、迷你折线、多行说明和标签。 | 在岛上翻页查看，在「设置 → 页面管理 → 状态详情」单独启停 |
-| 状态详情按钮与表单 · 测试版 | 同时声明 action 和 status.page，状态结果提供 actions 和 fields，点击调用 action(input) | 在状态详情输入内容和点击操作按钮 |
-| 可编辑独立模块、列表、表单 · 待宿主实现 | 清单声明 module 与按钮 `actions:["save"]`。示意 `function action(i){return {page:{kind:"detail",text:i.form.text},storage:{note:i.form.text}}}` | 岛上功能栏查看、编辑，侧栏调偏好，页面管理启停 |
+| 实时状态组件与敏感值 · 实验 | 布局选择 `counter`、`clock`、`countdown`，由岛仔计算实时读数。金额等数据须标记 `sensitive:true`。 | 在状态详情页查看，点击暂时显示敏感值 |
+| 状态详情交互 · 实验 | 同时声明 `action` 和 `status.page`。可使用按钮、单行表单、可点的列表项，以及宿主的打开链接和复制动作 | 在状态详情输入内容或点击操作 |
+| 可编辑独立模块 · 待宿主实现 | 清单声明 module 与按钮 `actions:["save"]`。示意 `function action(i){return {page:{kind:"detail",text:i.form.text},storage:{note:i.form.text}}}` | 岛上功能栏查看、编辑，侧栏调偏好，页面管理启停 |
 | 日程来源 · 待宿主实现 | `function refresh(i){return {calendar:[{id:"anniversary",title:i.settings.title,date:i.settings.target}]}}` | 日程里的来源，按来源和条目 ID 更新 |
 | 歌词来源 · 待宿主实现 | `function refresh(i){return {lyrics:{trackId:i.track.id,lines:i.source.lines}}}`。换歌后宿主只接收当前曲目的结果 | 原音乐页 |
 | AI 额度来源 · 测试版 | 清单使用 `"owner":"quota"` 和 `"capabilities":["quota.source","timer"]`，`refresh` 返回 `quota`。 | 原 AI 额度面板中按插件名称显示来源页签 |
-| 专注事件 · 测试版 | 声明 event，清单顶层写 "events":["focus.finished"]。专注计时完成时调用 event(input) | 启用插件后完成一轮专注 |
-| 一次性提醒 · Windows 测试版 | 声明 notice，脚本返回 notice 对象 | 岛上的通知与未读，遵循系统内的通知和正文显示开关 |
+| 专注事件 · 实验 | 声明 event，清单顶层写 "events":["focus.finished"]。专注计时完成时调用 event(input) | 启用插件后完成一轮专注 |
+| 一次性提醒 · Windows 实验 | 声明 notice，脚本返回 notice 对象 | 岛上的通知与未读，遵循系统内的通知和正文显示开关 |
 | 只读数据源 · Windows 测试版 | 清单通过 `permissions.source.read` 声明 `file`、`loopback` 或 `https`。宿主将已授权数据传给 `refresh` 的 `source` 输入。 | 「设置 → 插件 → 已安装 → 授权数据源」 |
 | 皮肤 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.skin`，入口 `theme.json` | 设置 → 外观 → 皮肤 |
 | 功能图标 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.icon`，入口 `icons.json` | 设置 → 外观 → 功能图标，替换设置侧栏及功能标题卡图标 |
@@ -65,6 +66,12 @@ action 接收按钮 ID 和表单值，event 接收事件名和事件数据。两
 每个插件只有一个主要设置归属。「已安装」每行统一提供路径（前往设置）、开关和「···」菜单（查看详情、反馈问题、卸载）。列表按设置归属分组，材质组同时只开一个。页面管理控制模块运行。设置页复用岛仔已有的开关、选择、数字、文本行和功能标题卡，保留必要设置与关键提醒，合并重复提示，内容多时才收起低频选项。
 
 插件提供的设置项在所属设置页使用统一样式。标题旁显示「插件」小标，插件开关开启时用紫色，关闭时用灰色。复用宿主现有的小标和开关组件。页面快捷切换等显示偏好开关也使用该样式，各自保存对应的显示选择。
+
+### 岛上常驻位（实验）
+
+插件保留原有归属和对应输出能力，并在清单增加 `island.pinned`。`pinned.text` 最长 12 字，`value` 可用数字、最多 24 字的文字、`{counter:{…}}` 或 `{countdown:{…}}`。实时参数与状态页共用，由宿主按需重绘。`icon` 可选 `clock`、`chart`、`coin`、`calendar`、`cup`、`cloud`。通过 `pinned.sensitive:true` 隐藏值，计数器自身的 `sensitive:true` 也会生效。
+
+在插件所属设置页开启「在岛上常驻显示」，再到岛的设置调整顺序。最多三个，每八秒轮换。通知弹窗（含接入为通知的来电）和岛上歌词优先显示。展开、锁屏、全屏隐藏、极简模式或常驻空间不足时让出位置。关闭插件或其所属模块会立即撤下内容。
 
 ## 4. 关闭后会发生什么
 
@@ -97,34 +104,41 @@ JS 卡片可用空权限，或申请一个本地只读数据源。材质插件�
 
 ### 只读数据源
 
-一款待办、日程、额度来源或状态详情插件可申请一种数据源。在「设置 → 插件 → 已安装」为插件选择一个普通本地文件，或确认完整的本机 HTTP 或 HTTPS 地址。授权可随时撤销，卸载会清除授权。
+待办、日程、额度来源和状态详情插件可以申请一类数据源。在「设置 → 插件 → 已安装」授权所选文件、本机 HTTP 地址或清单声明的 HTTPS 来源。授权可随时撤销，卸载会清除授权。
 
 - `file` 读取系统选择器选中的一个 UTF-8 文件，拒绝网络盘、目录和重解析路径。数据文件可以在原路径更新。
 - `loopback` 对用户确认的完整地址做 GET，例如 `http://127.0.0.1:8080/status`。支持 `127.0.0.1`、`[::1]` 和 `localhost`，直接连接回环地址，设置 2 秒请求预算，拒绝重定向、URL 账号密码和非回环地址。
 - `file` 和 `loopback` 的读取上限均为 128 KiB。
-- `https` 对用户确认的地址做 GET。清单须在 `network.hosts` 列出 1 至 4 个完整域名，逐个精确匹配，支持选填 `url` 预填地址。宿主使用 443 端口和公网解析结果，禁用代理和重定向，10 秒超时，正文最多 256 KiB，必须为 UTF-8。
+- `https` · 实验。清单在 `network.hosts` 列出 1 至 4 个完整域名，由用户一次授权 `network.sources` 声明的 1 至 3 个 GET 来源。每个来源使用唯一 `key`，路径和查询串可以用 `{settings.设置键}` 引用清单中声明的设置值，宿主按 UTF-8 百分号编码。旧清单仍可使用 `network.url` 预填单一地址。
+- HTTPS 每次请求都按白名单核对地址，只连接解析出的公网地址，使用 443 端口。每个来源禁用代理和重定向，超时 10 秒，响应最多 256 KiB UTF-8。
 - 脚本收到状态和响应文本。路径、地址、密钥及文件和网络操作留在宿主。
 
-需要密钥的清单可声明 `credential`。宿主将用户输入的密钥保存在 Windows 凭据管理器，按所配置的请求头和前缀发送。撤销授权或卸载会删除密钥，更新后地址移出白名单或凭据配置改变时需要重新授权。
+需要密钥的清单可声明 `credential`。宿主将密钥保存在 Windows 凭据管理器，按声明的请求头和前缀向每个来源发送。撤销授权或卸载会删除密钥。更新时改动域名白名单、来源或凭据配置，需要重新确认授权。以下是使用 GoldAPI.io 的清单片段。
 
 ```json
 {
   "permissions": {"source.read": "https"},
   "network": {
-    "hosts": ["api.example.com"],
-    "url": "https://api.example.com/v1/status",
+    "hosts": ["www.goldapi.io"],
+    "sources": [{"key": "gold", "url": "https://www.goldapi.io/api/XAU/CNY"}],
     "credential": {
-      "label": "服务访问令牌",
-      "header": "Authorization",
-      "prefix": "Bearer "
-    }
-  }
+      "label": "GoldAPI.io API Key",
+      "header": "x-access-token",
+      "prefix": ""
+    },
+    "minRefreshSeconds": 300
+  },
+  "attribution": {"label": "GoldAPI.io", "url": "https://www.goldapi.io/price/XAU/CNY"}
 }
 ```
 
-[HTTPS 仓库动态样例](../../spike/examples/https-repository)可直接试装。
+[国际现货金价样例](../../spike/examples/gold-price)可直接试装。XAUS 的 `/api/v1/spot?currency=CNY&unit=gram` 可返回人民币每克的国际现货参考报价。XAUS 要求至少缓存 60 秒，高用量商业集成应按其公平使用说明联系服务方。[XAUS API 公平使用说明](https://xaus.com/api/#fair-use)
 
-`refresh` 的 `source` 输入有三种状态。未授权为 `{status:"unconfigured"}`，无法读取为 `{status:"offline"}`，读取成功为 `{status:"ready",text:"…"}`。未申请此权限的旧插件输入无变化。校验和打包时用 `unconfigured` 检查入口，插件需处理空数据。加上 `timer` 可按 `refreshSeconds` 刷新，最短 60 秒。
+样例将近 48 个新报价存到 `storage.points`，并在价格穿越设置的阈值时返回状态告警。使用折线组件时可将这些报价映射到 `status.series`。声明 `notice` 能力后，可在穿越阈值的同一次输出里用报价时刻作为提醒 ID。
+
+`network.sources` 按清单中的 key 向脚本提供 `sources`，例如 `sources.gold`。文件、本机 HTTP 和旧版单一 HTTPS 仍使用 `source`。每个来源未授权为 `{status:"unconfigured"}`，无法读取为 `{status:"offline"}`，读取成功为 `{status:"ready",text:"…"}`。校验和打包时传入 `unconfigured`。单个来源失败后独立退避，间隔依次为正常值的 1、2、4、8 倍，退避上限为 30 分钟，并遵守用户设置的正常间隔。成功一次后恢复正常周期。
+
+`timer` 按 `refreshSeconds` 调度。声明 `minRefreshSeconds` 后，所属插件设置页提供「刷新间隔」，可在该值至 86400 秒之间选择，未设置时使用 `refreshSeconds` 下限校正后的值。清单可选填 `attribution`，宿主在状态页和已安装详情显示来源与最近成功取数时间。
 
 ```js
 function refresh({ source }) {
@@ -166,11 +180,14 @@ JS 清单使用 `"owner":"status"`，能力列出 `status.page`。可选的 `tim
 | `state`、`label` | 必填。状态选 `running`、`paused`、`succeeded`、`error`、`offline` 或 `idle`，标签 1 至 40 字 |
 | `summary`、`alert` | 可选的摘要与告警，各 1 至 120 字 |
 | `progress_pct` | 可选，0 至 100 的数字 |
-| `metrics` | 可选，最多 6 项。每项填 `label`（1 至 28 字）和 `value`（1 至 32 字），数值和单位可放在同一段文字 |
-| `items` | 可选，最多 8 项。每项有 `label`（1 至 28 字），可选 `detail`（1 至 80 字）和 `state`（同上） |
-| `series` | 可选，2 至 48 个有限数字，按数组顺序绘制 |
+| `metrics` | 可选，最多 6 项。每项填 `label`（1 至 28 字）和 `value`（1 至 32 字），数值和单位可放在同一段文字，可用 `sensitive:true` 隐藏值 |
+| `items` | 可选，最多 8 项。每项有 `label`（1 至 28 字），可选 `detail`（1 至 80 字）、`state`（同上）、`action`（第 1 步提供的点击动作 ID）和 `sensitive:true`（隐藏整项） |
+| `series` | 可选，2 至 48 个有限数字，按数组顺序绘制。可同时提供 1 至 12 字的 `series_label` |
 | `note` | 可选，1 至 300 字的多行说明，支持 LF 或 CRLF 换行 |
 | `tags` | 可选，最多 4 个标签，每个 1 至 8 字 |
+| `counter` | 跳动数字，每项填 `start_value`、`per_second`、`start_at`（Unix 秒）及 `decimals`（0 至 4）。可用 `until`（Unix 秒）在终点停住，可加 `prefix`、`suffix`（各最多 12 字）及 `sensitive:true` |
+| `clock` | 时钟，每项填 `label`、`utc_offset_minutes`（–840 至 +840）及 `format`（`HH:mm` 或 `HH:mm:ss`） |
+| `countdown` | 倒计时，每项填 `label`、`target_at`（Unix 秒）及 `format`（`d天 HH:mm` 或 `HH:mm:ss`）。分钟格式向上取整，到时显示 `done_label`，省略时显示「已结束」 |
 | `observed_at`、`expires_at` | 可选的 Unix 秒，分别表示观察和过期时间。观察时间须早于或等于过期时间，到了过期时间会撤下旧读数 |
 
 #### 自定义详情页布局
@@ -192,7 +209,7 @@ JS 清单使用 `"owner":"status"`，能力列出 `status.page`。可选的 `tim
 }
 ```
 
-选择 1 至 8 个不同类型的组件，数组顺序就是展示顺序。有数据的组件按顺序显示，卡片内容溢出时可以在卡片内滚动。
+选择 1 至 10 个组件，数组顺序就是展示顺序。普通组件每种最多一个，三种实时组件各可重复 4 次，每次计入布局上限。实时数据接受单个对象或数组，布局中第几个同类组件对应数组的第几项。有数据的组件按顺序显示，卡片内容溢出时可以在卡片内滚动。
 
 | 组件 `type` | 数据与选项 |
 | --- | --- |
@@ -200,18 +217,21 @@ JS 清单使用 `"owner":"status"`，能力列出 `status.page`。可选的 `tim
 | `summary` | 显示 `summary` |
 | `progress` | 显示 `progress_pct`。`variant` 可选 `ring`（默认，圆环）或 `bar`（横向进度条） |
 | `metrics` | 显示 `metrics`。`columns` 可选 `1` 或 `2`（默认） |
-| `list` | 显示 `items`，用颜色点表达每项的状态 |
+| `list` | 显示 `items`，用颜色点表达每项的状态。每项的点击和复制需要 `action` 能力 |
 | `chart` | 将 `series` 绘成迷你折线，包含网格、面积填充和末点 |
 | `text` | 按行显示 `note`，超长部分用省略号提示 |
 | `badge` | 显示 `tags` |
 | `alert` | 显示 `alert` |
 | `updated_at` | 显示 `observed_at` |
-| actions | 显示 status.actions 中的按钮，需要 action 能力 |
-| fields | 显示 status.fields 中的单行文本框，需要 action 能力 |
+| `actions` | 显示 `actions` 中的按钮，需要 `action` 能力 |
+| `fields` | 显示 `fields` 中的单行文本框，需要 `action` 能力 |
+| `counter`、`clock`、`countdown` | 用对应的字段在宿主计算读数。按秒或分钟的边界重绘，脚本按原周期刷新 |
 
-`style` 可以省略。强调色 `accent` 使用六位 `#RRGGBB`，岛仔按实际底色校正到至少 3:1，省略时沿用岛仔默认状态色。间距 `density` 可选 `comfortable`（默认）或 `compact`。紧凑模式最多显示 3 项列表、2 行说明、3 个标签。背景 `surface` 可选 `card`（默认）或 `plain`。强调程度 `emphasis` 可选 `normal`（默认）或 `strong`，作用于状态标题和折线。`icon` 可将岛仔内置的 `battery`、`cup`、`clock` 或 `chart` 图标放到状态标题旁。
+`style` 可以省略。强调色 `accent` 使用六位 `#RRGGBB`，岛仔按实际底色校正到至少 3:1，省略时沿用岛仔默认状态色。间距 `density` 可选 `comfortable`（默认）或 `compact`。紧凑模式最多显示 3 项列表、2 行说明、3 个标签。背景 `surface` 可选 `card`（默认）或 `plain`。强调程度 `emphasis` 可选 `normal`（默认）或 `strong`，作用于状态标题和折线。`icon` 可将岛仔内置的 `battery`、`cup`、`clock`、`chart`、`cloud` 或 `calendar` 图标放到状态标题旁。
 
-[打印机状态样例](../../spike/examples/printer-status/plugin.json) 通过模拟脚本演示列表、折线、说明、标签和主题令牌。
+[打印机状态样例](../../spike/examples/printer-status/plugin.json) 通过模拟脚本演示列表、折线、说明、标签和主题令牌。[实时工资](../../spike/examples/live-pay/plugin.json) 和 [世界时钟](../../spike/examples/world-clock/plugin.json) 分别演示敏感实时金额、倒计时和四个时钟。
+
+敏感值默认打码，点击后显示 30 秒，再次点击可立即盖上。锁屏、岛仔演示录制及开启「截图和录屏中隐藏岛仔」时始终打码。使用第三方录屏前可开启此设置。
 
 返回 `{status:null}` 时显示等待状态。取数失败会撤下旧读数，在本页显示数据源暂不可用。来源正常返回 `state:"offline"` 时，按插件提供的设备离线状态展示。宿主按插件 ID 分开刷新和撤下状态。
 
@@ -227,7 +247,7 @@ JS 清单使用 `"owner":"status"`，能力列出 `status.page`。可选的 `tim
 
 作者在清单填写间隔，宿主负责安排工作。当前定时卡支持 60 至 86400 秒，旧样例缺省为 60 秒。首次启用或修改设置会重新计算。界面读取最近结果，每个插件同时最多一次调用，全局最多两个后台计算。停用时画面立即撤下，稍后返回的结果作废。
 
-QuickJS 每次计算限时 30 毫秒，脚本可分配的内存上限为 4 MiB。本地卡片单次返回最多 16 KiB。正式版拟限制普通周期至少 60 秒，实时前台内容按需开放 1 秒。每插件拟允许一个网络请求，最长 10 秒，响应最多 256 KiB。拟保留 3 个固定插件卡位置和 1 个临时位置，满时让用户选择替换。私有数据拟限 5 MiB，写满后提示清理或导出。
+QuickJS 每次计算限时 30 毫秒，脚本可分配的内存上限为 4 MiB。单次展示输出最多 16 KiB，私有存储另计，最多 256 KiB。普通刷新周期至少 60 秒，实时前台内容按需开放 1 秒。HTTPS 每插件最多 3 个来源，每次请求最长 10 秒，响应最多 256 KiB。拟保留 3 个固定插件卡位置和 1 个临时位置，满时让用户选择替换。
 
 连续三次脚本执行失败后暂停并提示重试，是待实现的正式版规则。监控程序没启动时应提示打开依赖，设备离线时显示上次更新时间并降低查询频率。两种情况均属于数据来源状态，由宿主另行处理。
 
@@ -238,6 +258,18 @@ QuickJS 每次计算限时 30 毫秒，脚本可分配的内存上限为 4 MiB�
 version 是插件版本，api 是需要的接口主版本，dataVersion 是存储格式版本。`api` 高于宿主支持的版本时，安装会提示「需要更新岛仔」。owner 决定设置归属，capabilities 列出使用的能力，permissions 列出授权事项。字段类型和可选值见[清单格式检查表](sdk-v1.schema.json)。该表也描述设计中的能力，本地试用目前接受的组合见[本地安装说明](local-install.md)。
 
 每个插件都必须提交一张封面。清单必须声明 `"cover": "cover.png"`，图片放在包根目录，使用有效 PNG，最大 256 KiB，最大 1920×1080。界面以 16:9 居中裁切，建议作者直接使用 16:9 并将主体放在画面中间。缺失或无效的封面会阻止试装、打包、提交和更新。旧版已装插件继续运行，原来缺图的条目显示占位，升级后显示新包的封面。
+
+### 脚本设置与输入（实验）
+
+`switch` 保存为 `"true"` 或 `"false"`。`choice` 声明 2 至 6 个 `{value,label}`，保存所选 value。`number` 声明 min、max、step，可加 unit、precision。`time` 使用 24 小时制 `HH:MM`。`weekdays` 使用逗号分隔的 1 至 7，从星期一开始。空字符串表示未选择星期。
+
+`list` 声明 1 至 3 个子设置 `item` 和 `maxItems`（最多 8）。子设置支持 text、choice、number、date、time。保存为 JSON 数组字符串，每行对象的值仍为字符串，例如 `[{"city":"北京","zone":"Asia/Shanghai"}]`。脚本可用 `JSON.parse(settings.cities)` 读取。
+
+`input.now` 是 Unix 毫秒，`input.tz` 提供本机 `{offset_minutes,name}`。清单声明 `timezones:true` 后，`input.zones` 包含设置中出现的有效 IANA 时区，值为 `{offset_minutes,dst}`。SDK 复用项目原有的 `chrono-tz` 依赖，在本机换算偏移和夏令时。
+
+清单 `data` 可列出包根目录的 UTF-8 JSON，单个 64 KiB、合计 256 KiB。脚本通过 `input.data[文件名]` 读取。安装、测试集市和 `--plugin-pack` 都包含已声明的数据。节假日示例自带 2026 年数据，2027 年起由作者随新版本按年更新。
+
+带 `timer` 的插件可返回 Unix 秒 `next_refresh_at`。下一次刷新取正常周期和指定时刻里较早的时间，至少间隔 60 秒。`storage` 单独限 256 KiB，其余输出限 16 KiB。写入超限时保留原有数据，在插件详情提示错误。
 
 宿主检查字段、ID、默认值、版本、入口和封面，并拒绝越出包目录的文件。重启时重新检查安装快照，出现无效记录提示重新安装。测试集市 ZIP 包含包根的 `plugin.json`、`cover.png` 和清单指定的 JavaScript 或快捷切换 JSON 入口。宿主核对目录中的大小与 SHA-256，直接在内存中读取包内容。正式资源包和独立模块的字段见清单格式检查表。
 
@@ -257,7 +289,13 @@ version 是插件版本，api 是需要的接口主版本，dataVersion 是存�
 
 ## 11. 怎样把原有代码拆出来
 
-先保留业务算法和测试，再把输入、展示结果和存储写成函数。喝水提醒原有设置限制为 5 至 180 分钟。宿主支持数字控件后，可在清单声明范围，函数读取用户输入并返回展示内容。下面的函数签名和返回值与当前卡片一致，数字控件待宿主实现。
+### 本地开发调试（实验）
+
+在「设置 → 插件 → 开发者工具」打开「监视文件变化」。保存本地安装的插件清单、入口或包内数据文件后，岛仔会自动重载并保留私有数据。脚本可调用 `console.log(...values)`，每次最多 20 行、每行 200 字。开发者工具保留最近 100 行，日志只在本次运行期间可见。
+
+运行 `daozai.exe --plugin-test plugin.json` 可试跑 JavaScript 插件的 `refresh`，查看返回值、运行耗时、报错位置及能力自检。追加 `--input mock.json` 传入可选的 `settings`、`storage`、`now`（Unix 毫秒）和 `sources`，试跑使用模拟来源。
+
+先保留业务算法和测试，再把输入、展示结果和存储写成函数。喝水提醒原有设置限制为 5 至 180 分钟，可在清单的数字设置中声明范围，函数读取用户输入并返回展示内容。
 
 ```js
 function refresh({settings}) {
@@ -276,13 +314,15 @@ function refresh({settings}) {
 
 在清单中同时声明 `action` 和 `status.page`。`status.actions` 最多 3 个按钮，每个按钮填写 `{id, label}`，标签 1 至 6 字。`status.fields` 最多 3 个单行输入框，每个填写 `{key, label, value?, max}`，标签 1 至 28 字，`max` 为 1 至 200 的整数，`value` 是可选初始值。每组的 ID 或键须唯一，由小写英文字母开头，最多 40 个字符，可用小写英文字母、数字、下划线和连字符。自定义布局用 `actions`、`fields` 选择控件位置，默认布局将控件放在读数下方。
 
-点击时，岛仔在后台调用 `action({settings, storage, today, source?, action:{id, form}})`。`form` 是字段键到文字的映射，未填的字段为 `""`。按钮只在生成它的状态结果仍有效时接受点击。状态刷新、停用插件、修改设置或关闭所属模块都会使对应的旧结果失效。
+列表最多 8 项，每项可写 `{label, detail?, state?, action?, open?, copy?}`。`action` 是脚本动作 ID。按钮与列表项都可加 `open` 或 `copy`，二者只能选一个。`open` 打开清单 `network.hosts` 声明的 HTTPS 域名下的链接。`copy` 将最多 2000 字写入剪贴板。当行既有脚本动作又有复制内容时，点正文由脚本处理，点行尾「复制」由宿主处理。
+
+点击脚本动作时，岛仔在后台调用 `action({settings, storage, today, source?, action:{id, form}})`。`form` 是字段键到文字的映射，未填的字段为 `""`。按钮和列表项只在生成它们的状态结果仍有效时接受点击。状态刷新、停用插件、修改设置或关闭所属模块都会使对应的旧结果失效。
 
 清单声明 `event` 并列出 `"events":["focus.finished"]`。每次专注计时结束只投递一次。同一个插件已有调用时，事件按顺序等候。插件停用或所属模块关闭期间的事件不补发。全局函数 `event(input)` 收到与 `refresh` 相同的通用字段及 `event:{name, id, at, minutes}`，`at` 为 Unix 秒，`minutes` 为本轮配置的专注分钟数。
 
 声明 `notice` 后，三个脚本入口都可返回 `notice:{id, title, body?}`。ID 为 1 至 128 字，标题为 1 至 40 字，正文可省略，最多 120 字。每个插件同一 ID 只显示一次，60 秒内最多发出一条。提醒显示和正文遵循岛仔现有的通知开关。
 
-三个脚本入口共用每插件单次运行的限制，以及 30 ms、4 MiB 和 16 KiB 输出上限。可在本地试装[喝水记录样例](../../spike/examples/water-log/plugin.json)。
+三个脚本入口共用每插件单次运行的限制，以及 30 ms、4 MiB 和 16 KiB 输出上限。可在本地试装[便签样例](../../spike/examples/sticky-notes/plugin.json)。
 
 ## 12. 投稿怎样进入集市
 
@@ -306,7 +346,7 @@ function refresh({settings}) {
 
 用户打开「设置 → 插件 → 集市」时，岛仔优先显示本机保存的目录和统计，缺少缓存时自动加载一次。切换标签和关闭详情直接使用当前数据。点击「刷新目录」可重新检查 Gitee 目录和统计。断网或刷新失败时继续显示上次有效数据。安装前核对文件大小和 SHA-256，升级验证通过后才换包，保留已有数据和启用选择。验收版读取 `preview`，发布版读取 `stable`。[Gitee 下载镜像](https://gitee.com/xiaotangtoken/xiaotang-daozai-plugins)
 
-发布者签名和版本撤回规则仍待实现。
+发布者签名仍待实现。
 
 ### 详情、收藏与统计
 
@@ -338,7 +378,7 @@ function refresh({settings}) {
 
 以下内容还需要实际开发和试装。
 
-可编辑的独立页面用便签验证。后续试验临时卡到期撤回、日程跨来源去重、切歌时清旧歌词，以及重复通知只提醒一次。开发者模式补保存后自动重新加载。用资源换肤包、纪念日验证切换恢复与跨模块输出。评估独立低权限进程对故障隔离和启动的影响。
+可编辑的独立页面用便签验证。后续试验临时卡到期撤回、日程跨来源去重、切歌时清旧歌词，以及重复通知只提醒一次。用资源换肤包、纪念日验证切换恢复与跨模块输出。评估独立低权限进程对故障隔离和启动的影响。
 
 ### 名词解释
 
