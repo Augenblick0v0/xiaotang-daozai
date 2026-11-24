@@ -1839,11 +1839,15 @@ impl App {
         self.settings.visible_pages[page]=visible;
         #[cfg(feature="sdk-js")]
         if !visible {
-            match page {
-                TODO_PAGE=>self.plugins.pause_owner("tasks"),
-                CALENDAR_PAGE=>self.plugins.pause_owner("calendar"),
-                QUOTA_PAGE=>self.plugins.pause_owner("quota"),
-                _=>{}
+            let owner=match page {
+                TODO_PAGE=>Some("tasks"),
+                CALENDAR_PAGE=>Some("calendar"),
+                QUOTA_PAGE=>Some("quota"),
+                _=>None
+            };
+            if let Some(owner)=owner {
+                self.plugins.pause_owner(owner);
+                self.sync_status_pages();
             }
         }
         if page==SHELF_PAGE {self.clipboard.set_enabled(self.clipboard_active());}

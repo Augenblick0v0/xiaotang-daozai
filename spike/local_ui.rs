@@ -1967,11 +1967,11 @@ impl LocalPlugins {
     }
 
     pub(crate) fn status_page_settings(&mut self, ui: &mut egui::Ui) -> Option<SettingsNavigation> {
-        let mut preferences = self.status_page_preferences().peekable();
+        let mut preferences = self.independent_status_page_preferences().peekable();
         preferences.peek()?;
 
         ui.add_space(12.0);
-        group_header(ui, "插件页面", "");
+        group_header(ui, "独立插件功能", "");
         let mut change = None;
         let mut navigation = None;
         plugin_list(ui, |ui| {
@@ -1980,13 +1980,9 @@ impl LocalPlugins {
                     row_separator(ui);
                 }
                 let manifest = &self.records[id].package.as_ref().unwrap().manifest;
-                let status_only = manifest.owner == "status";
-                let configurable = standalone_settings_page(manifest) || (!status_only && enabled
-                    && (manifest.has_settings() || manifest.has_surface(Surface::IslandPinned)));
-                let description = if enabled && status_only {
-                    "关闭后暂停这个插件的数据读取"
-                } else if enabled {
-                    "控制这个功能页在岛上显示"
+                let configurable = standalone_settings_page(manifest);
+                let description = if enabled {
+                    "关闭后隐藏功能页并暂停后台"
                 } else {
                     "在「已安装」启用插件后生效"
                 };
@@ -1999,7 +1995,7 @@ impl LocalPlugins {
                                     ui.set_max_width((ui.available_width() - 44.0).max(20.0));
                                     ui.add(egui::Label::new(name).truncate()).on_hover_text(name);
                                 });
-                                if !standalone_settings_page(manifest) { plugin_tag(ui); }
+                                if !configurable { plugin_tag(ui); }
                             });
                             settings_hint(ui, description);
                         });

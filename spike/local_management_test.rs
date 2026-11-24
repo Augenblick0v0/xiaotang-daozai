@@ -297,6 +297,44 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
 }
 
 #[test]
+fn embedded_status_plugin_only_has_settings_in_its_owner_module() -> Result<()> {
+    const ID: &str = "example.payday";
+    const NAME: &str = "待办关联日子";
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-embedded-status-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+    ));
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json"))?;
+    let mut record = host.records[ID].clone();
+    let manifest = &mut record.package.as_mut().unwrap().manifest;
+    manifest.name = NAME.into();
+    manifest.capabilities.push("status.page".into());
+    host.put(ID, record)?;
+    host.enable(ID, true)?;
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+
+    let page_management = frame(&ctx, vec![], |ui| {
+        assert_eq!(host.status_page_settings(ui), None);
+    });
+    assert!(!has_text(&page_management, NAME));
+    assert!(ctx.read_response(egui::Id::new(("settings-plugin-switch", ID))).is_none());
+
+    assert_eq!(host.settings_destination(ID), Some(crate::app::PAGE_SETTINGS_TABS[crate::app::TODO_PAGE]));
+    let tasks = frame(&ctx, vec![], |ui| host.settings(ui, "tasks", true));
+    assert!(has_text(&tasks, NAME));
+    assert!(has_text(&tasks, "插件"));
+    let paused = frame(&ctx, vec![], |ui| host.settings(ui, "tasks", false));
+    assert!(!has_text(&paused, NAME));
+
+    drop(host);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn management_buttons_jump_disable_and_confirm_uninstall() -> Result<()> {
     let dir = std::env::temp_dir().join(format!(
         "daozai-manage-{}-{}",
