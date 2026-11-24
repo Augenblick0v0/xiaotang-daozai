@@ -1830,6 +1830,13 @@ impl LocalPlugins {
                     self.pinned.output.remove(&id);
                     self.status.insert(id, Err(StatusHealth::Offline));
                 }
+                Err(e) if e == devtools::SCRIPT_TIMEOUT && !job.is_action => {
+                    if !job.reading_source && !self.errors.get(&id).is_some_and(|error| error == &e) {
+                        // 调度超时后用原输入补算一次，已有画面与常驻继续显示。
+                        self.next.remove(&id);
+                    }
+                    self.errors.insert(id, e);
+                }
                 Err(e) if job.is_action || preserve_status => {
                     // 动作未提交，保留上一帧和表单，用户可以直接重试。
                     self.errors.insert(id, e);
@@ -2134,7 +2141,9 @@ impl LocalPlugins {
             None if self.errors.get(id).is_some_and(|error| error.starts_with("插件画面有误")) => {
                 (None, StatusHealth::CanvasInvalid)
             }
-            None if self.errors.contains_key(id) => (None, StatusHealth::Invalid),
+            None if self.errors.get(id).is_some_and(|error| error != devtools::SCRIPT_TIMEOUT) => {
+                (None, StatusHealth::Invalid)
+            }
             None => (None, StatusHealth::Waiting),
         };
         Some((package.manifest.name.as_str(), snapshot, health))

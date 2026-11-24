@@ -152,6 +152,41 @@ fn canvas_invalid_image_is_reported_in_status_and_devtools() -> Result<()> {
 }
 
 #[test]
+fn script_timeout_retries_without_marking_saved_status_or_pinned_content_invalid() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let id = "fixture.timeout";
+    let path = fixture.plugin(id, "status", &["status.page", "island.pinned", "storage"], json!({}), r#"
+        function refresh(input) {
+            if (input.storage === "阻塞") while (true) {}
+            return {status:{state:"running",label:"可用",progress_pct:45},pinned:{text:"常驻可用"}};
+        }
+    "#)?;
+    let mut host = fixture.host();
+    host.install(&path)?;
+    host.enable(id, true)?;
+    host.set_pinned(id, true)?;
+    host.records.get_mut(id).unwrap().storage = json!("阻塞");
+    settle(&mut host, false);
+    assert_eq!(host.errors[id], devtools::SCRIPT_TIMEOUT);
+    assert_eq!(status(&host, id), (None, StatusHealth::Waiting));
+    assert!(host.next.contains_key(id));
+
+    host.records.get_mut(id).unwrap().storage = Value::Null;
+    host.next.remove(id);
+    settle(&mut host, false);
+    assert_eq!(status(&host, id), (Some(45.0), StatusHealth::Ready));
+    assert!(!host.errors.contains_key(id));
+
+    host.records.get_mut(id).unwrap().storage = json!("阻塞");
+    host.next.remove(id);
+    settle(&mut host, false);
+    assert_eq!(host.errors[id], devtools::SCRIPT_TIMEOUT);
+    assert_eq!(status(&host, id), (Some(45.0), StatusHealth::Ready));
+    assert_eq!(host.pinned_displays(false).0[0].text, "常驻可用");
+    Ok(())
+}
+
+#[test]
 fn structured_status_layout_is_optional_and_preserved_in_author_packages() -> Result<()> {
     use crate::plugin_status::{ProgressVariant, StatusComponent, StatusDensity, StatusSurface};
 
@@ -583,7 +618,7 @@ fn realtime_examples_install_and_return_bounded_host_values() -> Result<()> {
     host.set_pinned("example.live-pay", true)?;
     settle(&mut host, false);
 
-    let (pin, _) = host.pinned_display(false).expect("工资样例应提供常驻倒计时");
+    let pin = host.pinned_displays(false).0.into_iter().next().expect("工资样例应提供常驻倒计时");
     let (_, snapshot, health) = host.status_page("example.live-pay").unwrap();
     assert_eq!(health, StatusHealth::Ready);
     let salary = snapshot.unwrap();
