@@ -173,6 +173,86 @@ fn plugin_settings_pages_gear_routes_by_id_and_sidebar_fits() {
 }
 
 #[test]
+fn plugin_settings_pages_embedded_status_follows_its_owner() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let id = "test.embedded-days";
+    let profile = crate::model::config_dir();
+    let dir = profile.join(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
+    fs::write(dir.join("main.js"), r#"
+function refresh() {
+    return {
+        status: {state: "idle", label: "日子详情"},
+        card: "日子卡片", marker: "日历日子", pinned: {text: "下个节日"}
+    };
+}
+"#).unwrap();
+    let manifest = dir.join("plugin.json");
+    fs::write(&manifest, json!({
+        "id": id, "name": "日子测试", "author": "验收", "version": "1.0.0",
+        "api": 1, "runtime": "js", "entry": "main.js", "cover": "cover.png",
+        "owner": "tasks", "capabilities": ["card", "calendar.marker", "status.page", "island.pinned"],
+        "dataVersion": 1, "permissions": {}, "settings": []
+    }).to_string()).unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable(id, true).unwrap();
+
+    let records = profile.join("local-plugins");
+    let installed = records.join(format!("local-{id}.json"));
+    let mut record: Value = serde_json::from_slice(&fs::read(&installed).unwrap()).unwrap();
+    record["status_page_disabled"] = json!(true);
+    fs::write(&installed, record.to_string()).unwrap();
+    let pin_order = records.join("island-pinned.json");
+    fs::write(&pin_order, json!([id]).to_string()).unwrap();
+    h.app.plugins = crate::sdk_spike::local::LocalPlugins::open(records);
+
+    let task = crate::app::TODO_PAGE;
+    let calendar = crate::app::CALENDAR_PAGE;
+    let day = "2026-10-28";
+    h.app.set_page_visible(task, true);
+    h.app.set_page_visible(calendar, true);
+    let assert_outputs = |h: &mut H| {
+        assert!(h.app.plugins.has_card());
+        assert_eq!(h.app.plugins.calendar_annotation(day), Some("日历日子"));
+        assert_eq!(h.app.plugins.pinned_display(false).unwrap().0.plugin, id);
+        assert!(h.app.plugins.status_pages().any(|(plugin, _)| plugin == id));
+        assert!(!h.app.plugins.independent_status_page_preferences().any(|(plugin, ..)| plugin == id));
+    };
+    settled(&mut h, id, StatusHealth::Ready);
+    assert_outputs(&mut h);
+    h.app.show_status_page(id);
+    let detail = h.app.page;
+    assert!(detail >= crate::app::PAGE_NAMES.len());
+
+    h.app.set_page_visible(task, false);
+    assert!(h.app.module_on(calendar));
+    let fallback = h.app.page;
+    assert!(fallback < crate::app::PAGE_NAMES.len());
+    assert!(!h.app.plugins.has_card());
+    assert_eq!(h.app.plugins.calendar_annotation(day), None);
+    assert!(h.app.plugins.pinned_display(false).is_none());
+    assert!(h.app.plugins.status_page(id).is_none());
+    assert!(!h.app.plugins.status_pages().any(|(plugin, _)| plugin == id));
+    assert!(h.app.plugins.set_status_page_enabled(id, true).is_err());
+    h.app.show_status_page(id);
+    assert_eq!(h.app.page, fallback);
+    h.frame(vec![]);
+    assert!(h.app.plugins.status_page(id).is_none());
+    assert_eq!(h.app.plugins.calendar_annotation(day), None);
+
+    h.app.set_page_visible(task, true);
+    settled(&mut h, id, StatusHealth::Ready);
+    assert_outputs(&mut h);
+    h.app.show_status_page(id);
+    assert_eq!(h.app.page, detail);
+    let record: Value = serde_json::from_slice(&fs::read(&installed).unwrap()).unwrap();
+    assert_eq!(record["status_page_disabled"], true);
+    assert_eq!(fs::read_to_string(pin_order).unwrap(), json!([id]).to_string());
+}
+
+#[test]
 fn plugin_status_layout_renders_author_ring_and_bar_from_the_same_snapshot() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut h = H::new();

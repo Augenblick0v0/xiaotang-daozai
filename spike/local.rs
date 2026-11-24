@@ -1446,7 +1446,8 @@ impl LocalPlugins {
 
     pub(crate) fn set_status_page_enabled(&mut self, id: &str, on: bool) -> Result<()> {
         let mut record = self.installed(id)?;
-        if !record.package.as_ref().unwrap().manifest.is_status_page() {
+        let manifest = &record.package.as_ref().unwrap().manifest;
+        if manifest.owner != "status" || !manifest.is_status_page() {
             return Err(fail("此插件没有独立状态页"));
         }
         let disabled = !on;
@@ -1605,12 +1606,24 @@ impl LocalPlugins {
                 .is_some_and(|package| package.manifest.owner == owner)
         };
         match owner {
-            "tasks" => self.cards.clear(),
-            "calendar" => self.markers.clear(),
-            "quota" => self.quota.clear(),
+            "tasks" => {
+                self.cards.clear();
+                self.live.retain(|surface| *surface != Surface::TasksCard);
+            }
+            "calendar" => {
+                self.markers.clear();
+                self.live.retain(|surface| *surface != Surface::CalendarMarker);
+            }
+            "quota" => {
+                self.quota.clear();
+                self.live.retain(|surface| *surface != Surface::Quota);
+            }
             "status" => self.status.clear(),
             _ => {}
         }
+        self.cards.retain(|id, _| !belongs(id));
+        self.markers.retain(|id, _| !belongs(id));
+        self.quota.retain(|id, _| !belongs(id));
         self.next.retain(|id, _| !belongs(id));
         self.status.retain(|id, _| !belongs(id));
         self.interactions.retain(|id| !belongs(id));
@@ -1641,17 +1654,16 @@ impl LocalPlugins {
         ] {
             let was_on = self.live.contains(&surface);
             if !on {
-                self.pause_owner(owner);
-                self.live.retain(|live| *live != surface);
+                if was_on {
+                    self.pause_owner(owner);
+                }
             } else if !was_on || (surface == Surface::CalendarMarker && new_day) {
                 if was_on {
                     // 换日：昨天的标注作废，日程归属的插件也重新计算。
                     self.pause_owner(owner);
                 }
                 self.recompute_surface(owner, surface);
-                if !was_on {
-                    self.live.push(surface);
-                }
+                self.live.push(surface);
             }
         }
         if calendar_on {
@@ -1956,17 +1968,34 @@ impl LocalPlugins {
     }
 
     pub(crate) fn status_page_preferences(&self) -> impl Iterator<Item = (&str, &str, bool, bool)> {
-        self.records.iter().filter_map(|(id, record)| {
-            let package = record
-                .package
-                .as_ref()
-                .filter(|package| package.manifest.is_status_page())?;
+        self.status_page_preferences_for(false)
+    }
+
+    pub(crate) fn independent_status_page_preferences(&self) -> impl Iterator<Item = (&str, &str, bool, bool)> {
+        self.status_page_preferences_for(true)
+    }
+
+    fn status_page_preferences_for(&self, independent_only: bool) -> impl Iterator<Item = (&str, &str, bool, bool)> {
+        self.records.iter().filter_map(move |(id, record)| {
+            let manifest = &record.package.as_ref()?.manifest;
+            if !manifest.is_status_page() || (independent_only && manifest.owner != "status") {
+                return None;
+            }
             Some((
                 id.as_str(),
-                package.manifest.name.as_str(),
+                manifest.name.as_str(),
                 record.enabled,
-                !record.status_page_disabled,
+                self.status_page_owner_enabled(record, manifest),
             ))
+        })
+    }
+
+    fn status_page_owner_enabled(&self, record: &Record, manifest: &Manifest) -> bool {
+        if manifest.owner == "status" {
+            return !record.status_page_disabled;
+        }
+        capabilities::SCRIPT_OWNERS.iter().any(|(owner, surfaces)| {
+            *owner == manifest.owner.as_str() && surfaces.iter().any(|surface| self.live.contains(surface))
         })
     }
 
@@ -2006,11 +2035,14 @@ impl LocalPlugins {
         let record = self
             .records
             .get(id)
-            .filter(|record| record.enabled && !record.status_page_disabled)?;
+            .filter(|record| record.enabled)?;
         let package = record
             .package
             .as_ref()
             .filter(|package| package.manifest.is_status_page())?;
+        if !self.status_page_owner_enabled(record, &package.manifest) {
+            return None;
+        }
         let (snapshot, health) = match self.status.get(id) {
             Some(Ok((_, snapshot))) if snapshot.fresh_at(chrono::Utc::now().timestamp()) => {
                 (Some(snapshot), StatusHealth::Ready)
