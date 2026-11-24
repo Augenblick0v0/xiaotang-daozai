@@ -230,13 +230,14 @@ impl PinnedDisplay {
             paint::{self, H},
             theme::{self, W},
         };
+        if width <= 0.0 { return false; }
         let click = card.hit(x - width / 2.0, y - 11.0, width, 22.0,
             ("plugin-pinned", self.plugin.as_str())).clicked();
         if let Some(slide) = &self.slide {
             let natural = if slide.fit_width { self.slide_width.unwrap_or(slide.width) } else { slide.width };
             let scrolling = slide.fit_width && plugin_canvas_ui::has_pinned_text_flow(&slide.canvas.nodes);
-            let canvas_width = if scrolling { natural.min(width) } else { natural };
-            let card = card.scaled(x, y, (width / canvas_width).min(1.0));
+            let canvas_width = if !vertical || scrolling { natural.min(width) } else { natural };
+            let card = if vertical { card.scaled(x, y, (width / canvas_width).min(1.0)) } else { card.clone() };
             let area = card.rect(x - canvas_width / 2.0, y - 11.0, canvas_width, 22.0);
             plugin_canvas_ui::draw(&card, &format!("{}:pinned", self.plugin), &slide.canvas, area, theme, Some(self.elapsed), |name| {
                 self.images.get(name)?.texture(card.ui.ctx(), name)
@@ -279,16 +280,20 @@ impl PinnedDisplay {
                 );
             }
         } else {
+            let card = card.clipped(x - width / 2.0, y - 11.0, width, 22.0);
             let size = 11.0;
             let inset = if icon.is_some() { 16.0 } else { 0.0 };
             let room = width - inset - 4.0;
-            let label = if let Some(value) = &self.value {
+            let caption = self.caption();
+            let label = if card.text_w(&caption, size, W::Semibold) <= room + 0.01 {
+                caption
+            } else if let Some(value) = &self.value {
                 let value = card.fit(value, size, W::Semibold, room * 0.66);
                 let label = card.fit(
                     &self.text,
                     size,
                     W::Semibold,
-                    room - card.text_w(&value, size, W::Semibold) - 6.0,
+                    room - card.text_w(&value, size, W::Semibold) - card.text_w("  ", size, W::Semibold),
                 );
                 format!("{label}  {value}")
             } else {
@@ -296,7 +301,7 @@ impl PinnedDisplay {
             };
             let left = x - (card.text_w(&label, size, W::Semibold) + inset) / 2.0;
             if let Some(page) = icon {
-                paint::page_shortcut_icon(card, page, left + 5.0, y, theme::WHITE);
+                paint::page_shortcut_icon(&card, page, left + 5.0, y, theme::WHITE);
             }
             card.centered_text(
                 left + inset,
@@ -503,6 +508,42 @@ mod tests {
                 assert!(width(ui, json!({"text":"假期"})) < short);
             });
         });
+    }
+
+    #[test]
+    fn horizontal_pinned_canvas_keeps_font_size_when_the_slot_is_narrow() {
+        let pinned: Pinned = serde_json::from_value(json!({"canvas":{
+            "width":140,"nodes":[{"text":"常驻字号","at":[6,15],"size":12}]
+        }})).unwrap();
+        let display = pinned.display(chrono::Utc::now()).0;
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 36.0));
+        let size = |width| {
+            let mut found = None;
+            for _ in 0..3 {
+                let out = ctx.run(egui::RawInput { screen_rect: Some(bounds), ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let card = crate::paint::Card::new(ui, egui::Pos2::ZERO, bounds);
+                        display.draw(&card, 100.0, 17.0, width, false,
+                            CanvasTheme { palette: None, accent: None, background: egui::Color32::BLACK },);
+                    });
+                });
+                found = out.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "常驻字号" => {
+                        Some((t.galley.job.sections[0].format.font_id.size, shape.clip_rect))
+                    }
+                    _ => None,
+                });
+                if found.is_some() { break; }
+            }
+            found.expect("常驻字号样例已绘制")
+        };
+        let (wide_size, _) = size(140.0);
+        let (narrow_size, clip) = size(72.0);
+        assert_eq!(wide_size, 12.0);
+        assert_eq!(narrow_size, 12.0);
+        assert!(clip.width() <= 72.0);
     }
 
     #[test]

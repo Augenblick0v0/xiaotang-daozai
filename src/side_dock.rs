@@ -115,10 +115,10 @@ impl App {
     }
 
     /// 毛玻璃取样点（画布坐标）：岛体外侧上下左右各取几处估计身后明暗。
-    pub fn backdrop_points(&self) -> Vec<(f32, f32)> {
+    pub fn backdrop_points(&self, horizontal_width: f32) -> Vec<(f32, f32)> {
         match self.dock() {
             Dock::Top | Dock::Bottom => {
-                let cx = crate::app::WIN_W / 2.0;
+                let cx = horizontal_width / 2.0;
                 let bottom = crate::app::WIN_H - 6.0;
                 let y=|v| if self.dock()==Dock::Bottom {crate::app::WIN_H-v} else {v};
                 vec![(cx - 270.0, y(6.0)), (cx - 270.0, y(26.0)), (cx + 270.0, y(6.0)), (cx + 270.0, y(26.0)), (cx - 130.0, y(bottom)), (cx, y(bottom)), (cx + 130.0, y(bottom))]
