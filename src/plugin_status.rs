@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[path = "plugin_status_realtime.rs"]
 mod realtime;
-pub(crate) use realtime::{StatusClock, StatusCountdown, StatusCounter};
+pub(crate) use realtime::{CountdownFormat, StatusClock, StatusCountdown, StatusCounter};
 
 pub(super) const MAX_ITEMS: usize = 8;
 const MAX_REALTIME: usize = 4;
@@ -18,6 +18,7 @@ pub(crate) enum StatusHealth {
     Offline,
     Stale,
     Invalid,
+    CanvasInvalid,
     Ready,
 }
 
@@ -61,6 +62,8 @@ pub(crate) struct PluginStatus {
     pub actions: Vec<StatusAction>,
     #[serde(default)]
     pub fields: Vec<StatusField>,
+    #[serde(skip)]
+    pub canvas: Option<std::sync::Arc<crate::plugin_canvas::Canvas>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -101,6 +104,8 @@ pub(crate) struct StatusField {
     pub label: String,
     pub value: Option<String>,
     pub max: usize,
+    #[serde(default)]
+    pub multiline: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +174,7 @@ pub(crate) enum StatusComponent {
     Counter {},
     Clock {},
     Countdown {},
+    Canvas {},
 }
 
 impl StatusComponent {
@@ -355,7 +361,11 @@ fn valid_host_action(open: Option<&str>, copy: Option<&str>) -> bool {
 
 impl StatusField {
     pub(crate) fn accepts(&self, value: &str) -> bool {
-        value.chars().count() <= self.max && !value.chars().any(char::is_control)
+        value.chars().count() <= self.max && value.chars().all(|ch| self.accepts_char(ch))
+    }
+
+    pub(crate) fn accepts_char(&self, ch: char) -> bool {
+        !ch.is_control() || self.multiline && ch == '\n'
     }
 }
 
