@@ -1,7 +1,7 @@
 use super::{egui, plugin_accent, plugin_switch, settings_control_row, settings_hint, Field, Values};
 use crate::{
     extras::{settings_segmented, time_stepper, SETTINGS_LABEL_W},
-    plugin_setting_catalog::{setting_color, timezone_cities, COLORS, ICONS},
+    plugin_setting_catalog::{setting_color, timezone_cities, TimezoneCity, COLORS, ICONS},
 };
 use chrono::{Datelike, Local, Months, NaiveDate, Timelike};
 
@@ -300,12 +300,12 @@ fn timezone_picker(ui: &mut egui::Ui, key: &str, value: &mut String) {
     let search_id = ui.make_persistent_id(("timezone-search", key));
     let width = ui.available_width().min(210.0).max(72.0);
     egui::ComboBox::from_id_salt(key)
-        .selected_text(timezone_name(value).map_or_else(|| value.clone(), |city| format!("{city} · {value}")))
+        .selected_text(value.as_str())
         .width(width)
         .close_behavior(egui::popup::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            if let Some(zone) = timezone_search(ui, search_id, value) {
-                *value = zone.to_owned();
+            if let Some(city) = timezone_search(ui, search_id, value) {
+                *value = city.zone.to_owned();
                 ui.memory_mut(|memory| memory.close_popup());
             }
         });
@@ -315,7 +315,7 @@ fn timezone_name(zone: &str) -> Option<&'static str> {
     timezone_cities("").find(|city| city.zone.eq_ignore_ascii_case(zone)).map(|city| city.city)
 }
 
-fn timezone_search(ui: &mut egui::Ui, id: egui::Id, selected: &str) -> Option<&'static str> {
+fn timezone_search(ui: &mut egui::Ui, id: egui::Id, selected: &str) -> Option<&'static TimezoneCity> {
     let initial = ui.data(|data| data.get_temp::<String>(id));
     let first = initial.is_none();
     let mut query = initial.unwrap_or_default();
@@ -333,10 +333,10 @@ fn timezone_search(ui: &mut egui::Ui, id: egui::Id, selected: &str) -> Option<&'
     let mut choice = None;
     egui::ScrollArea::vertical().id_salt(id).max_height(202.0)
         .show_rows(ui, row_height, matches.len(), |ui, rows| {
-            for city in &matches[rows] {
+            for &city in &matches[rows] {
                 if ui.selectable_label(selected == city.zone,
                     format!("{} · {} · {}", city.city, city.region, city.zone)).clicked() {
-                    choice = Some(city.zone);
+                    choice = Some(city);
                 }
             }
         });
@@ -440,8 +440,9 @@ fn list_field(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut String
         let mut row: Values = children.iter()
             .map(|child| (child.key.clone(), child.default.clone()))
             .collect();
-        if let Some(zone) = new_city {
-            row.insert("zone".into(), zone.to_owned());
+        if let Some(city) = new_city {
+            row.insert("name".into(), city.city.to_owned());
+            row.insert("zone".into(), city.zone.to_owned());
         }
         if day_list {
             row.insert("date".into(), Local::now().date_naive().to_string());
@@ -553,9 +554,9 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_city_waits_for_a_timezone_selection() {
+    fn adding_a_city_preserves_the_selected_name_in_a_shared_timezone() {
         use crate::sdk_spike::local::management_test::{click, frame};
-        let city = timezone_cities("Europe/London").find(|city| city.zone == "Europe/London").unwrap();
+        let city = timezone_cities("上海").find(|city| city.city == "上海").unwrap();
         let label = format!("{} · {} · {}", city.city, city.region, city.zone);
         let field: Field = serde_json::from_value(serde_json::json!({
             "key":"cities","label":"城市","type":"list","default":"[]","maxItems":10,
@@ -573,11 +574,12 @@ mod tests {
         click(&ctx, "＋ 添加城市", |ui| draw(ui, &mut value));
         assert_eq!(value, "[]");
         frame(&ctx, vec![], |ui| draw(ui, &mut value));
-        frame(&ctx, vec![egui::Event::Text("伦敦".into())], |ui| draw(ui, &mut value));
+        frame(&ctx, vec![egui::Event::Text("上海".into())], |ui| draw(ui, &mut value));
         click(&ctx, &label, |ui| draw(ui, &mut value));
         let rows: Vec<Values> = serde_json::from_str(&value).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["zone"], "Europe/London");
+        assert_eq!(rows[0]["zone"], "Asia/Shanghai");
+        assert_eq!(rows[0]["name"], "上海");
     }
 
     #[test]
