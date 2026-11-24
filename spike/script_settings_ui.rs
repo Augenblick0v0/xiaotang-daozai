@@ -35,8 +35,8 @@ pub(super) fn field_row(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &
 
 fn field_label<'a>(plugin: &str, field: &'a Field) -> &'a str {
     match (plugin, field.key.as_str()) {
-        ("daozai.gold", "alert_usd") => "美元提醒价",
-        ("daozai.gold", "alert_cny") => "人民币提醒价",
+        ("daozai.gold", "alert_usd") => "美元提醒",
+        ("daozai.gold", "alert_cny") => "人民币提醒",
         ("daozai.live-pay", "salary") => "月薪",
         ("daozai.live-pay", "paid") => "照常计薪",
         ("daozai.live-pay", "pinned_show") => "显示内容",
@@ -384,7 +384,7 @@ fn list_field(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut String
         ui.push_id(i, |ui| {
             if add_label.is_some() {
                 let selected = open == Some(i);
-                let marker = if selected { "▾" } else { "▸" };
+                let marker = if selected { "−" } else { "›" };
                 let title = format!("{marker}  {}", list_item_title(plugin, row));
                 if ui.add(egui::Button::new(title).selected(selected).wrap()).clicked() {
                     open = (!selected).then_some(i);
