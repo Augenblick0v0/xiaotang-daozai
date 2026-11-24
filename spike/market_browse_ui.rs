@@ -311,11 +311,14 @@ impl LocalPlugins {
                         self.notice = error.to_string();
                     }
                 }
+                let online = if market::IS_PREVIEW_BUILD { "预览集市" } else { "官方" };
                 if has_test {
-                    let options = ["官方".to_owned(), "本地测试".to_owned()];
+                    let options = [online.to_owned(), "本地测试".to_owned()];
                     if let Some(index) = segmented(ui, "plugin-market-source", &options, usize::from(!official), &[false, false], 12.0) {
                         nav = MarketNav::Source { official: index == 0 };
                     }
+                } else if official && market::IS_PREVIEW_BUILD {
+                    ui.label(egui::RichText::new(online).strong());
                 }
             });
         });

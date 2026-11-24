@@ -29,10 +29,11 @@ const CATALOG_LIMIT: u64 = 64 * 1024;
 const AVATAR_LIMIT: u64 = 64 * 1024;
 const CATALOG_FORMAT: u32 = 1;
 const GITEE_REPOSITORY: &str = "xiaotangtoken/xiaotang-daozai-plugins";
+pub(super) const IS_PREVIEW_BUILD: bool = option_env!("DAOZAI_TEST_BUILD").is_some();
 
 #[cfg(not(test))]
 pub(super) fn official_index_url() -> Result<Url> {
-    let channel = if option_env!("DAOZAI_TEST_BUILD").is_some() {
+    let channel = if IS_PREVIEW_BUILD {
         "preview"
     } else {
         "stable"

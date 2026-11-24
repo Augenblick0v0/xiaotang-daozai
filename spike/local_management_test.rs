@@ -720,7 +720,7 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     click_button(&mut host, "已安装");
     click_button(&mut host, "去插件集市");
     click_button(&mut host, "本地测试");
-    click_button(&mut host, "官方");
+    click_button(&mut host, if market::IS_PREVIEW_BUILD { "预览集市" } else { "官方" });
     click_button(&mut host, "发薪倒计时");
     let detail = egui::Id::new("plugin-market-details");
     assert_eq!(
@@ -895,6 +895,45 @@ fn header_tabs_keep_market_on_the_left_in_a_right_aligned_title_row() {
     };
     assert!(x("集市") < x("已安装"));
     let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn market_names_the_preview_channel_with_or_without_a_local_catalog() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("daozai-market-channel-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let mut host = LocalPlugins::open(dir.join("installed"));
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let preview = option_env!("DAOZAI_TEST_BUILD").is_some();
+    let draw = |host: &mut LocalPlugins, ui: &mut egui::Ui| {
+        host.manage(
+            ui,
+            true,
+            true,
+            true,
+            #[cfg(feature = "sdk-material")]
+            None,
+        );
+    };
+    let online = frame(&ctx, vec![], |ui| draw(&mut host, ui));
+    assert_eq!(has_text(&online, "预览集市"), preview);
+    assert!(!has_text(&online, "本地测试"));
+
+    let catalog = dir.join("catalog.json");
+    fs::write(&catalog, r#"{"format":1,"plugins":[]}"#)?;
+    host.set_market_catalog(&catalog)?;
+    let online = frame(&ctx, vec![], |ui| draw(&mut host, ui));
+    assert_eq!(has_text(&online, "预览集市"), preview);
+    assert_eq!(has_text(&online, "官方"), !preview);
+    assert!(has_text(&online, "本地测试"));
+    click(&ctx, "本地测试", |ui| draw(&mut host, ui));
+    assert!(has_text(
+        &frame(&ctx, vec![], |ui| draw(&mut host, ui)),
+        "本地测试集市",
+    ));
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }
 
 const WINDOW: egui::Vec2 = egui::vec2(940., 860.);
