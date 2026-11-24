@@ -175,6 +175,14 @@ impl Network {
         self.address(&expand_url(raw, settings).ok_or_else(|| io::Error::other(ADDRESS_ERROR))?)
     }
 
+    pub(super) fn same_source_urls(&self, previous: &Values, current: &Values) -> bool {
+        self.sources.as_ref().is_some_and(|sources| sources.iter().all(|source| {
+            self.expand(&source.url, previous).ok().is_some_and(|url| {
+                self.expand(&source.url, current).ok().as_ref() == Some(&url)
+            })
+        }))
+    }
+
     pub(super) fn read(&self, id: &str, raw: &str, cancelled: &AtomicBool) -> io::Result<String> {
         let url = self.address(raw)?;
         self.read_address(id, url, cancelled)
@@ -192,6 +200,14 @@ impl Network {
             self.expand(&source.url, settings)
                 .and_then(|url| self.read_address(id, url, cancelled))
         })
+    }
+
+    pub(super) fn cached_sources(&self, fetch: &FetchState) -> Option<SourceInput> {
+        let source = SourceInput::Multiple(self.sources.as_ref()?.iter().map(|source| {
+            let value = fetch.attempts.get(&source.key).map_or(SourceInput::Offline, |attempt| attempt.state.clone());
+            (source.key.clone(), value)
+        }).collect());
+        source.ready().then_some(source)
     }
 
     fn read_address(&self, id: &str, url: Url, cancelled: &AtomicBool) -> io::Result<String> {
@@ -288,6 +304,7 @@ pub(super) struct FetchState {
 #[derive(Clone)]
 struct Attempt {
     failures: u32,
+    started: Instant,
     due: Instant,
     state: SourceInput,
 }
@@ -331,14 +348,35 @@ impl FetchState {
         } else {
             self.attempts.get(key).map_or(1, |old| (old.failures + 1).min(4))
         };
-        let cap = interval.max(Duration::from_secs(1800));
-        let delay = (interval * (1 << failures.saturating_sub(1))).min(cap);
-        self.attempts.insert(key.into(), Attempt { failures, due: now + delay, state });
+        let due = now + retry_delay(interval, failures);
+        self.attempts.insert(key.into(), Attempt { failures, started: now, due, state });
+    }
+
+    pub(super) fn set_interval(&mut self, interval: Duration) {
+        for attempt in self.attempts.values_mut() {
+            attempt.due = attempt.started + retry_delay(interval, attempt.failures);
+        }
+    }
+
+    pub(super) fn retry_cold_after_save(&mut self, now: Instant, minimum: Duration) {
+        if self.last_success.is_some() {
+            return;
+        }
+        for attempt in self.attempts.values_mut() {
+            // 冷缓存的首次失败允许提前重试一次，失败计数继续参与原退避。
+            if attempt.failures == 1 && now >= attempt.started + minimum {
+                attempt.due = attempt.due.min(now);
+            }
+        }
     }
 
     pub(super) fn next_due(&self) -> Option<Instant> {
         self.attempts.values().map(|attempt| attempt.due).min()
     }
+}
+
+fn retry_delay(interval: Duration, failures: u32) -> Duration {
+    (interval * (1 << failures.saturating_sub(1))).min(interval.max(Duration::from_secs(1800)))
 }
 
 impl Credential {
@@ -723,6 +761,37 @@ mod tests {
         assert_eq!(state.next_due(), Some(time));
         state.record("gold", time, interval, SourceInput::Offline);
         assert_eq!(state.next_due(), Some(time + interval));
+    }
+
+    #[test]
+    fn saving_retries_a_cold_source_once_after_its_own_minimum() {
+        let start = Instant::now();
+        let minimum = Duration::from_secs(60);
+        let interval = Duration::from_secs(300);
+        let mut state = FetchState::default();
+        state.record("usd", start, interval, SourceInput::Offline);
+        state.record("cny", start + Duration::from_secs(10), interval, SourceInput::Offline);
+
+        state.retry_cold_after_save(start + Duration::from_secs(59), minimum);
+        assert_eq!(state.next_due(), Some(start + interval));
+
+        let saved = start + Duration::from_secs(65);
+        state.retry_cold_after_save(saved, minimum);
+        assert_eq!(state.next_due(), Some(saved));
+        assert!(matches!(state.read("usd", saved, interval, || Err(io::Error::other("fixture"))), SourceInput::Offline));
+        state.read("cny", saved, interval, || panic!("人民币来源尚未达到最小间隔"));
+        assert_eq!(state.attempts["usd"].due, saved + interval * 2);
+
+        let later = start + Duration::from_secs(75);
+        state.retry_cold_after_save(later, minimum);
+        assert_eq!(state.attempts["usd"].due, saved + interval * 2);
+        assert_eq!(state.next_due(), Some(later));
+
+        let mut warm = FetchState::default();
+        warm.record("usd", start, interval, SourceInput::Ready { text: "ready".into() });
+        warm.record("cny", start, interval, SourceInput::Offline);
+        warm.retry_cold_after_save(later, minimum);
+        assert_eq!(warm.next_due(), Some(start + interval));
     }
 
     #[test]

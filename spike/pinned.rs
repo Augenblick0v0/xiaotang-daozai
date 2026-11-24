@@ -31,14 +31,20 @@ pub(super) struct Pinned {
 struct Slide {
     width: f32,
     canvas: Arc<Canvas>,
+    fit_width: bool,
 }
 
 impl<'de> Deserialize<'de> for Slide {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
         use serde::de::Error;
-        let value = serde_json::Value::deserialize(input)?;
+        let mut value = serde_json::Value::deserialize(input)?;
+        let fit_width = value.as_object_mut()
+            .and_then(|fields| fields.remove("fit_width"))
+            .map(|value| value.as_bool().ok_or_else(|| Error::custom("常驻画布 fit_width 须为布尔值")))
+            .transpose()?
+            .unwrap_or(false);
         let (width, canvas) = Canvas::parse_pinned(value).map_err(Error::custom)?;
-        Ok(Self { width, canvas: Arc::new(canvas) })
+        Ok(Self { width, canvas: Arc::new(canvas), fit_width })
     }
 }
 
@@ -162,6 +168,7 @@ impl Pinned {
             slide_width: self.canvas.as_ref().map(|slides| {
                 slides.all().iter().map(|slide| slide.width).fold(0.0, f32::max)
             }),
+            elapsed: Duration::ZERO,
         };
         (
             display,
@@ -180,14 +187,28 @@ pub(crate) struct PinnedDisplay {
     images: super::canvas_images::CanvasImages,
     slide: Option<Slide>,
     slide_width: Option<f32>,
+    elapsed: Duration,
 }
 
 impl PinnedDisplay {
+    pub(crate) fn measure_width(&mut self, ui: &eframe::egui::Ui) {
+        if let Some(slide) = &self.slide {
+            if slide.fit_width {
+                self.slide_width = Some(plugin_canvas_ui::pinned_content_width(ui, &slide.canvas, slide.width));
+            }
+        } else if self.slide_width.is_none() {
+            use crate::theme::W;
+            let card = crate::paint::Card::new(ui, eframe::egui::Pos2::ZERO, ui.clip_rect());
+            let label = self.caption();
+            self.slide_width = Some((card.text_w(&label, 11.0, W::Semibold)
+                + if self.icon.is_some() { 20.0 } else { 4.0 }).clamp(24.0, 156.0));
+        }
+    }
+
     pub(crate) fn width(&self, available: f32) -> f32 {
         self.slide_width.map_or(available, |width| width.min(available))
     }
 
-    #[cfg(test)]
     pub(crate) fn caption(&self) -> String {
         self.value.as_ref().map_or_else(
             || self.text.clone(),
@@ -212,9 +233,12 @@ impl PinnedDisplay {
         let click = card.hit(x - width / 2.0, y - 11.0, width, 22.0,
             ("plugin-pinned", self.plugin.as_str())).clicked();
         if let Some(slide) = &self.slide {
-            let card = card.scaled(x, y, (width / slide.width).min(1.0));
-            let area = card.rect(x - slide.width / 2.0, y - 11.0, slide.width, 22.0);
-            plugin_canvas_ui::draw(&card, &format!("{}:pinned", self.plugin), &slide.canvas, area, theme, |name| {
+            let natural = if slide.fit_width { self.slide_width.unwrap_or(slide.width) } else { slide.width };
+            let scrolling = slide.fit_width && plugin_canvas_ui::has_pinned_text_flow(&slide.canvas.nodes);
+            let canvas_width = if scrolling { natural.min(width) } else { natural };
+            let card = card.scaled(x, y, (width / canvas_width).min(1.0));
+            let area = card.rect(x - canvas_width / 2.0, y - 11.0, canvas_width, 22.0);
+            plugin_canvas_ui::draw(&card, &format!("{}:pinned", self.plugin), &slide.canvas, area, theme, Some(self.elapsed), |name| {
                 self.images.get(name)?.texture(card.ui.ctx(), name)
             });
             return click;
@@ -351,8 +375,11 @@ impl PinnedState {
         let slide = (turn / self.active.len()) % output.page_count();
         let (mut display, update) = output.display_slide(now, slide);
         display.plugin.clone_from(id);
+        let slide_interval = self.active.len() * output.page_count();
+        let turn_elapsed = Duration::from_millis((elapsed.as_millis() % ROTATION.as_millis()) as u64);
+        display.elapsed = ROTATION.mul_f64((turn / slide_interval) as f64) + turn_elapsed;
         let rotate = (self.active.len() > 1 || output.page_count() > 1).then(|| {
-            ROTATION - Duration::from_millis((elapsed.as_millis() % ROTATION.as_millis()) as u64)
+            ROTATION - turn_elapsed
         });
         let next = update.into_iter().chain(rotate).min();
         Some((display, next))
@@ -468,7 +495,37 @@ mod tests {
         assert_eq!(first.width(156.0), 80.0);
         assert_eq!(first.slide.unwrap().width, 70.0);
         assert_eq!(next, Some(ROTATION));
-        assert_eq!(state.display(false, instant + ROTATION, now).unwrap().0.slide.unwrap().width, 80.0);
+        let (second, _) = state.display(false, instant + ROTATION, now).unwrap();
+        assert_eq!(second.slide.unwrap().width, 80.0);
+        assert_eq!(second.elapsed, Duration::ZERO);
+        let (first_again, _) = state.display(false, instant + ROTATION * 2, now).unwrap();
+        assert_eq!(first_again.elapsed, ROTATION);
+    }
+
+    #[test]
+    fn pinned_fit_width_measures_text_with_room_for_graphics() {
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let width = |ui: &egui::Ui, value| {
+            let pinned: Pinned = serde_json::from_value(value).unwrap();
+            let mut display = pinned.display(chrono::Utc::now()).0;
+            display.measure_width(ui);
+            display.width(156.0)
+        };
+        let canvas = |label, fit_width| json!({"canvas":{
+            "width":150, "fit_width":fit_width,
+            "nodes":[{"circle":[9,11,5]},{"text":label,"at":[20,15],"size":11,"max_width":126}]
+        }});
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let short = width(ui, canvas("假期", true));
+                let long = width(ui, canvas("下周还有一个假期", true));
+                assert!((35.0..58.0).contains(&short), "{short}");
+                assert!(long > short + 30.0 && long < 150.0, "{long}");
+                assert_eq!(width(ui, canvas("假期", false)), 150.0);
+                assert!(width(ui, json!({"text":"假期"})) < short);
+            });
+        });
     }
 
     #[test]

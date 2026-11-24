@@ -287,7 +287,7 @@ function refresh() {
 
 内置图标节点写作 `{"icon":"heart","rect":[0,0,22,22]}`，图标名与列表设置的 `icon` 子项一致，可以指定填充和描边样式。
 
-常驻小画布同时需要 `island.pinned` 和 `status.canvas`，返回 `{"pinned":{"canvas":{"width":126,"nodes":[…]}}}`。高度固定为 22，宽度为 1–156，最多 60 个节点。可以使用绑定、数字翻动和横向滚动文字。横向滚动给 `text` 节点配置 `max_width` 与 `loop.kind:"flow"`，并放进带 `clip` 的分组。多种常驻内容可将 `canvas` 写成画布数组，随宿主每 8 秒的节奏轮换。[常驻画布样例](../../spike/examples/canvas-pinned-demo/plugin.json)
+常驻小画布同时需要 `island.pinned` 和 `status.canvas`，返回 `{"pinned":{"canvas":{"width":126,"nodes":[…]}}}`。高度固定为 22，宽度为 1–156，最多 60 个节点。每张画布可设置 `fit_width: true`，按节点的实际宽度收紧常驻位，以 `width` 为上限。固定图表可以沿用指定宽度。横向滚动给单行 `text` 节点传入完整文字并配置 `max_width` 与 `loop.kind:"flow"`，宿主在文字溢出时裁剪并滚动。画布数组每 8 秒轮换，每张画布再次出现时接着上次的滚动进度。[常驻画布样例](../../spike/examples/canvas-pinned-demo/plugin.json)
 
 具有 `storage` 能力的插件可从「已安装」的「···」菜单导出或导入数据。备份 JSON 保存 `id`、`dataVersion` 与 `storage`。导入会用备份替换当前数据，并核对插件 ID、数据版本及 256 KiB 的存储限额。
 

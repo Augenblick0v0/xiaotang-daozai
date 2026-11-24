@@ -334,6 +334,7 @@ impl LocalPlugins {
                 revision,
                 allow_action: enabled,
                 interactive: card.live,
+                pinned_elapsed: None,
             };
             live = crate::plugin_canvas_ui::draw_live_with_pet(card, id, canvas, area, theme, options, pet_sheets.clone(), |name| {
                 package.canvas_images.get(name)?.texture(ctx, name)
@@ -390,6 +391,15 @@ impl LocalPlugins {
 
     fn action_available(&self, id: &str) -> bool {
         !self.jobs.contains_key(id) && !self.interactions.has_call(id)
+            && !self.source_settings_refreshing(id)
+    }
+
+    fn source_settings_refreshing(&self, id: &str) -> bool {
+        #[cfg(windows)]
+        if self.source_settings_pending.contains(id) {
+            return true;
+        }
+        self.jobs.get(id).is_some_and(|job| job.settings_refresh)
     }
 
     fn submit_action(
@@ -399,6 +409,9 @@ impl LocalPlugins {
         revision: u64,
         target: ClickTarget,
     ) -> bool {
+        if self.source_settings_refreshing(id) {
+            return false;
+        }
         let Some((_, Some(status), StatusHealth::Ready)) = self.status_page(id) else {
             return false;
         };

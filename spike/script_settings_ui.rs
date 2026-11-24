@@ -1,4 +1,4 @@
-use super::{egui, plugin_switch, settings_control_row, Field, Values};
+use super::{egui, plugin_accent, plugin_switch, settings_control_row, settings_hint, Field, Values};
 use crate::{
     extras::{settings_segmented, time_stepper, SETTINGS_LABEL_W},
     plugin_setting_catalog::{setting_color, timezone_cities, COLORS, ICONS},
@@ -131,35 +131,41 @@ fn editor(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut String) {
             let [r, g, b, _] = ui.visuals().text_color().to_array();
             egui::ComboBox::from_id_salt(&field.key).selected_text(selected).show_ui(ui, |ui| {
                 for icon in ICONS {
-                    ui.horizontal(|ui| {
                         let svg = format!(
                             r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{}" fill="none" stroke="#{r:02x}{g:02x}{b:02x}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
                             icon.path,
                         );
-                        ui.add(egui::Image::from_bytes(
+                        let image = egui::Image::from_bytes(
                             format!("bytes://plugin-setting-{}-{r:02x}{g:02x}{b:02x}.svg", icon.name),
                             svg.into_bytes(),
-                        ).fit_to_exact_size(egui::vec2(18.0, 18.0)));
-                        if ui.selectable_label(value == icon.name, icon.label).clicked() {
+                        ).fit_to_exact_size(egui::vec2(18.0, 18.0));
+                        if ui.add(egui::Button::image_and_text(image, icon.label)
+                            .selected(value == icon.name).min_size(egui::vec2(74.0, 26.0))).clicked() {
                             *value = icon.name.to_owned();
+                            ui.close_menu();
                         }
-                    });
                 }
             });
         }
         "color" => {
-            let selected = setting_color(value).map_or("", |color| color.label);
-            egui::ComboBox::from_id_salt(&field.key).selected_text(selected).show_ui(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
                 for color in COLORS {
-                    ui.horizontal(|ui| {
-                        let (swatch, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                        let [r, g, b] = color.rgb;
-                        ui.painter().circle_filled(swatch.center(), 5.0, egui::Color32::from_rgb(r, g, b));
-                        if ui.selectable_label(value == color.name, color.label).clicked() {
-                            *value = color.name.to_owned();
-                        }
-                    });
+                    let active = value == color.name;
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 26.0), egui::Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel, ui.is_enabled(), active, color.label,
+                    ));
+                    let [r, g, b] = color.rgb;
+                    ui.painter().circle_filled(rect.center(), 8.0, egui::Color32::from_rgb(r, g, b));
+                    if active || response.hovered() || response.has_focus() {
+                        ui.painter().circle_stroke(rect.center(), 11.0,
+                            egui::Stroke::new(1.5, ui.visuals().text_color()));
+                    }
+                    if response.on_hover_text(color.label).clicked() {
+                        *value = color.name.to_owned();
+                    }
                 }
+                if let Some(color) = setting_color(value) { ui.weak(color.label); }
             });
         }
         "weekdays" => {
@@ -220,6 +226,29 @@ fn text_editor(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut Strin
     }
 }
 
+pub(super) fn day_pin_row(ui: &mut egui::Ui, field: &Field, value: &mut String, days: &[Values]) {
+    settings_control_row(ui, "常驻日子", SETTINGS_LABEL_W, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("选择日子", |ui| {
+                if ui.selectable_label(value.as_str() == field.default, "自动选择最近的日子").clicked() {
+                    *value = field.default.clone();
+                    ui.close_menu();
+                }
+                for name in days.iter().filter_map(|day| day.get("name")).filter(|name| !name.trim().is_empty()) {
+                    if ui.selectable_label(value.as_str() == name, name).clicked() {
+                        *value = name.clone();
+                        ui.close_menu();
+                    }
+                }
+            });
+            ui.scope(|ui| {
+                ui.set_max_width(225.0);
+                text_editor(ui, "daozai.days", field, value);
+            });
+        }).response
+    });
+}
+
 fn date_editor(ui: &mut egui::Ui, value: &mut String) {
     let id = ui.make_persistent_id("date-month");
     ui.horizontal_wrapped(|ui| {
@@ -271,34 +300,48 @@ fn timezone_picker(ui: &mut egui::Ui, key: &str, value: &mut String) {
     let search_id = ui.make_persistent_id(("timezone-search", key));
     let width = ui.available_width().min(210.0).max(72.0);
     egui::ComboBox::from_id_salt(key)
-        .selected_text(value.as_str())
+        .selected_text(timezone_name(value).map_or_else(|| value.clone(), |city| format!("{city} · {value}")))
         .width(width)
         .close_behavior(egui::popup::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            let mut query = ui.data(|data| data.get_temp::<String>(search_id)).unwrap_or_default();
-            if ui.add(egui::TextEdit::singleline(&mut query)
-                .hint_text("搜索城市、国家或时区")
-                .desired_width(220.0)).changed() {
-                ui.data_mut(|data| data.insert_temp(search_id, query.clone()));
+            if let Some(zone) = timezone_search(ui, search_id, value) {
+                *value = zone.to_owned();
+                ui.memory_mut(|memory| memory.close_popup());
             }
-            let matches: Vec<_> = timezone_cities(&query).collect();
-            if matches.is_empty() {
-                ui.weak("没有符合条件的时区");
-            }
-            let row_height = ui.spacing().interact_size.y
-                .max(ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().button_padding.y * 2.0);
-            egui::ScrollArea::vertical().id_salt(search_id).max_height(170.0)
-                .show_rows(ui, row_height, matches.len(), |ui, rows| {
-                for city in &matches[rows] {
-                    let label = format!("{} · {} · {}", city.city, city.region, city.zone);
-                    if ui.selectable_label(value == city.zone, label).clicked() {
-                        *value = city.zone.to_owned();
-                        ui.data_mut(|data| data.remove::<String>(search_id));
-                        ui.memory_mut(|memory| memory.close_popup());
-                    }
-                }
-            });
         });
+}
+
+fn timezone_name(zone: &str) -> Option<&'static str> {
+    timezone_cities("").find(|city| city.zone.eq_ignore_ascii_case(zone)).map(|city| city.city)
+}
+
+fn timezone_search(ui: &mut egui::Ui, id: egui::Id, selected: &str) -> Option<&'static str> {
+    let initial = ui.data(|data| data.get_temp::<String>(id));
+    let first = initial.is_none();
+    let mut query = initial.unwrap_or_default();
+    let search = ui.add(egui::TextEdit::singleline(&mut query)
+        .hint_text("搜索城市、国家或时区")
+        .desired_width(245.0));
+    if first { search.request_focus(); }
+    if first || search.changed() {
+        ui.data_mut(|data| data.insert_temp(id, query.clone()));
+    }
+    let matches: Vec<_> = timezone_cities(&query).collect();
+    if matches.is_empty() { ui.weak("没有符合条件的时区"); }
+    let row_height = ui.spacing().interact_size.y
+        .max(ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().button_padding.y * 2.0);
+    let mut choice = None;
+    egui::ScrollArea::vertical().id_salt(id).max_height(202.0)
+        .show_rows(ui, row_height, matches.len(), |ui, rows| {
+            for city in &matches[rows] {
+                if ui.selectable_label(selected == city.zone,
+                    format!("{} · {} · {}", city.city, city.region, city.zone)).clicked() {
+                    choice = Some(city.zone);
+                }
+            }
+        });
+    if choice.is_some() { ui.data_mut(|data| data.remove::<String>(id)); }
+    choice
 }
 
 fn multiline_text(ui: &mut egui::Ui, value: &mut String) -> bool {
@@ -330,18 +373,20 @@ fn list_add_label(plugin: &str, key: &str) -> Option<&'static str> {
     }
 }
 
-fn list_item_title(plugin: &str, row: &Values) -> String {
+fn list_item_summary(plugin: &str, row: &Values) -> (String, String) {
     let get = |key| row.get(key).map(String::as_str).unwrap_or("");
     match plugin {
         "daozai.live-pay" => {
             let paid = if get("paid") == "true" { "计薪" } else { "不计薪" };
-            format!("{}–{} · {paid}", get("from"), get("to"))
+            (format!("{}–{}", get("from"), get("to")), paid.to_owned())
         }
         "daozai.world-clock" => {
             let zone = get("zone");
             let name = get("name");
-            let name = if name.is_empty() { "时区默认名" } else { name };
-            format!("{name} · {zone}")
+            let name = if name.is_empty() || name == "时区默认名" {
+                timezone_name(zone).unwrap_or(zone)
+            } else { name };
+            (name.to_owned(), zone.to_owned())
         }
         _ => {
             let kind = match get("kind") {
@@ -349,7 +394,7 @@ fn list_item_title(plugin: &str, row: &Values) -> String {
                 "birthday" => "生日",
                 _ => "倒数",
             };
-            format!("{} · {kind} · {}", get("name"), get("date"))
+            (get("name").to_owned(), format!("{kind} · {}", get("date")))
         }
     }
 }
@@ -363,35 +408,90 @@ fn list_field(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut String
     let mut edit = None;
     let mut submit = false;
     let max_items = field.max_items.unwrap();
-    ui.horizontal_wrapped(|ui| {
-        if add_label.is_none() { ui.label(&field.label); }
-        if ui
-            .add_enabled(rows.len() < max_items, egui::Button::new(add_label.unwrap_or("添加一行")))
-            .clicked()
-        {
-            open = Some(rows.len());
-            rows.push(
-                children
-                    .iter()
-                    .map(|child| (child.key.clone(), child.default.clone()))
-                    .collect(),
-            );
+    let city_list = plugin == "daozai.world-clock" && field.key == "cities";
+    let day_list = plugin == "daozai.days" && field.key == "days";
+    let search = ui.make_persistent_id("add-city-search");
+    let mut new_city = None;
+    let add = ui.horizontal_wrapped(|ui| {
+        let enabled = rows.len() < max_items;
+        if let Some(label) = add_label {
+            let label = egui::RichText::new(format!("＋ {label}")).color(egui::Color32::WHITE).strong();
+            let button = egui::Button::new(label).fill(plugin_accent(ui)).min_size(egui::vec2(88.0, 28.0));
+            let added = if city_list {
+                new_city = ui.add_enabled_ui(enabled, |ui| {
+                    egui::menu::menu_custom_button(ui, button, |ui| {
+                        let picked = timezone_search(ui, search, "");
+                        if picked.is_some() { ui.close_menu(); }
+                        picked
+                    }).inner.flatten()
+                }).inner;
+                new_city.is_some()
+            } else {
+                ui.add_enabled(enabled, button).clicked()
+            };
+            if !enabled { ui.weak(format!("已达 {max_items} 项上限")); }
+            added
+        } else {
+            ui.label(&field.label);
+            ui.add_enabled(enabled, egui::Button::new("添加一行")).clicked()
         }
-        if add_label.is_some() { ui.weak(format!("{} / {max_items}", rows.len())); }
-    });
-    let last = rows.len().saturating_sub(1);
-    for (i, row) in rows.iter_mut().enumerate() {
-        ui.push_id(i, |ui| {
-            if add_label.is_some() {
+    }).inner;
+    if add {
+        let mut row: Values = children.iter()
+            .map(|child| (child.key.clone(), child.default.clone()))
+            .collect();
+        if let Some(zone) = new_city {
+            row.insert("zone".into(), zone.to_owned());
+        }
+        if day_list {
+            row.insert("date".into(), Local::now().date_naive().to_string());
+        }
+        open = if city_list { None } else { Some(rows.len()) };
+        rows.push(row);
+    }
+    if add_label.is_some() && !rows.is_empty() {
+        egui::ScrollArea::vertical().id_salt("setting-list-rows").max_height(234.0)
+            .auto_shrink([false, true]).show(ui, |ui| for (i, row) in rows.iter().enumerate() {
                 let selected = open == Some(i);
-                let marker = if selected { "−" } else { "›" };
-                let title = format!("{marker}  {}", list_item_title(plugin, row));
-                if ui.add(egui::Button::new(title).selected(selected).wrap()).clicked() {
+                ui.separator();
+                let (title, info) = list_item_summary(plugin, row);
+                let item = ui.push_id(("summary", i), |ui| ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let edit = ui.add(egui::Button::new(if selected { "收起" } else { "编辑" })
+                            .selected(selected).min_size(egui::vec2(50.0, 26.0))).clicked();
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.add(egui::Label::new(egui::RichText::new(&title).strong()).truncate())
+                                .on_hover_text(title);
+                            settings_hint(ui, &info);
+                        });
+                        edit
+                    }).inner
+                }).inner);
+                if item.inner {
                     open = (!selected).then_some(i);
                 }
-                if open != Some(i) { return; }
-            }
-            ui.group(|ui| {
+                if add && i + 1 == rows.len() {
+                    item.response.scroll_to_me(Some(egui::Align::Max));
+                }
+            });
+    }
+    let last = rows.len().saturating_sub(1);
+    for (i, row) in rows.iter_mut().enumerate() {
+        if add_label.is_some() && open != Some(i) { continue; }
+        ui.push_id(("editor", i), |ui| ui.group(|ui| {
+                if add_label.is_some() {
+                    ui.strong(format!("编辑 {}", list_item_summary(plugin, row).0));
+                }
+                for child in children {
+                    let repeats = day_list && child.key == "yearly"
+                        && row.get("kind").is_some_and(|kind| kind == "birthday");
+                    let value = row.entry(child.key.clone()).or_insert_with(|| child.default.clone());
+                    if !repeats { submit |= field_row(ui, plugin, child, value); }
+                    if day_list && child.key == "pinned_text" {
+                        settings_hint(ui, "可用 {名称}、{天数}、{日期}、{星期}");
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(i > 0, egui::Button::new("上移")).clicked() {
                         edit = Some((i, Some(i - 1)));
@@ -406,14 +506,7 @@ fn list_field(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut String
                         edit = Some((i, None));
                     }
                 });
-                for child in children {
-                    let repeats = plugin == "daozai.days" && child.key == "yearly"
-                        && row.get("kind").is_some_and(|kind| kind == "birthday");
-                    let value = row.entry(child.key.clone()).or_insert_with(|| child.default.clone());
-                    if !repeats { submit |= field_row(ui, plugin, child, value); }
-                }
-            });
-        });
+        }));
     }
     if let Some((i, target)) = edit {
         if let Some(target) = target {
@@ -441,16 +534,50 @@ mod tests {
 
     #[test]
     fn official_setting_lists_show_the_saved_item_in_collapsed_state() {
-        let title = |plugin, row| list_item_title(plugin, &serde_json::from_value(row).unwrap());
+        let title = |plugin, row| {
+            let (name, detail) = list_item_summary(plugin, &serde_json::from_value(row).unwrap());
+            format!("{name} · {detail}")
+        };
         assert_eq!(title("daozai.live-pay", serde_json::json!({
             "from":"12:00", "to":"13:30", "paid":"false"
         })), "12:00–13:30 · 不计薪");
         assert_eq!(title("daozai.world-clock", serde_json::json!({
             "name":"北京", "zone":"Asia/Shanghai"
         })), "北京 · Asia/Shanghai");
+        assert_eq!(title("daozai.world-clock", serde_json::json!({
+            "name":"时区默认名", "zone":"Europe/London"
+        })), "伦敦 · Europe/London");
         assert_eq!(title("daozai.days", serde_json::json!({
             "name":"旅行", "kind":"countdown", "date":"2026-12-24"
         })), "旅行 · 倒数 · 2026-12-24");
+    }
+
+    #[test]
+    fn adding_a_city_waits_for_a_timezone_selection() {
+        use crate::sdk_spike::local::management_test::{click, frame};
+        let city = timezone_cities("Europe/London").find(|city| city.zone == "Europe/London").unwrap();
+        let label = format!("{} · {} · {}", city.city, city.region, city.zone);
+        let field: Field = serde_json::from_value(serde_json::json!({
+            "key":"cities","label":"城市","type":"list","default":"[]","maxItems":10,
+            "item":[
+                {"key":"name","label":"名称","type":"text","default":"时区默认名"},
+                {"key":"zone","label":"时区","type":"timezone","default":"Asia/Shanghai"}
+            ]
+        })).unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let mut value = "[]".to_owned();
+        let draw = |ui: &mut egui::Ui, value: &mut String| {
+            field_row(ui, "daozai.world-clock", &field, value);
+        };
+        click(&ctx, "＋ 添加城市", |ui| draw(ui, &mut value));
+        assert_eq!(value, "[]");
+        frame(&ctx, vec![], |ui| draw(ui, &mut value));
+        frame(&ctx, vec![egui::Event::Text("伦敦".into())], |ui| draw(ui, &mut value));
+        click(&ctx, &label, |ui| draw(ui, &mut value));
+        let rows: Vec<Values> = serde_json::from_str(&value).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["zone"], "Europe/London");
     }
 
     #[test]

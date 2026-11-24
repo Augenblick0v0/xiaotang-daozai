@@ -2062,16 +2062,39 @@ impl LocalPlugins {
             ui.push_id(&id, |ui| {
                 let card = ui.scope(|ui| {
                     ui.add_space(6.0);
-                    let header = ui.horizontal(|ui| {
-                        ui.strong(&self.records[&id].package.as_ref().unwrap().manifest.name);
-                        plugin_tag(ui);
+                    let collapsible = id == "daozai.days";
+                    let fold = ui.make_persistent_id("owner-settings-expanded");
+                    let focused = self.focus.as_deref() == Some(&id);
+                    let mut open = !collapsible || focused
+                        || ui.data(|data| data.get_temp::<bool>(fold)).unwrap_or(false);
+                    let header = ui.scope(|ui| {
+                        let mut draw = |ui: &mut egui::Ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&self.records[&id].package.as_ref().unwrap().manifest.name);
+                                plugin_tag(ui);
+                                if collapsible {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.button(if open { "收起" } else { "展开设置" }).clicked() {
+                                            open = !open;
+                                        }
+                                    });
+                                }
+                            });
+                        };
+                        if collapsible { settings_card(ui, draw); }
+                        else { draw(ui); }
                     }).response;
-                    if self.focus.as_deref() == Some(&id) {
+                    if focused {
                         header.scroll_to_me(Some(egui::Align::Min));
                         self.focus = None;
                         ui.data_mut(|data| data.insert_temp(flash_id, (id.clone(), now)));
                     }
-                    self.settings_form(ui, &id);
+                    if collapsible {
+                        ui.data_mut(|data| data.insert_temp(fold, open));
+                    }
+                    if open {
+                        self.settings_form(ui, &id);
+                    }
                 });
                 let flash = ui
                     .data(|data| data.get_temp::<(String, f64)>(flash_id))
@@ -2125,8 +2148,15 @@ impl LocalPlugins {
                     if grouped && index > 0 {
                         ui.separator();
                     }
-                    let value = drafts.entry(field.key.clone()).or_insert_with(|| field.default.clone());
-                    submit |= script_settings_ui::field_row(ui, id, field, value);
+                    if id == "daozai.days" && field.key == "pinned_day" {
+                        let days = drafts.get("days").and_then(|value| serde_json::from_str::<Vec<Values>>(value).ok())
+                            .unwrap_or_default();
+                        let value = drafts.entry(field.key.clone()).or_insert_with(|| field.default.clone());
+                        script_settings_ui::day_pin_row(ui, field, value, &days);
+                    } else {
+                        let value = drafts.entry(field.key.clone()).or_insert_with(|| field.default.clone());
+                        submit |= script_settings_ui::field_row(ui, id, field, value);
+                    }
                 }
                 match (id, heading) {
                     ("daozai.gold", "价格提醒") => settings_hint(ui, "提醒价填 0 时关闭该提醒"),
