@@ -331,6 +331,66 @@ fn structured_status_file_disconnect_and_revoke_are_isolated() -> Result<()> {
 }
 
 #[test]
+fn saving_named_source_settings_reuses_the_live_quote_and_keeps_its_deadline() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = fixture.plugin(
+        PRINTER,
+        "status",
+        &["status.page", "timer", "settings"],
+        json!({"source.read":"https"}),
+        "function refresh(i) {
+            return {status:{state:'succeeded',label:'现货金价',
+                progress_pct:Number(i.sources[i.settings.unit].text)}};
+        }",
+    )?;
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    manifest["refreshSeconds"] = json!(300);
+    manifest["network"] = json!({
+        "hosts":["example.com"],
+        "sources":[{"key":"usd","url":"https://example.com/usd"},
+                   {"key":"cny","url":"https://example.com/cny"}],
+        "minRefreshSeconds":60
+    });
+    manifest["settings"] = json!([{
+        "key":"unit", "label":"计价单位", "type":"choice", "default":"cny",
+        "choices":[{"label":"人民币","value":"cny"},{"label":"美元","value":"usd"}]
+    }]);
+    fs::write(&path, serde_json::to_vec(&manifest)?)?;
+
+    let mut host = fixture.host();
+    host.install(&path)?;
+    host.enable(PRINTER, true)?;
+    let grant = host.records[PRINTER].network().unwrap().grant("")?;
+    host.set_source_grant(PRINTER, Some(grant))?;
+    let started = Instant::now();
+    let interval = Duration::from_secs(300);
+    let mut fetch = source_https::FetchState::default();
+    fetch.read("usd", started, interval, || Ok("15".into()));
+    fetch.read("cny", started, interval, || Ok("42".into()));
+    let initial_success = fetch.last_success;
+    host.source_fetch.insert(PRINTER.into(), fetch);
+    settle(&mut host, false);
+    assert_eq!(status(&host, PRINTER), (Some(42.0), StatusHealth::Ready));
+    assert_eq!(host.next[PRINTER], started + interval);
+
+    let mut values = host.records[PRINTER].values.clone();
+    values.insert("unit".into(), "usd".into());
+    host.save(PRINTER, values.clone())?;
+    assert_eq!(status(&host, PRINTER), (Some(42.0), StatusHealth::Ready));
+    settle(&mut host, false);
+    assert_eq!(status(&host, PRINTER), (Some(15.0), StatusHealth::Ready));
+    assert_eq!(host.next[PRINTER], started + interval);
+    assert_eq!(host.source_fetch[PRINTER].last_success, initial_success);
+
+    values.insert(source_https::REFRESH_FIELD.into(), "60".into());
+    host.save(PRINTER, values)?;
+    settle(&mut host, false);
+    assert_eq!(host.next[PRINTER], started + Duration::from_secs(60));
+    assert_eq!(host.source_fetch[PRINTER].last_success, initial_success);
+    Ok(())
+}
+
+#[test]
 fn stopping_only_the_status_page_cancels_an_in_flight_read_and_persists() -> Result<()> {
     let fixture = Fixture::new()?;
     let mut host = fixture.host();

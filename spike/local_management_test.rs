@@ -335,6 +335,39 @@ fn embedded_status_plugin_only_has_settings_in_its_owner_module() -> Result<()> 
 }
 
 #[test]
+fn days_settings_start_collapsed_and_open_for_direct_navigation() -> Result<()> {
+    const ID: &str = "daozai.days";
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-days-settings-fold-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+    ));
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json"))?;
+    let mut record = host.records["example.payday"].clone();
+    let manifest = &mut record.package.as_mut().unwrap().manifest;
+    manifest.id = ID.into();
+    manifest.name = "日子".into();
+    host.put(ID, record)?;
+    host.enable(ID, true)?;
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let mut draw = |ui: &mut egui::Ui| host.settings(ui, "tasks", true);
+    let closed = frame(&ctx, vec![], &mut draw);
+    assert!(has_text(&closed, "日子"));
+    assert!(!has_text(&closed, "倒计时名称"));
+    click(&ctx, "展开设置", &mut draw);
+    assert!(has_text(&frame(&ctx, vec![], &mut draw), "倒计时名称"));
+    click(&ctx, "收起", &mut draw);
+    assert!(!has_text(&frame(&ctx, vec![], &mut draw), "倒计时名称"));
+    assert!(host.settings_destination(ID).is_some());
+    assert!(has_text(&frame(&ctx, vec![], |ui| host.settings(ui, "tasks", true)), "倒计时名称"));
+    drop(host);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn management_buttons_jump_disable_and_confirm_uninstall() -> Result<()> {
     let dir = std::env::temp_dir().join(format!(
         "daozai-manage-{}-{}",

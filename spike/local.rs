@@ -1046,6 +1046,7 @@ struct Job {
     cancelled: Arc<AtomicBool>,
     reading_source: bool,
     is_action: bool,
+    settings_refresh: bool,
     #[cfg(windows)]
     fetch: std::sync::mpsc::Receiver<source_https::FetchState>,
     result: std::thread::JoinHandle<std::result::Result<Rendered, String>>,
@@ -1082,6 +1083,8 @@ pub struct LocalPlugins {
     next: BTreeMap<String, Instant>,
     #[cfg(windows)]
     source_fetch: BTreeMap<String, source_https::FetchState>,
+    #[cfg(windows)]
+    source_settings_pending: std::collections::BTreeSet<String>,
     errors: BTreeMap<String, String>,
     notice: String,
     pending: Option<String>,
@@ -1126,6 +1129,8 @@ impl LocalPlugins {
             next: BTreeMap::new(),
             #[cfg(windows)]
             source_fetch: BTreeMap::new(),
+            #[cfg(windows)]
+            source_settings_pending: Default::default(),
             errors: BTreeMap::new(),
             notice: String::new(),
             pending: None,
@@ -1363,7 +1368,10 @@ impl LocalPlugins {
         self.pinned.output.remove(id);
         self.next.remove(id);
         #[cfg(windows)]
-        self.source_fetch.remove(id);
+        {
+            self.source_fetch.remove(id);
+            self.source_settings_pending.remove(id);
+        }
         self.errors.remove(id);
         self.drafts.remove(id);
     }
@@ -1543,8 +1551,30 @@ impl LocalPlugins {
         {
             return Err(fail("请检查设置格式和取值范围"));
         }
+        #[cfg(windows)]
+        let keep_sources = matches!(r.source_grant(), Some(SourceGrant::HttpsSources { .. }))
+            && r.network().is_some_and(|network| network.same_source_urls(&r.values, &v));
+        #[cfg(windows)]
+        let interval = r.refresh_interval();
         r.values = v;
         self.put(id, r)?;
+        #[cfg(windows)]
+        if keep_sources {
+            // 旧设置只允许回收已开始的网络读取，不再提交画面或私有存储。
+            if let Some(fetch) = self.source_fetch.get_mut(id) {
+                let previous = fetch.next_due();
+                fetch.set_interval(interval);
+                if let Some(due) = fetch.next_due() {
+                    let next = self.next.entry(id.to_owned()).or_insert(due);
+                    *next = if Some(*next) == previous { due } else { (*next).min(due) };
+                }
+            }
+            self.source_settings_pending.insert(id.to_owned());
+            self.interactions.forget(id);
+            self.errors.remove(id);
+            self.drafts.remove(id);
+            return Ok(());
+        }
         self.forget_view(id);
         Ok(())
     }
@@ -1628,7 +1658,10 @@ impl LocalPlugins {
         self.status.retain(|id, _| !belongs(id));
         self.interactions.retain(|id| !belongs(id));
         #[cfg(windows)]
-        self.source_fetch.retain(|id, _| !belongs(id));
+        {
+            self.source_fetch.retain(|id, _| !belongs(id));
+            self.source_settings_pending.retain(|id| !belongs(id));
+        }
         self.pinned.output.retain(|id, _| !belongs(id));
         for (id, job) in &self.jobs {
             if belongs(id) {
@@ -1681,12 +1714,22 @@ impl LocalPlugins {
                 continue;
             }
             #[cfg(windows)]
-            if let Ok(fetch) = job.fetch.try_recv() {
-                if let Some(next) = fetch.next_due() {
-                    self.next.insert(id.clone(), next);
+            {
+                if let Ok(mut fetch) = job.fetch.try_recv() {
+                    fetch.set_interval(self.records[&id].refresh_interval());
+                    if let Some(next) = fetch.next_due() {
+                        self.next.insert(id.clone(), next);
+                    }
+                    self.source_fetch.insert(id.clone(), fetch);
                 }
-                self.source_fetch.insert(id.clone(), fetch);
+                if self.source_settings_pending.contains(&id) {
+                    continue;
+                }
             }
+            let preserve_status = job.settings_refresh && self.status.get(&id).is_some_and(|entry| {
+                entry.as_ref().is_ok_and(|(_, status)| status.fresh_at(chrono::Utc::now().timestamp())
+                    && status.state != crate::plugin_status::StatusState::Offline)
+            });
             let result = job
                 .result
                 .join()
@@ -1703,6 +1746,9 @@ impl LocalPlugins {
                     Ok(Some(output))
                 });
             match result {
+                Ok(Some(ref output)) if preserve_status && output.status.as_ref().is_none_or(|status| {
+                    status.state == crate::plugin_status::StatusState::Offline
+                }) => {}
                 Ok(Some(Output { card, marker, quota, status, notice, next_refresh_at, pinned, .. })) => {
                     self.interactions.forms.remove(&id);
                     #[cfg(windows)]
@@ -1725,7 +1771,12 @@ impl LocalPlugins {
                             let delay = script_settings::next_delay(chrono::Utc::now().timestamp(), at, manifest.refresh_seconds);
                             let now = Instant::now();
                             if let Some(next) = self.next.get_mut(&id) {
-                                *next = (*next).min(now + delay).max(now + Duration::from_secs(60));
+                                let script_due = (now + delay).max(now + Duration::from_secs(60));
+                                if job.settings_refresh && !job.reading_source {
+                                    *next = (*next).min(script_due);
+                                } else {
+                                    *next = (*next).min(script_due).max(now + Duration::from_secs(60));
+                                }
                             }
                         }
                     }
@@ -1772,13 +1823,14 @@ impl LocalPlugins {
                         }
                     }
                 }
+                Ok(None) if preserve_status => {}
                 Ok(None) => {
                     self.errors.remove(&id);
                     self.interactions.forms.remove(&id);
                     self.pinned.output.remove(&id);
                     self.status.insert(id, Err(StatusHealth::Offline));
                 }
-                Err(e) if job.is_action => {
+                Err(e) if job.is_action || preserve_status => {
                     // 动作未提交，保留上一帧和表单，用户可以直接重试。
                     self.errors.insert(id, e);
                 }
@@ -1801,12 +1853,16 @@ impl LocalPlugins {
             .records
             .iter()
             .filter(|(id, r)| {
+                #[cfg(windows)]
+                let settings_due = self.source_settings_pending.contains(*id);
+                #[cfg(not(windows))]
+                let settings_due = false;
                 !self.jobs.contains_key(*id)
                     && !self.interactions.notices.contains_key(*id)
                     && r.enabled
                     && r.package.as_ref().is_some_and(|pkg| {
                         r.owner_on(tasks_on, calendar_on, quota_on)
-                            && (self.interactions.has_call(id) || self.next.get(*id).is_none_or(|t| {
+                            && (settings_due || self.interactions.has_call(id) || self.next.get(*id).is_none_or(|t| {
                                 *t <= now && pkg.manifest.has_capability("timer")
                             }))
                     })
@@ -1817,17 +1873,32 @@ impl LocalPlugins {
             if self.jobs.len() >= 2 {
                 break;
             }
-            let reading_source = self.records[&id].source_grant().is_some();
+            #[cfg(windows)]
+            let cached_source = if self.source_settings_pending.contains(&id) {
+                self.records[&id].network().zip(self.source_fetch.get(&id))
+                    .and_then(|(network, fetch)| network.cached_sources(fetch))
+            } else {
+                None
+            };
+            #[cfg(not(windows))]
+            let cached_source: Option<SourceInput> = None;
+            let reading_source = cached_source.is_none() && self.records[&id].source_grant().is_some();
             // 慢数据源只占一个后台名额，普通插件仍可刷新。
             if reading_source && self.jobs.values().any(|job| job.reading_source) {
                 continue;
             }
-            let call = self.interactions.pop_call(&id);
+            #[cfg(windows)]
+            let settings_refresh = self.source_settings_pending.remove(&id);
+            #[cfg(not(windows))]
+            let settings_refresh = false;
+            let call = if settings_refresh { Call::Refresh } else { self.interactions.pop_call(&id) };
             let is_action = matches!(&call, Call::Action { .. });
             let mut r = self.records[&id].clone();
             let today = today.to_owned();
             let interval = r.refresh_interval();
-            self.next.insert(id.clone(), now + interval);
+            if cached_source.is_none() {
+                self.next.insert(id.clone(), now + interval);
+            }
             static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let seq = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let stage = self
@@ -1839,12 +1910,19 @@ impl LocalPlugins {
             let (send_fetch, fetch_report) = std::sync::mpsc::channel();
             #[cfg(windows)]
             let mut fetch = self.source_fetch.get(&id).cloned().unwrap_or_default();
+            #[cfg(windows)]
+            if settings_refresh && cached_source.is_none() {
+                if let Some(minimum) = r.network().and_then(|network| network.min_refresh_seconds) {
+                    fetch.retry_cold_after_save(now, Duration::from_secs(u64::from(minimum)));
+                }
+            }
             let script_logs = self.devtools.logs.clone();
             let plugin_id = id.clone();
             let result = std::thread::Builder::new().name("daozai-plugin-read".into()).spawn(move || {
-                let source = match r.source_grant() {
+                let source = match (cached_source, r.source_grant()) {
+                    (Some(source), _) => source,
                     #[cfg(windows)]
-                    Some(SourceGrant::HttpsSources { .. }) => {
+                    (None, Some(SourceGrant::HttpsSources { .. })) => {
                         let package = r.package.as_ref().unwrap();
                         let source = r.network().unwrap().read_sources(
                             &package.manifest.id, &r.values, &worker_cancelled, &mut fetch, interval,
@@ -1853,16 +1931,16 @@ impl LocalPlugins {
                         source
                     }
                     #[cfg(windows)]
-                    Some(grant @ SourceGrant::Https { .. }) => {
+                    (None, Some(grant @ SourceGrant::Https { .. })) => {
                         let source = fetch.read("", Instant::now(), interval, || r.read_source(grant, &worker_cancelled));
                         let _ = send_fetch.send(fetch);
                         source
                     }
-                    Some(grant) => match r.read_source(grant, &worker_cancelled) {
+                    (None, Some(grant)) => match r.read_source(grant, &worker_cancelled) {
                         Ok(text) => SourceInput::Ready { text },
                         Err(_) => SourceInput::Offline,
                     },
-                    None => SourceInput::Unconfigured,
+                    (None, None) => SourceInput::Unconfigured,
                 };
                 if worker_cancelled.load(Ordering::Acquire) {
                     return Err("读取已取消".into());
@@ -1914,6 +1992,7 @@ impl LocalPlugins {
                         cancelled,
                         reading_source,
                         is_action,
+                        settings_refresh,
                         #[cfg(windows)]
                         fetch: fetch_report,
                         result,

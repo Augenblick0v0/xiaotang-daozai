@@ -2340,14 +2340,18 @@ impl App {
             let width = (self.resident_limit() - layout.width - 12.0).min(156.0);
             self.pinned_display = None;
             let fits = if self.side() { self.side_bar_len() + crate::side_dock::PINNED_HEIGHT <= self.resident_limit() }
-                else { width >= 58.0 };
+                else { width >= 24.0 };
             let suppress = self.open || self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
                 || plugin_notice_detail || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked
                 || !fits;
-            self.pinned_display = self.plugins.pinned_display(suppress).map(|(value, repaint)| {
+            self.pinned_display = self.plugins.pinned_display(suppress).and_then(|(mut value, repaint)| {
                 if let Some(delay) = repaint { ctx.request_repaint_after(delay); }
-                if !self.side() { layout.append_slot(bar::PINNED, value.width(width)); }
-                value
+                value.measure_width(ui);
+                if !self.side() {
+                    if width < value.width(58.0) { return None; }
+                    layout.append_slot(bar::PINNED, value.width(width));
+                }
+                Some(value)
             });
         }
         if self.pet_enabled() {
