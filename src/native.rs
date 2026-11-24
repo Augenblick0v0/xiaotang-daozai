@@ -844,11 +844,27 @@ impl Window {
 
     pub fn waiting_for_first_layered_frame(&self)->bool {matches!(self.layering,Layering::Starting(_))}
 
+    pub fn layered_readback_surface(&self) -> Option<[u32; 2]> {
+        if !matches!(self.layering, Layering::Active(_)) || self.outline.active || self.crop.applied.is_some() {
+            return None;
+        }
+        self.crop.full.map(|rect| [rect.right as u32, rect.bottom as u32])
+    }
+
     /// 交一帧读回的画面（RGBA，已预乘）。返回画面是否变化。
     /// 首帧看读回的画面有没有真正的透明像素：有就原样交给分层窗口；没有（部分 AMD 显卡的 OpenGL）
     /// 就按岛体轮廓补算边缘 alpha——普通模式也不再退回逐像素「有或没有」的轮廓裁剪。
     pub fn present_frame(&mut self,size:[usize;2],rgba:&[u8])->bool {
+        self.present_readback(size, rgba, None)
+    }
+
+    pub fn present_readback(&mut self, size: [usize; 2], rgba: &[u8], region: Option<eframe::egui_wgpu::capture::ReadbackRegion>) -> bool {
         if !self.wants_frames(){return false;}
+        if let Some(region) = region {
+            if self.layered_readback_surface() != Some(region.surface) || size != region.size.map(|axis| axis as usize) {
+                return false;
+            }
+        }
         if matches!(self.layering,Layering::Starting(_) | Layering::Pending) {
             let real=crate::layered::has_real_alpha(size,rgba) && outline_test()!=Some(true);
             // 还没收到过岛体轮廓时无从补 alpha，先保持轮廓裁剪，等下一帧。
@@ -888,7 +904,10 @@ impl Window {
         let hwnd = self.hwnd;
         let Layering::Active(layered)=&mut self.layering else {return false};
         let frame=if self.outline.active {self.outline.apply(size,rgba)} else {rgba};
-        match self.capture_exclusion.render(targets, None, || layered.present(hwnd, size, frame)) {
+        match self.capture_exclusion.render(targets, None, || match region {
+            Some(region) => layered.present_region(hwnd, region, frame),
+            None => layered.present(hwnd, size, frame),
+        }) {
             // 切到分层窗口后，下一次 update 换回矩形区域（岛仔窗口本身已几乎不可见，只负责命中）。
             Ok(changed)=>changed,
             Err(error)=>{
@@ -1258,6 +1277,21 @@ mod tests {
                 let Layering::Active(layered)=&native.layering else {panic!("分层窗口应保持活动")};
                 assert!(IsWindowVisible(layered.display()).as_bool());
                 assert_ne!(GetWindowRgnBox(hwnd,&mut RECT::default()),NULLREGION);
+                native.crop.full = Some(RECT { left: 0, top: 0, right: 32, bottom: 16 });
+                let region = eframe::egui_wgpu::capture::ReadbackRegion {
+                    surface: [32, 16], origin: [4, 2], size: [20, 12],
+                };
+                let pixels = [0, 0, 0, 255].repeat(20 * 12);
+                assert!(native.present_readback([20, 12], &pixels, Some(region)));
+                assert!(!native.present_readback([20, 12], &pixels, Some(region)));
+                let stale = eframe::egui_wgpu::capture::ReadbackRegion { surface: [64, 16], ..region };
+                assert!(!native.present_readback([20, 12], &pixels, Some(stale)));
+                let Layering::Active(layered)=&native.layering else {panic!("裁切读回仍使用分层窗口")};
+                let (mut owner, mut display) = (RECT::default(), RECT::default());
+                GetWindowRect(hwnd, &mut owner).unwrap();
+                GetWindowRect(layered.display(), &mut display).unwrap();
+                assert_eq!((display.left - owner.left, display.top - owner.top), (4, 2));
+                assert_eq!((display.right - display.left, display.bottom - display.top), (20, 12));
             }
             *hit().lock().unwrap_or_else(|e|e.into_inner())=saved;
             let _=DestroyWindow(hwnd);

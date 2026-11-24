@@ -768,26 +768,35 @@ impl WgpuWinitRunning<'_> {
                 true
             }
         });
+        let mut readback_region = None;
+        let mut has_pending_screenshot = false;
         if let Some(output) = viewport_output.get_mut(&viewport_id) {
             // 常规窗口命令在绘制后处理；翻页截图要在本帧提交，并且只提交一次。
             output.commands.retain(|cmd| {
                 if let egui::ViewportCommand::Screenshot(data) = cmd {
-                    if let Some(capture) = data.data.as_ref().and_then(|tag| tag.downcast_ref::<crate::InteractiveCapture>()) {
+                    if let Some(capture) = data
+                        .data
+                        .as_ref()
+                        .and_then(|tag| tag.downcast_ref::<crate::InteractiveCapture>())
+                    {
                         screenshot_commands.push(data.clone());
-                        viewport.capture_deadline = Some(capture.0);
+                        viewport.capture_deadline = Some(capture.deadline);
+                        readback_region = capture.region;
                         return false;
                     }
+                    has_pending_screenshot = true;
                 }
                 true
             });
         }
-        let vsync_secs = painter.paint_and_update_textures(
+        let vsync_secs = painter.paint_and_update_textures_with_readback_region(
             viewport_id,
             pixels_per_point,
             app.clear_color(&egui_ctx.style().visuals),
             &clipped_primitives,
             &textures_delta,
             screenshot_commands,
+            readback_region.filter(|_| !has_pending_screenshot),
         );
         #[cfg(all(windows, feature = "direct-composition"))]
         if let Some(error) = painter.take_direct_composition_error() {
