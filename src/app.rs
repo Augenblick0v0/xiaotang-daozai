@@ -23,6 +23,10 @@ use std::path::PathBuf;
 // ---------- 几何（逻辑点；原版 125% 截图 ÷ 1.25） ----------
 pub const PW: f32 = 419.0; // 展开面板宽
 pub const PH: f32 = 140.0; // 展开面板高
+const NAV_ARROW_X: f32 = 21.0;
+const NAV_ARROW_HIT_RADIUS: f32 = 13.0;
+#[cfg(feature="sdk-js")]
+pub(crate) const STATUS_BODY_MARGIN: f32 = NAV_ARROW_X + NAV_ARROW_HIT_RADIUS + 4.0;
 const PAGE_SHORTCUT_ROW_H: f32 = 24.0;
 pub const MUSIC_PAGE: usize = 0;
 pub const FOCUS_PAGE: usize = 1;
@@ -2444,7 +2448,9 @@ impl App {
                     || self.music_volume_open && self.music_volume_bounds().contains(cursor));
                 #[cfg(feature="sdk-js")]
                 let status_scroll=self.plugin_canvas_frame.as_ref().is_some_and(|(page, frame)| {
-                    *page==self.page && frame.canvas_scroll.is_some_and(|area|area.contains(env.cursor.unwrap()))
+                    let pointer = env.cursor.unwrap();
+                    *page==self.page && (frame.canvas_scroll.is_some_and(|area|area.contains(pointer))
+                        || frame.form_scroll_areas.iter().any(|area|area.contains(pointer)))
                 }) || self.page.checked_sub(PAGE_NAMES.len())
                     .and_then(|index|self.status_pages.get(index))
                     .and_then(|(id,_)|{
@@ -3991,10 +3997,11 @@ impl App {
             model::Dock::Bottom=>c.to_local(c.painter.clip_rect().center_bottom()).y-(PH-anchor_y),
             model::Dock::Left|model::Dock::Right=>anchor_y+(self.page_height.pos-PH)/2.0,
         };
-        for (x, direction, id) in [(21.0,-1.0,"nav-l"),(398.0,1.0,"nav-r")] {
-            let arrow_card=if self.side() {c.edge_control(x-13.0,arrow_y-13.0,26.0,26.0)} else {Some(c.clone())};
+        let radius = NAV_ARROW_HIT_RADIUS;
+        for (x, direction, id) in [(NAV_ARROW_X,-1.0,"nav-l"),(PW-NAV_ARROW_X,1.0,"nav-r")] {
+            let arrow_card=if self.side() {c.edge_control(x-radius,arrow_y-radius,radius*2.0,radius*2.0)} else {Some(c.clone())};
             let Some(arrow_card)=arrow_card else {continue};
-            let button=arrow_card.hit(x-13.0,arrow_y-13.0,26.0,26.0,id);
+            let button=arrow_card.hit(x-radius,arrow_y-radius,radius*2.0,radius*2.0,id);
             let (hover,press)=arrow_card.hover_t(&button);
             #[cfg(all(windows, feature = "sdk-material"))]
             if !self.glassy() || self.glass_controls_ready() {
@@ -4105,12 +4112,17 @@ impl App {
             let privacy_blocked=!self.open
                 || self.status_values_blocked(env);
             let visible=self.open && !env.fullscreen_hidden && !env.screen_locked;
-            let page_card=if visible {c.clone()} else {c.ghost()};
+            let mut page_card=if visible {c.clone()} else {c.ghost()};
+            // 标题卡停在原地，切页内容平移时也不能侵入两侧的翻页热区。
+            let mut clip = page_card.painter.clip_rect();
+            clip.min.x = clip.min.x.max(header.pos(STATUS_BODY_MARGIN, 0.0).x);
+            clip.max.x = clip.max.x.min(header.pos(PW - STATUS_BODY_MARGIN, 0.0).x);
+            page_card.painter.set_clip_rect(clip);
             let interaction=self.plugins.draw_status_controls(&page_card,id,backdrop,privacy_blocked);
             #[cfg(windows)]
             if let Some((label,url,time))=self.plugins.source_attribution(id) {
                 let top=self.plugins.status_height(id);
-                crate::plugin_status_ui::draw_attribution(c,id,top,label,url,time);
+                crate::plugin_status_ui::draw_attribution(&page_card,id,top,label,url,time);
             }
             if c.live {
                 self.plugin_form_focused=interaction.focused;

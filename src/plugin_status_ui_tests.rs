@@ -136,20 +136,25 @@ fn plugin_settings_pages_gear_routes_by_id_and_sidebar_fits() {
         let result = output.lock().unwrap().take().unwrap();
         result
     };
-    let visible = |output: &egui::FullOutput, label: &str, sidebar: bool| {
-        output.shapes.iter().any(|clipped| match &clipped.shape {
+    let visible_rows = |output: &egui::FullOutput, label: &str, sidebar: bool| {
+        let mut rows: Vec<_> = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
             egui::Shape::Text(text) => {
                 let rect = text.visual_bounding_rect();
-                text.galley.text() == label && (rect.left() < 180.0) == sidebar
-                    && clipped.clip_rect.contains_rect(rect)
+                (text.galley.text() == label && (rect.left() < 180.0) == sidebar
+                    && clipped.clip_rect.contains_rect(rect)).then_some(rect.center().y)
             }
-            _ => false,
-        })
+            _ => None,
+        }).collect();
+        rows.sort_by(f32::total_cmp);
+        rows.dedup_by(|left, right| (*left - *right).abs() < 3.0);
+        rows.len()
     };
+    let visible = |output: &egui::FullOutput, label: &str, sidebar: bool| visible_rows(output, label, sidebar) > 0;
     for size in [egui::vec2(690.0, 560.0), egui::vec2(600.0, 450.0)] {
         let output = render_settings(&mut h, size);
         for (_, name) in standalone { assert!(visible(&output, name, true), "侧栏未完整显示 {name}"); }
-        assert!(visible(&output, "插件", true));
+        assert_eq!(visible_rows(&output, "插件", true), 5, "四个功能标记和一个底部集市入口");
+        assert_eq!(visible_rows(&output, "插件", false), 1, "独立详情只在标题标记插件来源");
         assert!(visible(&output, "关于", true));
         assert!(visible(&output, "打开功能页", false));
         assert!(visible(&output, "金价测试专用参数", false));
@@ -301,7 +306,9 @@ fn plugin_canvas_demo_renders_with_mixed_layout() {
     h.app.plugins.install(&path).unwrap();
     h.app.plugins.enable(id, true).unwrap();
     settled(&mut h, id, StatusHealth::Ready);
-    assert_eq!(h.app.plugins.status_height(id), 42.0 + 172.0 + 26.0 + 16.0 + 6.0 + 16.0);
+    let expected_height = 42.0 + 172.0 * crate::plugin_status_ui::STATUS_CANVAS_SCALE
+        + 26.0 + 16.0 + 6.0 + 16.0;
+    assert!((h.app.plugins.status_height(id) - expected_height).abs() < 0.01);
     h.app.show_status_page(id);
     let cursor = H::local(225.0, 85.0);
     if let Some(dir) = std::env::var_os("DAOZAI_CANVAS_SCREENSHOT_DIR") {
@@ -495,4 +502,71 @@ fn plugin_status_long_card_scrolls_without_changing_island_page() {
     h.hover(cursor, 0.5);
     assert_eq!(h.app.page(), page);
     assert!(bottom_visible(&h), "滚动后应显示卡片底部的标签");
+}
+
+#[test]
+fn plugin_canvas_leaves_arrow_hits_clear_and_editor_wheel_stays_on_the_page() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let id = "test.canvas-navigation";
+    let dir = crate::model::config_dir().join(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
+    let manifest = dir.join("plugin.json");
+    fs::write(&manifest, json!({
+        "id":id, "name":"画布验收", "author":"验收", "version":"1.0.0", "api":1,
+        "runtime":"js", "entry":"main.js", "cover":"cover.png", "owner":"status",
+        "capabilities":["status.page", "status.canvas", "action", "storage"],
+        "dataVersion":1, "permissions":{}, "settings":[],
+        "statusLayout":{"components":[{"type":"canvas"},{"type":"fields"},{"type":"actions"}],
+            "style":{"surface":"plain"}}
+    }).to_string()).unwrap();
+    fs::write(dir.join("main.js"), r#"
+function refresh({storage}) {
+    return {storage, status:{state:"idle",label:storage?.action || "就绪",
+        fields:[{key:"note",label:"编辑输入",max:200,multiline:true,value:"第一行\n".repeat(10).trim()}],
+        actions:[{id:"save",label:"保存"}]}, canvas:{height:112,nodes:[
+        {rect:[0,0,35,53],fill:"$card",hit:{action:"left"}},
+        {rect:[352,0,35,53],fill:"$card",hit:{action:"right"}},
+        {text:"左缘",at:[2,32],size:11,fill:"$text"},
+        {text:"右缘",at:[385,32],size:11,fill:"$text",align:"right"}
+    ]}};
+}
+function action({action}) { return refresh({storage:{action:action.id}}); }
+"#).unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable(id, true).unwrap();
+    settled(&mut h, id, StatusHealth::Ready);
+    h.app.show_status_page(id);
+    h.hover(H::local(210.0, 100.0), 0.8);
+    let page = h.app.page();
+    let [left, right] = ["nav-l", "nav-r"].map(|key| {
+        h.ctx.read_response(egui::Id::new(("card", true, key))).unwrap().interact_rect
+    });
+    for label in ["左缘", "右缘"] {
+        assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == label
+                && shape.clip_rect.contains_rect(text.visual_bounding_rect())
+                && shape.clip_rect.left() >= left.right() && shape.clip_rect.right() <= right.left()
+        )), "{label} 应完整显示在箭头内侧");
+    }
+    let editor = egui::pos2(H::local(205.0, 0.0).x, text_y(&h, "编辑输入"));
+    h.hover(editor, 0.1);
+    h.wheel(-160.0);
+    h.frame(vec![]);
+    assert_eq!(h.app.page(), page, "多行编辑框内的滚轮应留给文本");
+
+    let button = egui::pos2(H::local(crate::app::PW - crate::app::STATUS_BODY_MARGIN - 10.0, 0.0).x, text_y(&h, "右缘"));
+    h.click(button);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !h.app.plugins.status_page(id).and_then(|(_, status, _)| status)
+        .is_some_and(|status| status.label == "right")
+    {
+        assert!(Instant::now() < deadline, "画布右缘按钮未收到点击");
+        h.frame(vec![]);
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert_eq!(h.app.page(), page);
+    h.click(right.center());
+    assert_ne!(h.app.page(), page, "原生右箭头仍能切页");
 }

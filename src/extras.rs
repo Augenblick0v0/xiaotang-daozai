@@ -1603,7 +1603,7 @@ pub(crate) fn settings_tab_group_for_tests(tab:usize)->&'static str{settings_tab
 
 fn settings_sidebar_row(
     ui: &mut egui::Ui, name: &str, icon: egui::ImageSource<'static>, row_h: f32,
-    selected: bool, wireless: bool,
+    selected: bool, wireless: bool, plugin: Option<&str>,
 ) -> egui::Response {
     let ctx = ui.ctx().clone();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
@@ -1617,18 +1617,71 @@ fn settings_sidebar_row(
         ui.painter().rect_filled(rect, 7.0, fill);
     }
     let icon_bg = egui::Rect::from_center_size(egui::pos2(rect.left()+21.0,rect.center().y),egui::vec2(23.0,23.0));
-    if wireless { paint_wireless_settings_icon(ui, icon_bg, icon); }
+    if let Some(id) = plugin { settings_plugin_icon(ui, icon_bg, id); }
+    else if wireless { paint_wireless_settings_icon(ui, icon_bg, icon); }
     else { egui::Image::new(icon).paint_at(ui, icon_bg); }
     let color = if selected {
         settings_color(&ctx, Color32::WHITE, Color32::from_rgb(30,34,41))
     } else {
         settings_color(&ctx, Color32::from_gray(225), Color32::from_gray(55))
     };
-    ui.painter().with_clip_rect(rect.shrink2(egui::vec2(5.0,0.0))).text(
+    let mut text_clip = rect.shrink2(egui::vec2(5.0,0.0));
+    #[cfg(feature="sdk-js")]
+    if plugin.is_some() {
+        text_clip.max.x -= 38.0;
+        crate::sdk_spike::local::sidebar_plugin_tag(ui, rect);
+    }
+    ui.painter().with_clip_rect(text_clip).text(
         egui::pos2(rect.left()+40.0,rect.center().y), egui::Align2::LEFT_CENTER, name,
         egui::FontId::proportional(13.0), color,
     );
     response
+}
+
+fn settings_plugin_icon(ui: &egui::Ui, rect: egui::Rect, id: &str) {
+    let painter = ui.painter();
+    let bg = match id {
+        "daozai.notes" => Color32::from_rgb(181, 119, 37),
+        "daozai.gold" => Color32::from_rgb(162, 114, 24),
+        "daozai.live-pay" => Color32::from_rgb(34, 142, 101),
+        "daozai.world-clock" => Color32::from_rgb(57, 126, 175),
+        _ => Color32::from_rgb(102, 86, 171),
+    };
+    painter.rect_filled(rect, 6.0, bg);
+    let at = |x, y| rect.min + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.3, Color32::WHITE);
+    let line = |a, b| { painter.line_segment([a, b], stroke); };
+    let box_outline = |a, b| {
+        painter.rect_stroke(egui::Rect::from_min_max(a, b), 2.0, stroke, egui::StrokeKind::Inside);
+    };
+    match id {
+        "daozai.notes" => {
+            box_outline(at(6.0, 5.0), at(17.0, 18.0));
+            line(at(9.0, 9.0), at(14.0, 9.0));
+            line(at(9.0, 12.0), at(14.0, 12.0));
+            line(at(9.0, 15.0), at(12.0, 15.0));
+        }
+        "daozai.gold" => {
+            painter.add(egui::Shape::closed_line(vec![at(4.5, 15.5), at(7.5, 8.0),
+                at(15.5, 8.0), at(18.5, 15.5)], stroke));
+            line(at(9.0, 10.5), at(14.0, 10.5));
+        }
+        "daozai.live-pay" => {
+            box_outline(at(4.5, 6.0), at(18.5, 17.0));
+            painter.circle_stroke(rect.center(), 2.6, stroke);
+        }
+        "daozai.world-clock" => {
+            let center = rect.center();
+            painter.circle_stroke(center, 6.5, stroke);
+            line(at(11.5, 7.5), center);
+            line(center, at(14.5, 13.0));
+        }
+        _ => {
+            box_outline(at(6.0, 6.0), at(17.0, 17.0));
+            line(at(11.5, 9.0), at(11.5, 14.0));
+            line(at(9.0, 11.5), at(14.0, 11.5));
+        }
+    }
 }
 
 impl App {
@@ -1658,7 +1711,7 @@ impl App {
         #[cfg(feature="sdk-js")]
         let icon = settings_tab_module(start).and_then(|page|self.plugins.appearance_icon(page,true)).unwrap_or(icon);
         let selected = (start..=end).contains(&self.settings_tab);
-        if settings_sidebar_row(ui, name, icon, row_h, selected, start == SETTINGS_TAB_WIRELESS).clicked() && !selected {
+        if settings_sidebar_row(ui, name, icon, row_h, selected, start == SETTINGS_TAB_WIRELESS, None).clicked() && !selected {
             self.settings_tab = start;
             #[cfg(feature="sdk-js")]
             { self.settings_plugin = None; }
@@ -1789,9 +1842,9 @@ impl App {
                                 for (id, name) in &plugin_pages {
                                     let selected = self.settings_tab == SETTINGS_TAB_PLUGIN_DETAIL
                                         && self.settings_plugin.as_ref() == Some(id);
-                                    let icon = egui::include_image!("../assets/settings-icons/system/pages.svg");
+                                    let icon = egui::include_image!("../assets/settings-icons/system/shelf.svg");
                                     let response = ui.push_id(("plugin-settings-sidebar", id), |ui| {
-                                        settings_sidebar_row(ui, name, icon, row_h, selected, false).on_hover_text(name)
+                                        settings_sidebar_row(ui, name, icon, row_h, selected, false, Some(id)).on_hover_text(name)
                                     }).inner;
                                     if selected && focus_requested && !ui.clip_rect().contains_rect(response.rect) {
                                         response.scroll_to_me(Some(egui::Align::Center));

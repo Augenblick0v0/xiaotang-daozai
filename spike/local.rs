@@ -39,7 +39,7 @@ mod package_data;
 mod storage_backup;
 #[path = "local_ui.rs"]
 mod ui;
-pub(crate) use ui::{plugin_tag, SettingsNavigation};
+pub(crate) use ui::{plugin_tag, sidebar_plugin_tag, SettingsNavigation};
 use super::{fail, Result};
 use crate::plugin_status::{PluginStatus, StatusHealth, StatusLayout};
 use crate::plugin_canvas::Canvas;
@@ -1045,6 +1045,7 @@ enum Rendered {
 struct Job {
     cancelled: Arc<AtomicBool>,
     reading_source: bool,
+    is_action: bool,
     #[cfg(windows)]
     fetch: std::sync::mpsc::Receiver<source_https::FetchState>,
     result: std::thread::JoinHandle<std::result::Result<Rendered, String>>,
@@ -1765,6 +1766,10 @@ impl LocalPlugins {
                     self.pinned.output.remove(&id);
                     self.status.insert(id, Err(StatusHealth::Offline));
                 }
+                Err(e) if job.is_action => {
+                    // 动作未提交，保留上一帧和表单，用户可以直接重试。
+                    self.errors.insert(id, e);
+                }
                 Err(e) => {
                     self.cards.remove(&id);
                     self.markers.remove(&id);
@@ -1806,6 +1811,7 @@ impl LocalPlugins {
                 continue;
             }
             let call = self.interactions.pop_call(&id);
+            let is_action = matches!(&call, Call::Action { .. });
             let mut r = self.records[&id].clone();
             let today = today.to_owned();
             let interval = r.refresh_interval();
@@ -1895,14 +1901,20 @@ impl LocalPlugins {
                     self.jobs.insert(id, Job {
                         cancelled,
                         reading_source,
+                        is_action,
                         #[cfg(windows)]
                         fetch: fetch_report,
                         result,
                     });
                 }
                 Err(_) => {
-                    self.status.remove(&id);
-                    self.errors.insert(id, "暂时无法启动插件刷新，请稍后重试".into());
+                    let message = if is_action {
+                        "暂时无法启动插件操作，请稍后重试"
+                    } else {
+                        self.status.remove(&id);
+                        "暂时无法启动插件刷新，请稍后重试"
+                    };
+                    self.errors.insert(id, message.into());
                 }
             }
         }

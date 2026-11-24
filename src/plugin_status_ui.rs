@@ -50,8 +50,10 @@ const MIN_LAYOUT_HEIGHT: f32 = 156.0;
 const MAX_METRICS: usize = 6;
 const MAX_PAGE_HEIGHT: f32 = 348.0;
 const MAX_CARD_HEIGHT: f32 = MAX_PAGE_HEIGHT - CONTENT_TOP - PAGE_BOTTOM_SPACE;
-const CANVAS_LEFT: f32 = 16.0;
-const CANVAS_WIDTH: f32 = crate::app::PW - CANVAS_LEFT * 2.0;
+const CANVAS_LEFT: f32 = crate::app::STATUS_BODY_MARGIN;
+const CANVAS_LOGICAL_WIDTH: f32 = 387.0;
+const CANVAS_VISIBLE_WIDTH: f32 = crate::app::PW - CANVAS_LEFT * 2.0;
+pub(crate) const STATUS_CANVAS_SCALE: f32 = CANVAS_VISIBLE_WIDTH / CANVAS_LOGICAL_WIDTH;
 const MAX_CANVAS_CONTENT_HEIGHT: f32 = 360.0;
 pub(crate) type CanvasPaint<'a> = dyn FnMut(&Card<'_>, &Arc<Canvas>, egui::Rect, CanvasTheme) + 'a;
 
@@ -159,7 +161,7 @@ pub(crate) fn draw_title(
 pub(crate) fn status_page_height(layout: Option<&StatusLayout>, status: Option<&PluginStatus>) -> f32 {
     let canvas = status.and_then(|status| status.canvas.as_ref());
     if let Some(canvas) = canvas.filter(|_| layout.is_none_or(canvas_only)) {
-        return CONTENT_TOP + canvas.height + PAGE_BOTTOM_SPACE;
+        return CONTENT_TOP + canvas.height * STATUS_CANVAS_SCALE + PAGE_BOTTOM_SPACE;
     }
     let Some(layout) = layout else {
         return STATUS_PAGE_H;
@@ -256,10 +258,10 @@ fn draw_full_canvas(
     interaction: Option<&mut Interaction<'_>>,
 ) {
     if let (Some(draw), Some(canvas)) = (paint_canvas, &status.canvas) {
-        draw(c, canvas, c.rect(CANVAS_LEFT, CONTENT_TOP, CANVAS_WIDTH, canvas.height),
-            canvas_theme(layout, backdrop));
+        let card = canvas_body(c, CONTENT_TOP);
+        draw(&card, canvas, card.rect(0.0, 0.0, CANVAS_LOGICAL_WIDTH, canvas.height), canvas_theme(layout, backdrop));
         if let (Some(layout), Some(interaction)) = (layout, interaction) {
-            interaction.canvas_fields(c, status, layout, CANVAS_LEFT, CONTENT_TOP);
+            interaction.canvas_fields(&card, status, layout, 0.0, 0.0);
         }
     }
 }
@@ -273,8 +275,12 @@ fn canvas_theme(layout: Option<&StatusLayout>, backdrop: StatusBackdrop) -> Canv
 }
 
 fn layout_viewport(canvas: bool) -> (f32, f32, f32) {
-    if canvas { (CANVAS_LEFT, CANVAS_WIDTH, MAX_CANVAS_CONTENT_HEIGHT) }
+    if canvas { (CANVAS_LEFT, CANVAS_VISIBLE_WIDTH, MAX_CANVAS_CONTENT_HEIGHT) }
     else { (LEFT, WIDTH, MAX_CARD_HEIGHT) }
+}
+
+fn canvas_body<'a>(c: &Card<'a>, top: f32) -> Card<'a> {
+    c.shifted(CANVAS_LEFT, top).scaled(0.0, 0.0, STATUS_CANVAS_SCALE)
 }
 
 #[cfg(windows)]
@@ -474,7 +480,7 @@ fn component_height(
             metric_row_height(density)
         }
         StatusComponent::Canvas {} => status.and_then(|status| status.canvas.as_ref())
-            .map_or(40.0, |canvas| canvas.height),
+            .map_or(40.0, |canvas| canvas.height * STATUS_CANVAS_SCALE),
     }
 }
 
@@ -734,9 +740,10 @@ fn draw_components(
             }
             StatusComponent::Canvas {} => {
                 if let (Some(draw), Some(canvas)) = (paint_canvas.as_deref_mut(), &status.canvas) {
-                    draw(c, canvas, c.rect(CANVAS_LEFT, y, CANVAS_WIDTH, height), canvas_theme);
+                    let card = canvas_body(c, y);
+                    draw(&card, canvas, card.rect(0.0, 0.0, CANVAS_LOGICAL_WIDTH, canvas.height), canvas_theme);
                     if let Some(interaction) = interaction.as_deref_mut() {
-                        interaction.canvas_fields(c, status, layout, CANVAS_LEFT, y);
+                        interaction.canvas_fields(&card, status, layout, 0.0, 0.0);
                     }
                 }
             }
