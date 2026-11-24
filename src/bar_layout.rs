@@ -17,8 +17,7 @@ pub(crate) const PET: usize = 9;
 pub(crate) const WEATHER_WIDTH: f32 = 38.0;
 pub(crate) const PERFORMANCE: usize = 10;
 pub(crate) const BLUETOOTH:usize=11;
-pub(crate) const PINNED:usize=12;
-const WIDTHS: [f32; 13] = [44.0,20.0,27.0,27.0,27.0,WEATHER_WIDTH,14.0,crate::focus_bar::WIDTH,20.0,32.0,0.0,0.0,0.0];
+const WIDTHS: [f32; 12] = [44.0,20.0,27.0,27.0,27.0,WEATHER_WIDTH,14.0,crate::focus_bar::WIDTH,20.0,32.0,0.0,0.0];
 
 pub(crate) const DEFAULT_ORDER: [usize;8]=[BATTERY,PET,CLOCK,WEATHER,QUOTA,MUSIC,FOCUS,PERFORMANCE];
 pub(crate) fn valid_order(order:&[usize])->bool {
@@ -86,9 +85,27 @@ impl Layout {
     pub fn append_bluetooth(&mut self,width:f32){
         self.append_slot(BLUETOOTH,width);
     }
-    pub(crate) fn append_slot(&mut self,slot:usize,width:f32){
+    fn append_slot(&mut self,slot:usize,width:f32){
         let extra=width+12.0;for x in self.x.iter_mut().flatten(){*x-=extra/2.0;}
         self.width+=extra;self.widths[slot]=width;self.x[slot]=Some(self.width/2.0-16.0-width/2.0);
+    }
+    #[cfg(feature = "sdk-js")]
+    pub(crate) fn append_pinned(&mut self, widths: &[f32], limit: f32) {
+        let minimum: f32 = widths.iter().map(|width| width.min(58.0)).sum();
+        let extra = widths.iter().sum::<f32>() - minimum;
+        let room = limit - self.width - widths.len() as f32 * 12.0 - minimum;
+        let fraction = if extra > 0.0 { (room / extra).clamp(0.0, 1.0) } else { 1.0 };
+        for &width in widths {
+            let base = width.min(58.0);
+            let slot = self.x.len();
+            self.x.push(None);
+            self.widths.push(0.0);
+            self.append_slot(slot, base + (width - base) * fraction);
+        }
+    }
+    #[cfg(feature = "sdk-js")]
+    pub(crate) fn pinned_slots(&self) -> impl Iterator<Item = usize> {
+        (WIDTHS.len() + self.quotas.saturating_sub(3))..self.x.len()
     }
     pub fn quota_slots(&self)->impl Iterator<Item=usize> { (0..self.quotas).map(quota_slot) }
     /// 把某个槽加宽 extra：其余槽对称让位并记入总宽。点数文字、时段时钟、天气温度共用。
@@ -184,6 +201,25 @@ impl Motion {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "sdk-js")]
+    #[test]
+    fn pinned_slots_share_available_width_without_covering_other_items() {
+        let mut layout = Layout::new(true, 4, false, false, false, false, false);
+        let available = layout.width + 420.0;
+        layout.append_pinned(&[38.0, 132.0, 88.0, 80.0, 150.0], available);
+        let slots: Vec<_> = layout.pinned_slots().collect();
+        assert_eq!(slots.len(), 5);
+        assert_eq!(layout.widths[slots[0]], 38.0);
+        assert!((layout.width - available).abs() < 0.01);
+        let boxes: Vec<_> = slots.iter().map(|&slot| {
+            let x = layout.x[slot].unwrap();
+            let half = layout.widths[slot] / 2.0;
+            (x - half, x + half)
+        }).collect();
+        assert!(boxes.windows(2).all(|slots| slots[1].0 - slots[0].1 > 11.9));
+        assert!(layout.quota_slots().all(|slot| !slots.contains(&slot)));
+    }
+
     #[test]
     fn bluetooth_slot_keeps_quotas_and_device_chips_separate(){
         for quotas in 0..=8 {

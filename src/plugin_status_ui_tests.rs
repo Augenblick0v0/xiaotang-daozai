@@ -216,7 +216,7 @@ function refresh() {
     let assert_outputs = |h: &mut H| {
         assert!(h.app.plugins.has_card());
         assert_eq!(h.app.plugins.calendar_annotation(day), Some("日历日子"));
-        assert_eq!(h.app.plugins.pinned_display(false).unwrap().0.plugin, id);
+        assert_eq!(h.app.plugins.pinned_displays(false).0[0].plugin, id);
         assert!(h.app.plugins.status_pages().any(|(plugin, _)| plugin == id));
         assert!(!h.app.plugins.independent_status_page_preferences().any(|(plugin, ..)| plugin == id));
     };
@@ -232,7 +232,7 @@ function refresh() {
     assert!(fallback < crate::app::PAGE_NAMES.len());
     assert!(!h.app.plugins.has_card());
     assert_eq!(h.app.plugins.calendar_annotation(day), None);
-    assert!(h.app.plugins.pinned_display(false).is_none());
+    assert!(h.app.plugins.pinned_displays(false).0.is_empty());
     assert!(h.app.plugins.status_page(id).is_none());
     assert!(!h.app.plugins.status_pages().any(|(plugin, _)| plugin == id));
     assert!(h.app.plugins.set_status_page_enabled(id, true).is_err());

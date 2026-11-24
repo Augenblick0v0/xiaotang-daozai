@@ -319,9 +319,10 @@ fn timezone_search(ui: &mut egui::Ui, id: egui::Id, selected: &str) -> Option<&'
     let initial = ui.data(|data| data.get_temp::<String>(id));
     let first = initial.is_none();
     let mut query = initial.unwrap_or_default();
+    let screen = ui.ctx().screen_rect();
     let search = ui.add(egui::TextEdit::singleline(&mut query)
         .hint_text("搜索城市、国家或时区")
-        .desired_width(245.0));
+        .desired_width((screen.width() - 24.0).clamp(245.0, 350.0)));
     if first { search.request_focus(); }
     if first || search.changed() {
         ui.data_mut(|data| data.insert_temp(id, query.clone()));
@@ -331,11 +332,12 @@ fn timezone_search(ui: &mut egui::Ui, id: egui::Id, selected: &str) -> Option<&'
     let row_height = ui.spacing().interact_size.y
         .max(ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().button_padding.y * 2.0);
     let mut choice = None;
-    egui::ScrollArea::vertical().id_salt(id).max_height(202.0)
+    egui::ScrollArea::vertical().id_salt(id).max_height((screen.height() * 0.62).clamp(202.0, 420.0))
         .show_rows(ui, row_height, matches.len(), |ui, rows| {
             for &city in &matches[rows] {
-                if ui.selectable_label(selected == city.zone,
-                    format!("{} · {} · {}", city.city, city.region, city.zone)).clicked() {
+                let label = format!("{} · {} · {}", city.city, city.region, city.zone);
+                if ui.add(egui::Button::new(&label).selected(selected == city.zone).frame(false).truncate())
+                    .on_hover_text(label).clicked() {
                     choice = Some(city);
                 }
             }
@@ -400,6 +402,8 @@ fn list_item_summary(plugin: &str, row: &Values) -> (String, String) {
 }
 
 fn list_field(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut String) -> bool {
+    struct CityDrag(egui::Id, usize);
+
     let children = field.item.as_ref().unwrap();
     let mut rows: Vec<Values> = serde_json::from_str(value).unwrap_or_default();
     let add_label = list_add_label(plugin, &field.key);
@@ -412,6 +416,7 @@ fn list_field(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut String
     let day_list = plugin == "daozai.days" && field.key == "days";
     let search = ui.make_persistent_id("add-city-search");
     let mut new_city = None;
+    let mut city_move = None;
     let add = ui.horizontal_wrapped(|ui| {
         let enabled = rows.len() < max_items;
         if let Some(label) = add_label {
@@ -451,12 +456,35 @@ fn list_field(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut String
         rows.push(row);
     }
     if add_label.is_some() && !rows.is_empty() {
-        egui::ScrollArea::vertical().id_salt("setting-list-rows").max_height(234.0)
-            .auto_shrink([false, true]).show(ui, |ui| for (i, row) in rows.iter().enumerate() {
+        let height = if city_list { 330.0 } else { 234.0 };
+        let list_id = ui.make_persistent_id("setting-list-rows");
+        egui::ScrollArea::vertical().id_salt(list_id).max_height(height)
+            .auto_shrink([false, true]).show(ui, |ui| {
+            if city_list && egui::DragAndDrop::payload::<CityDrag>(ui.ctx()).is_some_and(|drag| drag.0 == list_id) {
+                let clip = ui.clip_rect();
+                if let Some(pointer) = ui.ctx().pointer_interact_pos().filter(|point| clip.contains(*point)) {
+                    let delta = (clip.top() + 24.0 - pointer.y).max(0.0) - (pointer.y - clip.bottom() + 24.0).max(0.0);
+                    if delta != 0.0 {
+                        ui.scroll_with_delta_animation(egui::vec2(0.0, delta * 0.4), egui::style::ScrollAnimation::none());
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+            for (i, row) in rows.iter().enumerate() {
                 let selected = open == Some(i);
                 ui.separator();
                 let (title, info) = list_item_summary(plugin, row);
                 let item = ui.push_id(("summary", i), |ui| ui.horizontal(|ui| {
+                    if city_list {
+                        let (rect, handle) = ui.allocate_exact_size(egui::vec2(20.0, 36.0), egui::Sense::drag());
+                        for x in [-3.0, 3.0] {
+                            for y in [-6.0, 0.0, 6.0] {
+                                ui.painter().circle_filled(rect.center() + egui::vec2(x, y), 1.4, ui.visuals().weak_text_color());
+                            }
+                        }
+                        handle.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("拖动调整城市顺序")
+                            .dnd_set_drag_payload(CityDrag(list_id, i));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let edit = ui.add(egui::Button::new(if selected { "收起" } else { "编辑" })
                             .selected(selected).min_size(egui::vec2(50.0, 26.0))).clicked();
@@ -468,14 +496,36 @@ fn list_field(ui: &mut egui::Ui, plugin: &str, field: &Field, value: &mut String
                         });
                         edit
                     }).inner
-                }).inner);
+                })).inner;
                 if item.inner {
                     open = (!selected).then_some(i);
+                }
+                if city_list {
+                    let row = item.response.rect;
+                    if let Some(drag) = item.response.dnd_hover_payload::<CityDrag>().filter(|drag| drag.0 == list_id && drag.1 != i) {
+                        let y = if drag.1 < i { row.bottom() } else { row.top() };
+                        ui.painter().hline(row.x_range(), y, egui::Stroke::new(2.0, plugin_accent(ui)));
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        if item.response.dnd_release_payload::<CityDrag>().is_some() {
+                            city_move = Some((drag.1, i));
+                        }
+                    }
                 }
                 if add && i + 1 == rows.len() {
                     item.response.scroll_to_me(Some(egui::Align::Max));
                 }
-            });
+            }
+        });
+    }
+    if let Some((from, to)) = city_move.filter(|&(from, _)| from < rows.len()) {
+        let city = rows.remove(from);
+        rows.insert(to, city);
+        open = open.map(|index| {
+            if index == from { to }
+            else if from < index && index <= to { index - 1 }
+            else if to <= index && index < from { index + 1 }
+            else { index }
+        });
     }
     let last = rows.len().saturating_sub(1);
     for (i, row) in rows.iter_mut().enumerate() {
@@ -580,6 +630,45 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["zone"], "Asia/Shanghai");
         assert_eq!(rows[0]["name"], "上海");
+    }
+
+    #[test]
+    fn dragging_a_city_to_the_first_row_changes_the_saved_order() {
+        use crate::sdk_spike::local::management_test::frame;
+        let field: Field = serde_json::from_value(serde_json::json!({
+            "key":"cities","label":"城市","type":"list","default":"[]","maxItems":10,
+            "item":[
+                {"key":"name","label":"名称","type":"text","default":"时区默认名"},
+                {"key":"zone","label":"时区","type":"timezone","default":"Asia/Shanghai"}
+            ]
+        })).unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let mut value = serde_json::json!([
+            {"name":"北京","zone":"Asia/Shanghai"},
+            {"name":"伦敦","zone":"Europe/London"},
+            {"name":"上海","zone":"Asia/Shanghai"}
+        ]).to_string();
+        let render = |events, value: &mut String| {
+            frame(&ctx, events, |ui| { field_row(ui, "daozai.world-clock", &field, value); })
+        };
+        render(vec![], &mut value);
+        let initial = render(vec![], &mut value);
+        let dots: Vec<_> = initial.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Circle(dot) if dot.radius == 1.4 => Some(dot.center),
+            _ => None,
+        }).collect();
+        let from = dots[13];
+        let to = dots[1] + egui::vec2(40.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        };
+        render(vec![egui::Event::PointerMoved(from), button(from, true)], &mut value);
+        render(vec![egui::Event::PointerMoved(to)], &mut value);
+        render(vec![], &mut value);
+        render(vec![button(to, false)], &mut value);
+        let rows: Vec<Values> = serde_json::from_str(&value).unwrap();
+        assert_eq!(rows.iter().map(|row| row["name"].as_str()).collect::<Vec<_>>(), ["上海", "北京", "伦敦"]);
     }
 
     #[test]

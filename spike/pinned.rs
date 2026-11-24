@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_PINNED: usize = 3;
+const ORDER_LIMIT: u64 = 64 * 1024;
 const ROTATION: Duration = Duration::from_secs(8);
 const MASKED_VALUE: &str = "••••";
 const ORDER_FILE: &str = "island-pinned.json";
@@ -316,20 +316,18 @@ impl PinnedDisplay {
 pub(super) struct PinnedState {
     pub(super) order: Vec<String>,
     pub(super) output: BTreeMap<String, Pinned>,
-    pub(super) replacement: Option<String>,
-    active: Vec<String>,
-    started: Option<Instant>,
+    started: BTreeMap<String, Instant>,
 }
 
 impl PinnedState {
     pub(super) fn open(dir: &Path) -> Self {
-        let order = super::bounded(&dir.join(ORDER_FILE), 1024)
+        let order = super::bounded(&dir.join(ORDER_FILE), ORDER_LIMIT)
             .ok()
             .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
             .unwrap_or_default();
         let mut clean = Vec::new();
         for id in order.into_iter().filter(|id| valid_id(id)) {
-            if !clean.contains(&id) && clean.len() < MAX_PINNED {
+            if !clean.contains(&id) {
                 clean.push(id);
             }
         }
@@ -340,63 +338,60 @@ impl PinnedState {
     }
 
     fn save(&mut self, dir: &Path, order: Vec<String>) -> Result<()> {
-        crate::model::atomic_write(&dir.join(ORDER_FILE), &serde_json::to_vec(&order)?)?;
+        let encoded = serde_json::to_vec(&order)?;
+        if encoded.len() as u64 > ORDER_LIMIT {
+            return Err(fail("岛上常驻顺序文件超出大小限制"));
+        }
+        crate::model::atomic_write(&dir.join(ORDER_FILE), &encoded)?;
         self.order = order;
         Ok(())
     }
 
-    fn display(
+    fn displays(
         &mut self,
         suppressed: bool,
         instant: Instant,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> Option<(PinnedDisplay, Option<Duration>)> {
+    ) -> (Vec<PinnedDisplay>, Option<Duration>) {
         if suppressed {
-            return None;
+            return (Vec::new(), None);
         }
-        let active = self
-            .order
-            .iter()
-            .filter(|id| self.output.contains_key(*id))
-            .cloned()
-            .collect::<Vec<_>>();
-        if active != self.active {
-            self.active = active;
-            self.started = Some(instant);
+        self.started.retain(|id, _| self.order.contains(id) && self.output.contains_key(id));
+        let mut displays = Vec::new();
+        let mut next = None;
+        for id in &self.order {
+            let Some(output) = self.output.get(id) else { continue };
+            let elapsed = instant.saturating_duration_since(*self.started.entry(id.clone()).or_insert(instant));
+            let turn = (elapsed.as_secs() / ROTATION.as_secs()) as usize;
+            let count = output.page_count();
+            let (mut display, update) = output.display_slide(now, turn % count);
+            display.plugin.clone_from(id);
+            let turn_elapsed = Duration::from_millis((elapsed.as_millis() % ROTATION.as_millis()) as u64);
+            display.elapsed = ROTATION.mul_f64((turn / count) as f64) + turn_elapsed;
+            let rotate = (count > 1).then(|| ROTATION - turn_elapsed);
+            next = next.into_iter().chain(update).chain(rotate).min();
+            displays.push(display);
         }
-        if self.active.is_empty() {
-            return None;
-        }
-        let elapsed = instant.saturating_duration_since(*self.started.get_or_insert(instant));
-        let turn = (elapsed.as_secs() / ROTATION.as_secs()) as usize;
-        let index = turn % self.active.len();
-        let id = &self.active[index];
-        let output = &self.output[id];
-        let slide = (turn / self.active.len()) % output.page_count();
-        let (mut display, update) = output.display_slide(now, slide);
-        display.plugin.clone_from(id);
-        let slide_interval = self.active.len() * output.page_count();
-        let turn_elapsed = Duration::from_millis((elapsed.as_millis() % ROTATION.as_millis()) as u64);
-        display.elapsed = ROTATION.mul_f64((turn / slide_interval) as f64) + turn_elapsed;
-        let rotate = (self.active.len() > 1 || output.page_count() > 1).then(|| {
-            ROTATION - turn_elapsed
-        });
-        let next = update.into_iter().chain(rotate).min();
-        Some((display, next))
+        (displays, next)
     }
 }
 
 impl LocalPlugins {
-    pub(crate) fn pinned_display(
+    pub(crate) fn pinned_displays(
         &mut self,
         suppressed: bool,
-    ) -> Option<(PinnedDisplay, Option<Duration>)> {
-        let (mut display, update) = self.pinned.display(suppressed, Instant::now(), chrono::Utc::now())?;
-        if display.slide.is_some() {
-            let package = self.records.get(&display.plugin)?.package.as_ref()?;
-            display.images.clone_from(&package.canvas_images);
-        }
-        Some((display, update))
+    ) -> (Vec<PinnedDisplay>, Option<Duration>) {
+        let (mut displays, update) = self.pinned.displays(suppressed, Instant::now(), chrono::Utc::now());
+        displays.retain_mut(|display| {
+            if display.slide.is_some() {
+                let Some(package) = self.records.get(&display.plugin).and_then(|record| record.package.as_ref()) else {
+                    return false;
+                };
+                display.images.clone_from(&package.canvas_images);
+            }
+            true
+        });
+        (displays, update)
     }
 
     pub(super) fn pinned_name(&self, id: &str) -> Option<&str> {
@@ -416,10 +411,6 @@ impl LocalPlugins {
             if order.iter().any(|item| item == id) {
                 return Ok(());
             }
-            if order.len() == MAX_PINNED {
-                self.pinned.replacement = Some(id.to_owned());
-                return Ok(());
-            }
             order.push(id.to_owned());
         } else {
             order.retain(|item| item != id);
@@ -428,24 +419,6 @@ impl LocalPlugins {
             }
         }
         self.pinned.save(&self.dir, order)
-    }
-
-    pub(super) fn replace_pinned(&mut self, old: &str) -> Result<()> {
-        let Some(id) = self.pinned.replacement.as_deref() else {
-            return Ok(());
-        };
-        if self.pinned_name(id).is_none() {
-            return Err(fail("待添加的插件未安装或未声明常驻位"));
-        }
-        let mut order = self.pinned.order.clone();
-        let at = order
-            .iter()
-            .position(|item| item == old)
-            .ok_or_else(|| fail("该常驻位已更改"))?;
-        order[at] = id.to_owned();
-        self.pinned.save(&self.dir, order)?;
-        self.pinned.replacement = None;
-        Ok(())
     }
 
     pub(super) fn move_pinned(&mut self, from: usize, to: usize) -> Result<()> {
@@ -489,16 +462,20 @@ mod tests {
         let mut state = PinnedState::default();
         state.order.push("test.canvas".into());
         state.output.insert("test.canvas".into(), pinned);
+        state.order.push("test.other".into());
+        state.output.insert("test.other".into(), serde_json::from_value(json!({"text":"在旁显示"})).unwrap());
         let instant = Instant::now();
         let now = chrono::Utc::now();
-        let (first, next) = state.display(false, instant, now).unwrap();
+        let (mut first, next) = state.displays(false, instant, now);
+        assert_eq!(first[1].text, "在旁显示");
+        let first = first.remove(0);
         assert_eq!(first.width(156.0), 80.0);
         assert_eq!(first.slide.unwrap().width, 70.0);
         assert_eq!(next, Some(ROTATION));
-        let (second, _) = state.display(false, instant + ROTATION, now).unwrap();
+        let second = state.displays(false, instant + ROTATION, now).0.remove(0);
         assert_eq!(second.slide.unwrap().width, 80.0);
         assert_eq!(second.elapsed, Duration::ZERO);
-        let (first_again, _) = state.display(false, instant + ROTATION * 2, now).unwrap();
+        let first_again = state.displays(false, instant + ROTATION * 2, now).0.remove(0);
         assert_eq!(first_again.elapsed, ROTATION);
     }
 
@@ -541,7 +518,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let display = loop {
             host.tick(true, true, "2026-11-24");
-            if let Some((display, _)) = host.pinned_display(false) {
+            if let Some(display) = host.pinned_displays(false).0.into_iter().next() {
                 break display;
             }
             assert!(Instant::now() < deadline, "等待常驻画布超时：{:?}", host.errors.get(id));
@@ -644,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_rotates_yields_and_masks_value() {
+    fn pinned_plugins_keep_their_order_and_mask_values() {
         let mut state = PinnedState::default();
         for id in ["one", "two", "three"] {
             state.order.push(id.into());
@@ -658,20 +635,16 @@ mod tests {
         }
         let t = Instant::now();
         let now = chrono::Utc::now();
-        assert_eq!(
-            state.display(false, t, now).unwrap().0.caption(),
-            "one  ••••"
-        );
-        assert_eq!(
-            state.display(false, t + ROTATION, now).unwrap().0.text,
-            "two"
-        );
-        assert!(state.display(true, t + ROTATION, now).is_none());
+        for instant in [t, t + ROTATION] {
+            let (displays, repaint) = state.displays(false, instant, now);
+            assert_eq!(displays.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three"]);
+            assert_eq!(displays[0].caption(), "one  ••••");
+            assert!(repaint.is_none());
+        }
+        assert!(state.displays(true, t + ROTATION, now).0.is_empty());
         state.output.remove("one");
-        assert_eq!(
-            state.display(false, t + ROTATION, now).unwrap().0.text,
-            "two"
-        );
+        let (displays, _) = state.displays(false, t + ROTATION, now);
+        assert_eq!(displays.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(), ["two", "three"]);
     }
 
     #[test]
@@ -704,36 +677,80 @@ mod tests {
     }
 
     #[test]
-    fn pinned_preference_is_bounded_and_requires_explicit_replacement() -> Result<()> {
+    fn pinned_preferences_keep_all_five_plugins_across_restarts() -> Result<()> {
         let fixture = Fixture::new()?;
         let dir = fixture.0.join("records");
         let mut plugins = LocalPlugins::open(dir.clone());
-        for id in ["pinned.one", "pinned.two", "pinned.three", "pinned.four"] {
+        for id in ["pinned.one", "pinned.two", "pinned.three", "pinned.four", "pinned.five"] {
             fixture.install(&mut plugins, id)?;
             plugins.set_pinned(id, true)?;
         }
         assert_eq!(
             plugins.pinned.order,
-            ["pinned.one", "pinned.two", "pinned.three"]
+            ["pinned.one", "pinned.two", "pinned.three", "pinned.four", "pinned.five"]
         );
-        assert_eq!(plugins.pinned.replacement.as_deref(), Some("pinned.four"));
-        plugins.replace_pinned("pinned.two")?;
-        plugins.move_pinned(1, 0)?;
+        plugins.move_pinned(4, 0)?;
         let mut plugins = LocalPlugins::open(dir);
         assert_eq!(
             plugins.pinned.order,
-            ["pinned.four", "pinned.one", "pinned.three"]
+            ["pinned.five", "pinned.two", "pinned.three", "pinned.four", "pinned.one"]
         );
         plugins.uninstall("pinned.four", false)?;
-        assert_eq!(plugins.pinned.order, ["pinned.one", "pinned.three"]);
+        assert_eq!(plugins.pinned.order, ["pinned.five", "pinned.two", "pinned.three", "pinned.one"]);
         plugins.pinned.output.insert(
             "pinned.one".into(),
             serde_json::from_value(json!({"text":"第一个插件"}))?,
         );
-        assert!(plugins.pinned_display(false).is_some());
+        assert_eq!(plugins.pinned_displays(false).0.len(), 1);
         plugins.enable("pinned.one", false)?;
-        assert!(plugins.pinned_display(false).is_none());
-        assert_eq!(plugins.pinned.order, ["pinned.one", "pinned.three"]);
+        assert!(plugins.pinned_displays(false).0.is_empty());
+        assert_eq!(plugins.pinned.order, ["pinned.five", "pinned.two", "pinned.three", "pinned.one"]);
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_plugins_render_together_in_the_collapsed_island() -> Result<()> {
+        let _lock = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let fixture = Fixture::new()?;
+        let _config = TestConfig::use_dir(&fixture.0.join("config"));
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { fetch_lyrics: false, ..Default::default() });
+        app.settings.minimal = false;
+        app.settings.browser_minimal = false;
+        app.settings.pet = false;
+        app.settings.skin = crate::model::Skin::Classic;
+        app.plugins = LocalPlugins::open(fixture.0.join("records"));
+        app.settings.visible_pages[TODO_PAGE] = true;
+        for id in ["pinned.one", "pinned.two", "pinned.three", "pinned.four", "pinned.five"] {
+            fixture.install(&mut app.plugins, id)?;
+            app.plugins.set_pinned(id, true)?;
+        }
+        for (dock, bounds) in [
+            (crate::model::Dock::Top, egui::vec2(WIN_W, WIN_H)),
+            (crate::model::Dock::Left, egui::vec2(crate::side_dock::SIDE_W, crate::side_dock::SIDE_H)),
+        ] {
+            app.settings.dock = dock;
+            let win = egui::Rect::from_min_size(egui::Pos2::ZERO, bounds);
+            let mut captions = 0;
+            for i in 1..60 {
+                let frame = ctx.run(egui::RawInput { screen_rect: Some(win), ..Default::default() },
+                    |ctx| egui::CentralPanel::default().show(ctx, |ui| {
+                        app.frame(ui, win, &Env {
+                            t: if dock.is_side() { 1.0 } else { 0.0 } + i as f64 / 60.0,
+                            clock: "12:30:00".into(),
+                            today: "2026-11-25".into(),
+                            ..Default::default()
+                        });
+                    }).inner);
+                captions = frame.shapes.iter().filter(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text)
+                        if text.galley.text().starts_with("常驻"))
+                }).count();
+                if captions == 5 { break; }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(captions, 5, "{dock:?}");
+        }
         Ok(())
     }
 

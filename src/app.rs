@@ -780,7 +780,7 @@ pub struct App {
     #[cfg(feature="sdk-js")]
     plugin_form_focused: bool,
     #[cfg(feature="sdk-js")]
-    pub(crate) pinned_display: Option<crate::sdk_spike::local::PinnedDisplay>,
+    pub(crate) pinned_displays: Vec<crate::sdk_spike::local::PinnedDisplay>,
     pub opts: Options,
     pub settings: model::Settings,
     /// 由主程序应用原生截图保护后再保存。
@@ -1035,7 +1035,7 @@ impl App {
             #[cfg(feature="sdk-js")]
             plugin_form_focused: false,
             #[cfg(feature="sdk-js")]
-            pinned_display: None,
+            pinned_displays: Vec::new(),
             opts,
             render_compat_running: settings.render_compat,
             settings,
@@ -2337,22 +2337,16 @@ impl App {
         if !wireless.is_empty()&&wireless_w<=WIN_W-32.0-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
         #[cfg(feature="sdk-js")]
         {
-            let width = (self.resident_limit() - layout.width - 12.0).min(156.0);
-            self.pinned_display = None;
-            let fits = if self.side() { self.side_bar_len() + crate::side_dock::PINNED_HEIGHT <= self.resident_limit() }
-                else { width >= 24.0 };
             let suppress = self.open || self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
-                || plugin_notice_detail || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked
-                || !fits;
-            self.pinned_display = self.plugins.pinned_display(suppress).and_then(|(mut value, repaint)| {
-                if let Some(delay) = repaint { ctx.request_repaint_after(delay); }
-                value.measure_width(ui);
-                if !self.side() {
-                    if width < value.width(58.0) { return None; }
-                    layout.append_slot(bar::PINNED, value.width(width));
-                }
-                Some(value)
-            });
+                || plugin_notice_detail || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked;
+            let (mut displays, repaint) = self.plugins.pinned_displays(suppress);
+            if let Some(delay) = repaint { ctx.request_repaint_after(delay); }
+            for display in &mut displays { display.measure_width(ui); }
+            if !self.side() {
+                let widths: Vec<_> = displays.iter().map(|display| display.width(156.0)).collect();
+                layout.append_pinned(&widths, self.resident_limit());
+            }
+            self.pinned_displays = displays;
         }
         if self.pet_enabled() {
             if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
@@ -3807,9 +3801,17 @@ impl App {
             self.draw_wireless_bar(&c,local_cx,&layout);
             if let Some(x)=layout.x[bar::WEATHER] { self.draw_pill_weather(&c,local_cx+x,&layout); }
             #[cfg(feature="sdk-js")]
-            if let (Some(x), Some(display)) = (layout.x[bar::PINNED], &self.pinned_display) {
-                if display.draw(&c, local_cx+x, 15.0, layout.widths[bar::PINNED], false, self.pinned_canvas_theme()) {
-                    let id=display.plugin.clone();
+            {
+                let theme = self.pinned_canvas_theme();
+                let mut clicked = None;
+                for (slot, display) in layout.pinned_slots().zip(&self.pinned_displays) {
+                    if let Some(x) = layout.x[slot] {
+                        if display.draw(&c, local_cx + x, 15.0, layout.widths[slot], false, theme) {
+                            clicked = Some(display.plugin.clone());
+                        }
+                    }
+                }
+                if let Some(id) = clicked {
                     self.show_status_page(&id);
                 }
             }
