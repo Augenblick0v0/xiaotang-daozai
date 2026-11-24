@@ -663,7 +663,8 @@
           "properties": {
             "opacity": {"$ref": "#/$defs/canvasNumber", "minimum": 0, "maximum": 1},
             "lift": {"$ref": "#/$defs/canvasNumber"},
-            "fill": {"$ref": "#/$defs/canvasColor"}
+            "fill": {"$ref": "#/$defs/canvasColor"},
+            "hint": {"type": "string", "minLength": 1, "maxLength": 40}
           }
         },
         "scroll": {

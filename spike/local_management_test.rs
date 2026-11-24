@@ -258,7 +258,7 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
     };
     let disabled = frame(&ctx, vec![], |ui| draw(ui, &mut host));
     assert!(has_text(&disabled, NAME));
-    assert!(has_text(&disabled, "插件"));
+    assert!(!has_text(&disabled, "插件"));
     assert!(!has_text(&disabled, "倒计时名称"));
     assert!(!has_text(&disabled, "打开"));
     assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
@@ -359,6 +359,35 @@ fn management_buttons_jump_disable_and_confirm_uninstall() -> Result<()> {
     assert!(!host.records.contains_key("example.payday"));
     assert!(jumped);
     fs::remove_dir(dir)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn multiple_source_settings_confirm_authorization_once() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-source-confirmation-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+    ));
+    let id = "example.gold-price";
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/gold-price/plugin.json"))?;
+    host.enable(id, true)?;
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    click(&ctx, "授权数据源", |ui| host.standalone_settings(ui, id));
+    click(&ctx, "授权读取这些来源", |ui| host.standalone_settings(ui, id));
+    let confirmed = frame(&ctx, vec![], |ui| host.standalone_settings(ui, id));
+    assert!(host.source_grant(id).is_some());
+    assert!(has_text(&confirmed, "授权成功"));
+    assert!(!has_text(&confirmed, "授权读取这些来源"));
+    click(&ctx, "完成", |ui| host.standalone_settings(ui, id));
+    let settings = frame(&ctx, vec![], |ui| host.standalone_settings(ui, id));
+    assert!(has_text(&settings, "已授权"));
+    assert!(has_text(&settings, "等待读取"));
+    drop(host);
+    fs::remove_dir_all(dir)?;
     Ok(())
 }
 
