@@ -543,18 +543,18 @@ fn wireless_compat_settings_follow_install_and_switch() {
     h.app.plugins.test_market_install_wireless_compat().unwrap();
     let store=h.app.wireless_compat_store();
     assert!(store.package().is_none(),"安装后的插件默认停用");
-    check(&mut h,wireless,Some("无线设备兼容包 v1.0.0"));
+    check(&mut h,wireless,Some("无线设备兼容包 v1.0.1"));
     check_receiver(&h,"罗技 Nano 接收器","046D:C542",false);
     save_preview(&h,"wireless-compat-collapsed.png");
     check(&mut h,0,None);
     toggle_receivers(&mut h);
     check_receiver(&h,"罗技 Nano 接收器","046D:C542",true);
-    assert!(texts(&h).iter().any(|s|s.contains("1 个 2.4G USB 接收器")));
+    assert!(texts(&h).iter().any(|s|s.contains("2 个 2.4G USB 接收器")));
     toggle_receivers(&mut h);
     check_receiver(&h,"罗技 Nano 接收器","046D:C542",false);
     toggle_receivers(&mut h);
     switch(&mut h);
-    assert_eq!(store.package().unwrap().version(),"1.0.0");
+    assert_eq!(store.package().unwrap().version(),"1.0.1");
     for _ in 0..16 {frame(&mut h,wireless);}
     let pos=frame(&mut h,wireless).expect("开关应仍可见");
     assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(rect)
@@ -562,21 +562,30 @@ fn wireless_compat_settings_follow_install_and_switch() {
         "已启用的兼容包开关应为紫色");
     switch(&mut h);
     assert!(store.package().is_none(),"停用后收回兼容数据");
-    check(&mut h,wireless,Some("无线设备兼容包 v1.0.0"));
-    check_receiver(&h,"罗技 Nano 接收器","046D:C542",true);
-    check_receiver(&h,"VXE 蜻蜓 R1 无线接收器","373B:10C9",false);
-
-    h.app.plugins.test_market_update_wireless_compat().unwrap();
-    assert!(store.package().is_none(),"更新后保留停用状态");
     check(&mut h,wireless,Some("无线设备兼容包 v1.0.1"));
     check_receiver(&h,"罗技 Nano 接收器","046D:C542",true);
     check_receiver(&h,"VXE 蜻蜓 R1 无线接收器","373B:10C9",true);
-    assert!(texts(&h).iter().any(|s|s.contains("2 个 2.4G USB 接收器")));
+    check_receiver(&h,"前行者 X23 Pro 无线接收器","04F3:026F",false);
+    toggle_receivers(&mut h);
+
+    h.app.plugins.test_market_update_wireless_compat().unwrap();
+    assert!(store.package().is_none(),"更新后保留停用状态");
+    check(&mut h,wireless,Some("无线设备兼容包 v1.0.2"));
+    check_receiver(&h,"罗技 Nano 接收器","046D:C542",false);
+    toggle_receivers(&mut h);
+    check_receiver(&h,"罗技 Nano 接收器","046D:C542",true);
+    check_receiver(&h,"VXE 蜻蜓 R1 无线接收器","373B:10C9",true);
+    check_receiver(&h,"前行者 X23 Pro 无线接收器","04F3:026F",true);
+    let labels=texts(&h);
+    assert!(labels.iter().any(|s|s=="可按 USB ID 核对兼容的 2.4G USB 接收器。"));
+    assert!(labels.iter().any(|s|s=="共 3 项"));
+    assert!(!labels.iter().any(|s|s=="保存设置"));
     save_preview(&h,"wireless-compat-expanded.png");
     h.app.plugins.test_uninstall_wireless_compat().unwrap();
     check(&mut h,wireless,None);
     check_receiver(&h,"罗技 Nano 接收器","046D:C542",false);
     check_receiver(&h,"VXE 蜻蜓 R1 无线接收器","373B:10C9",false);
+    check_receiver(&h,"前行者 X23 Pro 无线接收器","04F3:026F",false);
 }
 
 #[test]

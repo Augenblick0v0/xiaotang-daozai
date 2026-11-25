@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "岛仔 SDK v1 插件清单（评审稿）",
+  "title": "岛仔 SDK 插件清单（API 1 和 2）",
   "type": "object",
   "properties": {
     "id": {
@@ -49,7 +49,7 @@
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
     },
     "api": {
-      "const": 1,
+      "enum": [1, 2],
       "description": "插件要求的接口主版本。高于宿主支持版本时，安装提示需要更新岛仔。"
     },
     "runtime": {
@@ -336,6 +336,13 @@
       },
       "maxItems": 32
     },
+    "settingsInfo": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {"$ref": "#/$defs/settingsInfoBlock"},
+      "description": "只读设置区，需 API 2。同一插件各区块标题唯一，由宿主检查。"
+    },
     "data": {
       "type": "array",
       "uniqueItems": true,
@@ -371,6 +378,56 @@
   ],
   "additionalProperties": false,
   "$defs": {
+    "settingsInfoText": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+      "not": {"pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"}
+    },
+    "settingsInfoKey": {
+      "$ref": "#/$defs/settingsInfoText",
+      "maxLength": 64
+    },
+    "settingsInfoBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "source", "labelField"],
+      "properties": {
+        "title": {"$ref": "#/$defs/settingsInfoText", "maxLength": 80},
+        "description": {"$ref": "#/$defs/settingsInfoText", "maxLength": 240},
+        "collapsed": {"type": "boolean", "default": true},
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file"],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1,
+              "description": "JS 插件引用清单 data 中的确切文件名，无线设备兼容包引用其入口文件。"
+            },
+            "rows": {
+              "$ref": "#/$defs/settingsInfoKey",
+              "description": "顶层数组字段名。省略时使用 JSON 根数组。"
+            }
+          }
+        },
+        "labelField": {"$ref": "#/$defs/settingsInfoKey"},
+        "valueFields": {
+          "type": "array",
+          "default": [],
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/settingsInfoKey"}
+        },
+        "separator": {
+          "type": "string",
+          "default": " ",
+          "maxLength": 8,
+          "not": {"pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"}
+        }
+      }
+    },
     "fontPackEntry": {
       "type": "object", "required": ["fonts"], "additionalProperties": false,
       "properties": {
@@ -808,6 +865,29 @@
     {
       "if": {"anyOf": [{"required": ["data"]}, {"required": ["timezones"]}]},
       "then": {"properties": {"runtime": {"const": "js"}}}
+    },
+    {
+      "if": {"required": ["settingsInfo"]},
+      "then": {
+        "properties": {"api": {"const": 2}},
+        "anyOf": [
+          {
+            "required": ["data"],
+            "properties": {"runtime": {"const": "js"}, "data": {"minItems": 1}}
+          },
+          {
+            "properties": {
+              "id": {"const": "daozai.wireless-receivers"},
+              "runtime": {"const": "assets"},
+              "settingsInfo": {
+                "items": {"properties": {"source": {"properties": {
+                  "file": {"const": "wireless-receivers.json"}
+                }}}}
+              }
+            }
+          }
+        ]
+      }
     },
     {
       "if": {"anyOf": [{"required": ["statusLayout"]}, {"required": ["titleAccent"]}]},

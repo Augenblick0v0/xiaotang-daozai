@@ -24,6 +24,7 @@ function refresh({ settings, today }) {
 | 文本、日期设置 · 已实现 | 清单的 settings 列出字段，在上例读取 settings.title 和 settings.target | 归属模块的插件设置 |
 | 材质数字参数 · 已实现 | 清单声明 `type: "number"`、`min`、`max`、`step` 和字符串形式的 `default`，可选 `unit` 和 `precision`。着色器按清单顺序用 `param(index)` 取值，最多 32 项 | 「设置 → 外观 → 材质」，拖动滑块实时应用 |
 | 脚本插件设置 · 实验 | text、date、switch、choice、number、time、weekdays、timezone、list。默认值和保存值均为字符串 | 所属设置页 |
+| 只读设置区 | API 2 清单通过 `settingsInfo` 显示包内 JSON 数据，例如兼容设备型号、USB ID | 插件的所属设置页或独立设置页 |
 | 文字卡、私有存储 · 已实现 | 上例返回 card 和 storage。首次的 storage 为 null，之后可用 `storage?.lastDays` 读回天数 | `owner: "tasks"` 显示在待办页 |
 | 日期标注 · 已实现 | 声明 `calendar.marker`，`refresh` 返回 `marker`，空字表示当天不标注。旧版 `owner: "calendar"` 加 `card` 的写法继续有效，`card` 即标注 | 展开「日程 → 日历」查看电脑当天日期下方的标注 |
 | 一个插件多处输出 · 测试版 | 在 capabilities 里同时列出几种输出，例如 `["card","calendar.marker","timer"]`，一次返回 `{card, marker}`。同时有多种输出时，某项返回空值表示这次不显示 | 每处输出只跟着自己所在模块的开关，关日程只撤日历标注；关掉插件归属的模块则整个插件暂停 |
@@ -355,7 +356,7 @@ QuickJS 每次计算限时 30 毫秒，脚本可分配的内存上限为 4 MiB�
 
 从[示例目录](../../spike/examples/payday)开始，复制清单、入口和封面。清单中的 `entry` 指向包内入口。ID 使用小写作者名与插件名，以点分隔，最长 64 个字符。
 
-version 是插件版本，api 是需要的接口主版本，dataVersion 是存储格式版本。`api` 高于宿主支持的版本时，安装会提示「需要更新岛仔」。owner 决定设置归属，capabilities 列出使用的能力，permissions 列出授权事项。字段类型和可选值见[清单格式检查表](sdk-v1.schema.json)。该表也描述设计中的能力，本地试用目前接受的组合见[本地安装说明](local-install.md)。
+version 是插件版本，api 是需要的接口主版本，dataVersion 是存储格式版本。宿主接收 `api: 1` 和 `api: 2`，高于宿主支持的版本时，安装会提示「需要更新岛仔」。owner 决定设置归属，capabilities 列出使用的能力，permissions 列出授权事项。字段类型和可选值见[清单格式检查表](sdk-v1.schema.json)。该表也描述设计中的能力，本地试用目前接受的组合见[本地安装说明](local-install.md)。
 
 每个插件都必须提交一张封面。清单必须声明 `"cover": "cover.png"`，图片放在包根目录，使用有效 PNG，最大 256 KiB，最大 1920×1080。界面以 16:9 居中裁切，建议作者直接使用 16:9 并将主体放在画面中间。缺失或无效的封面会阻止试装、打包、提交和更新。旧版已装插件继续运行，原来缺图的条目显示占位，升级后显示新包的封面。
 
@@ -391,6 +392,42 @@ version 是插件版本，api 是需要的接口主版本，dataVersion 是存�
 宿主检查字段、ID、默认值、版本、入口和封面，并拒绝越出包目录的文件。重启时重新检查安装快照，出现无效记录提示重新安装。测试集市 ZIP 包含包根的 `plugin.json`、`cover.png`、清单指定的入口和数据文件。声明 `status.canvas` 时，`--plugin-pack` 也会打包符合要求的 PNG 和 SVG，保留包内相对路径。普通 ZIP 上限为 832 KiB，画布版 ZIP 上限为 1376 KiB，画布图片仍须遵守 512 KiB 合计上限。宿主核对目录中的大小与 SHA-256，直接在内存中读取包内容。正式资源包和独立模块的字段见清单格式检查表。
 
 材质包包含 `plugin.json`、`cover.png`、一个大小不超过 64 KiB 的 `.wgsl` 入口，以及可选的文本说明文件。默认值必须是范围内的有限数字，步长为正且不大于范围宽度。`unit` 最多 4 个字符，仅显示在滑块数值后。`precision` 为 0 至 3 的整数，省略时按 `step` 的小数位数显示。显示格式不改变参数值。控件弹簧刚度范围为 0.2 至 3，阻尼范围为 0.1 至 1。
+
+### 只读设置区
+
+JS 插件和无线设备兼容包可在 `api: 2` 的清单中用 `settingsInfo` 声明 1 至 4 个只读区块。宿主从已安装的包读取数据，随插件升级更新。JS 插件使用所属设置页，归属为 `status` 且启用的插件可由此获得独立设置页。无线设备兼容包在「设置 → 无线设备 → 设备兼容」显示，停用后仍可查阅。只读区不需要声明 `settings` 能力，单独使用时无需保存。
+
+| 字段 | 约束 |
+| --- | --- |
+| `title`、`description` | 标题必填，最多 80 字，同一插件内唯一。说明可选，最多 240 字 |
+| `collapsed` | 首次进入时是否折叠，默认 `true` |
+| `source.file` | JS 插件使用清单 `data` 中声明的确切文件名。无线设备兼容包使用 `entry` 指定的 `wireless-receivers.json` |
+| `source.rows` | 可选。省略时使用 JSON 根数组，填写时使用 JSON 对象的指定顶层数组 |
+| `labelField`、`valueFields` | 每行必填的名称字段，以及最多 3 个不同的值字段，依次展示。省略 `valueFields` 时只显示名称 |
+| `separator` | 多个值之间的分隔符，默认一个空格。最多 8 字，可为空，不能含控制字符 |
+
+标题、说明和字段键须为非空文本，首尾无空白，不能含控制字符。字段键（含 `source.rows`）最多 64 字。指定数组可包含 0 至 256 个对象。名称字段必须是字符串，值字段可用字符串、数字或布尔值。用于展示的字符串最多 120 字，同样不能为空或包含首尾空白与控制字符。
+
+以下为无线设备兼容包 1.0.2 的清单片段。`wireless-receivers.json` 自身的 `api_version` 继续使用 `1`。
+
+```json
+{
+  "api": 2,
+  "settingsInfo": [
+    {
+      "title": "兼容接收器",
+      "description": "可按 USB ID 核对兼容的 2.4G USB 接收器。",
+      "collapsed": true,
+      "source": {"file": "wireless-receivers.json", "rows": "receivers"},
+      "labelField": "name",
+      "valueFields": ["vid", "pid"],
+      "separator": ":"
+    }
+  ]
+}
+```
+
+已有 API 1 插件可以继续安装和使用。发布 API 2 插件前，确保目标频道已有支持 API 2 的岛仔版本。
 
 ## 9. 岛仔升级后还能用吗
 

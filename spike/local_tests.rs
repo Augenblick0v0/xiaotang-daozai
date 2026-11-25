@@ -1092,7 +1092,7 @@ mod material_tests {
             .to_string()
             .contains("需要更新岛仔"));
 
-        future["api"] = json!(2);
+        future["api"] = json!(API_VERSION + 1);
         fs::write(&path, serde_json::to_vec(&future)?)?;
         assert!(host
             .install(&path)
