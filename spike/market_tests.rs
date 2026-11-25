@@ -629,7 +629,7 @@ fn online_market_material_is_limited_to_preview_or_the_reviewed_stable_package()
     assert!(allows_market_material(Some(&preview), true, &approved));
     assert!(!allows_market_material(Some(&preview), false, &approved));
     assert!(allows_market_material(Some(&stable), false, &approved));
-    assert!(!allows_market_material(Some(&stable), true, &approved));
+    assert!(allows_market_material(Some(&stable), true, &approved));
 
     for unreviewed in [
         Entry { id: "example.other-material".into(), ..approved.clone() },
@@ -639,9 +639,10 @@ fn online_market_material_is_limited_to_preview_or_the_reviewed_stable_package()
     ] {
         assert!(allows_market_material(Some(&preview), true, &unreviewed));
         assert!(!allows_market_material(Some(&stable), false, &unreviewed));
+        assert!(!allows_market_material(Some(&stable), true, &unreviewed));
     }
 
-    for (trusted, preview_build) in [(&preview, true), (&stable, false)] {
+    for (trusted, preview_build) in [(&preview, true), (&stable, false), (&stable, true)] {
         for untrusted in [
             trusted.as_str().replace("ref=master", "ref=main"),
             trusted.as_str().replace("https://", "http://"),
