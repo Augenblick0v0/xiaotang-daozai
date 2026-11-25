@@ -157,6 +157,7 @@ fn plugin_settings_pages_gear_routes_by_id_and_sidebar_fits() {
         assert_eq!(visible_rows(&output, "插件", false), 1, "独立详情只在标题标记插件来源");
         assert!(visible(&output, "关于", true));
         assert!(visible(&output, "打开功能页", false));
+        assert!(visible(&output, "启用金价测试", false));
         assert!(visible(&output, "金价测试专用参数", false));
         assert!(visible(&output, "在岛上常驻显示", false));
         assert!(visible(&output, "保存设置", false));

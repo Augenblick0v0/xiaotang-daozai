@@ -1980,7 +1980,7 @@ impl LocalPlugins {
                     &title,
                     "关闭后隐藏岛上功能页并暂停后台",
                     on,
-                    true,
+                    false,
                 );
             });
             if switched {

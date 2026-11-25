@@ -407,7 +407,7 @@ fn days_standalone_settings_switch_persists_without_the_tasks_page() -> Result<(
     assert!(!has_text(&tasks, NAME));
     let settings = frame(&ctx, vec![], |ui| host.standalone_settings(ui, ID));
     assert!(has_text(&settings, "启用我的日子"));
-    assert!(has_text(&settings, "插件"));
+    assert!(!has_text(&settings, "插件"));
     host.drafts.get_mut(ID).unwrap().insert("title".into(), "未保存的日子".into());
     let switch = ctx
         .read_response(egui::Id::new(("settings-plugin-switch", "daozai.days:status-page")))
