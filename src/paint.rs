@@ -735,6 +735,22 @@ pub(crate) fn page_shortcut_icon(c: &Card, page: usize, x: f32, y: f32, color: C
     }
 }
 
+pub(crate) fn days_calendar_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let scale = rect.width() / 23.0;
+    let at = |x, y| rect.min + Vec2::new(x, y) * scale;
+    let stroke = Stroke::new(1.3 * scale, color);
+    let line = |a, b| { painter.line_segment([a, b], stroke); };
+    painter.add(egui::Shape::closed_line(vec![
+        at(5.5, 6.5), at(17.5, 6.5), at(17.5, 15.0),
+        at(14.0, 18.5), at(5.5, 18.5),
+    ], stroke));
+    line(at(8.5, 4.5), at(8.5, 8.0));
+    line(at(14.5, 4.5), at(14.5, 8.0));
+    line(at(5.5, 10.0), at(17.5, 10.0));
+    line(at(14.0, 18.5), at(14.0, 15.0));
+    line(at(14.0, 15.0), at(17.5, 15.0));
+}
+
 pub fn stopwatch(c: &Card, cx: f32, cy: f32, r: f32, hand: f32, color: Color32) {
     c.ring(cx, cy + 2.0, r, 3.0, color);
     c.fill(cx - 6.8, cy - r - 6.0, 13.6, 3.6, 1.6, color);

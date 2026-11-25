@@ -4117,9 +4117,17 @@ impl App {
                 if page<PAGE_NAMES.len() {
                     paint::page_shortcut_icon(&icon, page, center, dot_y, ink);
                 } else {
-                    icon.seg((center-5.0,dot_y+4.0),(center-5.0,dot_y+1.0),1.7,ink);
-                    icon.seg((center,dot_y+4.0),(center,dot_y-4.0),1.7,ink);
-                    icon.seg((center+5.0,dot_y+4.0),(center+5.0,dot_y-1.0),1.7,ink);
+                    #[cfg(feature="sdk-js")]
+                    let days=self.status_pages.get(page-PAGE_NAMES.len()).is_some_and(|(id, _)| id=="daozai.days");
+                    #[cfg(not(feature="sdk-js"))]
+                    let days=false;
+                    if days {
+                        paint::days_calendar_icon(&icon.painter, icon.rect(center-9.0,dot_y-9.0,18.0,18.0), ink);
+                    } else {
+                        icon.seg((center-5.0,dot_y+4.0),(center-5.0,dot_y+1.0),1.7,ink);
+                        icon.seg((center,dot_y+4.0),(center,dot_y-4.0),1.7,ink);
+                        icon.seg((center+5.0,dot_y+4.0),(center+5.0,dot_y-1.0),1.7,ink);
+                    }
                 }
                 if button.clicked() { clicked = Some(page); }
                 x += shortcut_slot;

@@ -1955,6 +1955,31 @@ impl LocalPlugins {
         };
         if !record.enabled {
             settings_hint(ui, "插件已停用，可在「插件 → 已安装」启用");
+        } else if id == "daozai.days"
+            && standalone_settings_page(&record.package.as_ref().unwrap().manifest)
+        {
+            let on = !record.status_page_disabled;
+            let mut switched = false;
+            settings_card(ui, |ui| {
+                switched = plugin_setting_switch_row(
+                    ui,
+                    "daozai.days:status-page",
+                    "启用我的日子",
+                    "关闭后隐藏岛上功能页并暂停后台",
+                    on,
+                    true,
+                );
+            });
+            if switched {
+                let draft = self.drafts.remove(id);
+                if let Err(error) = self.set_status_page_enabled(id, !on) {
+                    self.notice = error.to_string();
+                }
+                if let Some(draft) = draft {
+                    self.drafts.insert(id.to_owned(), draft);
+                }
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            }
         } else if record.status_page_disabled {
             settings_hint(ui, "岛上功能页已关闭，可在「页面管理」开启");
         }
