@@ -781,6 +781,8 @@ pub struct App {
     plugin_form_focused: bool,
     #[cfg(feature="sdk-js")]
     pub(crate) pinned_displays: Vec<crate::sdk_spike::local::PinnedDisplay>,
+    #[cfg(feature="sdk-js")]
+    pinned_horizontal_width: f32,
     pub opts: Options,
     pub settings: model::Settings,
     /// 由主程序应用原生截图保护后再保存。
@@ -1037,6 +1039,8 @@ impl App {
             plugin_form_focused: false,
             #[cfg(feature="sdk-js")]
             pinned_displays: Vec::new(),
+            #[cfg(feature="sdk-js")]
+            pinned_horizontal_width: WIN_W,
             opts,
             render_compat_running: settings.render_compat,
             settings,
@@ -2188,13 +2192,8 @@ impl App {
 
     pub fn requested_horizontal_width(&self) -> f32 {
         #[cfg(feature = "sdk-js")]
-        if !self.side() && !self.pinned_displays.is_empty() {
-            let layout = &self.resident.target;
-            let missing: f32 = layout.pinned_slots().zip(&self.pinned_displays)
-                .map(|(slot, display)| display.width(156.0) - layout.widths[slot])
-                .sum();
-            return (layout.width + missing + 32.0 + self.unread_stack_len(true)).max(WIN_W);
-        }
+        return self.pinned_horizontal_width;
+        #[cfg(not(feature = "sdk-js"))]
         WIN_W
     }
 
@@ -2358,13 +2357,31 @@ impl App {
         if !wireless.is_empty()&&wireless_w<=self.resident_limit()-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
         #[cfg(feature="sdk-js")]
         {
-            let suppress = self.open || self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
+            let suppress = self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
                 || plugin_notice_detail || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked;
-            let (mut displays, repaint) = self.plugins.pinned_displays(suppress);
+            let (mut displays, repaint) = self.plugins.pinned_displays(self.open || suppress);
             if let Some(delay) = repaint { ctx.request_repaint_after(delay); }
             for display in &mut displays { display.measure_width(ui); }
+            let previous_pinned_width = self.pinned_horizontal_width;
+            self.pinned_horizontal_width = WIN_W;
             if !self.side() {
                 let widths: Vec<_> = displays.iter().map(|display| display.width(156.0)).collect();
+                let pinned_width = if self.open && !suppress && self.render_compat_running
+                    && self.placement_offset() == 0.0 && self.position_drag.is_none()
+                    && self.drag_glide.is_none() && self.w.settled(PW) && self.h.settled(self.expanded_height()) {
+                    // 先扩背景交换链，收起时再按原节奏加入常驻项。
+                    self.plugins.pinned_reserved_width(ui)
+                } else {
+                    widths.iter().map(|width| width + 12.0).sum()
+                };
+                if pinned_width > 0.0 {
+                    self.pinned_horizontal_width =
+                        (layout.width + pinned_width + 32.0 + self.unread_stack_len(true)).max(WIN_W);
+                    if self.open && self.pinned_horizontal_width > previous_pinned_width
+                        && self.pinned_horizontal_width > self.horizontal_width {
+                        ctx.request_repaint();
+                    }
+                }
                 layout.append_pinned(&widths, self.resident_limit());
             }
             self.pinned_displays = displays;

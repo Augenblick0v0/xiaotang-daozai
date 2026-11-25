@@ -16,7 +16,7 @@ const ROTATION: Duration = Duration::from_secs(8);
 const MASKED_VALUE: &str = "••••";
 const ORDER_FILE: &str = "island-pinned.json";
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pinned {
     text: Option<String>,
@@ -27,7 +27,7 @@ pub(super) struct Pinned {
     canvas: Option<Slides>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Slide {
     width: f32,
     canvas: Arc<Canvas>,
@@ -48,7 +48,7 @@ impl<'de> Deserialize<'de> for Slide {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 enum Slides {
     Single(Slide),
@@ -64,7 +64,7 @@ impl Slides {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PinnedIcon {
     Clock,
@@ -75,7 +75,7 @@ pub(crate) enum PinnedIcon {
     Cloud,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 enum PinnedValue {
     Text(String),
@@ -83,7 +83,7 @@ enum PinnedValue {
     Live(LiveValue),
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum LiveValue {
     Counter(StatusCounter),
@@ -120,6 +120,34 @@ impl Pinned {
             }
         }
         Ok(())
+    }
+
+    fn reserve_width(&self, ui: &eframe::egui::Ui) -> f32 {
+        if let Some(slides) = &self.canvas {
+            let slides = slides.all();
+            let declared = slides.iter().map(|slide| slide.width).fold(0.0, f32::max);
+            if self.sensitive || slides.iter().any(|slide| !slide.fit_width) {
+                return declared;
+            }
+            return slides.iter().map(|slide| {
+                // 绑定值可在插件输出不变时继续增长。
+                if slide.canvas.binds.is_empty() {
+                    plugin_canvas_ui::pinned_content_width(ui, &slide.canvas, slide.width)
+                } else {
+                    slide.width
+                }
+            }).fold(0.0, f32::max);
+        }
+        if !self.sensitive && match &self.value {
+            Some(PinnedValue::Live(LiveValue::Counter(counter))) => !counter.sensitive,
+            Some(PinnedValue::Live(LiveValue::Countdown(_))) => true,
+            _ => false,
+        } {
+            return 156.0;
+        }
+        let (mut display, _) = self.display_slide(chrono::Utc::now(), 0);
+        display.measure_width(ui);
+        display.width(156.0)
     }
 
     fn page_count(&self) -> usize {
@@ -322,6 +350,7 @@ pub(super) struct PinnedState {
     pub(super) order: Vec<String>,
     pub(super) output: BTreeMap<String, Pinned>,
     started: BTreeMap<String, Instant>,
+    reserve_width: Option<(f32, f32)>,
 }
 
 impl PinnedState {
@@ -349,7 +378,45 @@ impl PinnedState {
         }
         crate::model::atomic_write(&dir.join(ORDER_FILE), &encoded)?;
         self.order = order;
+        self.reserve_width = None;
         Ok(())
+    }
+
+    pub(super) fn set_output(&mut self, id: &str, value: Option<&Pinned>) {
+        if self.output.get(id) == value {
+            return;
+        }
+        if let Some(value) = value {
+            self.output.insert(id.into(), value.clone());
+        } else {
+            self.output.remove(id);
+        }
+        if self.order.iter().any(|pinned| pinned == id) {
+            self.reserve_width = None;
+        }
+    }
+
+    pub(super) fn retain_outputs(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        let count = self.output.len();
+        self.output.retain(|id, _| keep(id));
+        if self.output.len() != count {
+            self.reserve_width = None;
+        }
+    }
+
+    fn reserved_width(&mut self, ui: &eframe::egui::Ui) -> f32 {
+        let scale = ui.ctx().pixels_per_point();
+        if let Some((previous_scale, width)) = self.reserve_width {
+            if scale == previous_scale {
+                return width;
+            }
+        }
+        let width = self.order.iter()
+            .filter_map(|id| self.output.get(id))
+            .map(|output| output.reserve_width(ui) + 12.0)
+            .sum();
+        self.reserve_width = Some((scale, width));
+        width
     }
 
     fn displays(
@@ -382,6 +449,10 @@ impl PinnedState {
 }
 
 impl LocalPlugins {
+    pub(crate) fn pinned_reserved_width(&mut self, ui: &eframe::egui::Ui) -> f32 {
+        self.pinned.reserved_width(ui)
+    }
+
     pub(crate) fn pinned_displays(
         &mut self,
         suppressed: bool,
@@ -440,6 +511,7 @@ impl LocalPlugins {
                 self.notice = error.to_string();
             }
             self.pinned.order = order;
+            self.pinned.reserve_width = None;
         }
     }
 }
@@ -508,6 +580,31 @@ mod tests {
                 assert!(width(ui, json!({"text":"假期"})) < short);
             });
         });
+    }
+
+    #[test]
+    fn pinned_reservation_measures_short_content_and_reuses_the_result() -> Result<()> {
+        let mut state = PinnedState::default();
+        let id = "pinned.short";
+        state.order.push(id.into());
+        let short: Pinned = serde_json::from_value(json!({"canvas": {
+            "width": 156, "fit_width": true, "nodes": [{"rect": [0, 1, 20, 20]}]
+        }}))?;
+        state.set_output(id, Some(&short));
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert_eq!(state.reserved_width(ui), 36.0);
+                state.set_output(id, Some(&short.clone()));
+                assert_eq!(state.reserve_width, Some((ui.ctx().pixels_per_point(), 36.0)));
+                assert_eq!(state.reserved_width(ui), 36.0);
+                assert!(state.started.is_empty());
+                state.set_output(id, None);
+                assert_eq!(state.reserve_width, None);
+                assert_eq!(state.reserved_width(ui), 0.0);
+            });
+        });
+        Ok(())
     }
 
     #[test]
@@ -746,6 +843,78 @@ mod tests {
         plugins.enable("pinned.one", false)?;
         assert!(plugins.pinned_displays(false).0.is_empty());
         assert_eq!(plugins.pinned.order, ["pinned.five", "pinned.two", "pinned.three", "pinned.one"]);
+        Ok(())
+    }
+
+    #[test]
+    fn compatibility_reserves_wide_pins_before_the_first_close() -> Result<()> {
+        use crate::app::PW;
+
+        let _lock = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let fixture = Fixture::new()?;
+        let _config = TestConfig::use_dir(&fixture.0.join("config"));
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let mut app = App::new(&ctx, Options { fetch_lyrics: false, ..Default::default() });
+        app.settings.dock = crate::model::Dock::Top;
+        app.settings.minimal = false;
+        app.settings.browser_minimal = false;
+        app.settings.pet = false;
+        app.settings.skin = crate::model::Skin::Classic;
+        let wide: Pinned = serde_json::from_value(json!({
+            "text": "常驻宽组件", "value": "文字".repeat(12)
+        }))?;
+        for id in ["pinned.one", "pinned.two", "pinned.three", "pinned.four", "pinned.five"] {
+            app.plugins.pinned.order.push(id.into());
+            app.plugins.pinned.set_output(id, Some(&wide));
+        }
+        let frame = |app: &mut App, t, width| {
+            let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, WIN_H));
+            let _ = ctx.run(egui::RawInput { screen_rect: Some(win), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.frame(ui, win, &Env {
+                        t,
+                        clock: "12:30:00".into(),
+                        today: "2026-11-25".into(),
+                        ..Default::default()
+                    });
+                });
+            });
+        };
+        app.open = true;
+        app.w.snap(PW);
+        let height = app.expanded_height();
+        app.h.snap(height);
+
+        app.render_compat_running = false;
+        frame(&mut app, 0.00, WIN_W);
+        assert_eq!(app.requested_horizontal_width(), WIN_W);
+        app.render_compat_running = true;
+        app.settings.island_offset = 60;
+        frame(&mut app, 0.01, WIN_W);
+        assert_eq!(app.requested_horizontal_width(), WIN_W);
+
+        app.settings.island_offset = 0;
+        app.w.snap(PW);
+        app.w.pos -= 40.0;
+        frame(&mut app, 0.02, WIN_W);
+        assert_eq!(app.requested_horizontal_width(), WIN_W);
+        app.w.snap(PW);
+        app.h.snap(height);
+        frame(&mut app, 0.04, WIN_W);
+        assert!(app.open);
+        assert!(app.pinned_displays.is_empty());
+        assert!(app.plugins.pinned.started.is_empty());
+        let requested = app.requested_horizontal_width();
+        assert!(requested > WIN_W);
+        let allocated = (requested / 64.0).ceil() * 64.0;
+
+        // 鼠标继续留在岛外，跨过离开等待后按首个可见常驻帧核对宽档。
+        frame(&mut app, 0.14, allocated);
+        assert!(!app.open);
+        frame(&mut app, 0.16, allocated);
+        assert_eq!(app.pinned_displays.len(), 5);
+        assert!(app.requested_horizontal_width() <= allocated);
         Ok(())
     }
 
