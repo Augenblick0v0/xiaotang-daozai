@@ -1604,6 +1604,7 @@ pub(crate) fn settings_tab_group_for_tests(tab:usize)->&'static str{settings_tab
 fn settings_sidebar_row(
     ui: &mut egui::Ui, name: &str, icon: egui::ImageSource<'static>, row_h: f32,
     selected: bool, wireless: bool, plugin: Option<&str>,
+    #[cfg(feature="sdk-js")] navigation_icon: Option<&crate::sdk_spike::local::NavigationIcon>,
 ) -> egui::Response {
     let ctx = ui.ctx().clone();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
@@ -1617,7 +1618,9 @@ fn settings_sidebar_row(
         ui.painter().rect_filled(rect, 7.0, fill);
     }
     let icon_bg = egui::Rect::from_center_size(egui::pos2(rect.left()+21.0,rect.center().y),egui::vec2(23.0,23.0));
-    if let Some(id) = plugin { settings_plugin_icon(ui, icon_bg, id); }
+    if let Some(id) = plugin {
+        settings_plugin_icon(ui, icon_bg, id, #[cfg(feature="sdk-js")] navigation_icon);
+    }
     else if wireless { paint_wireless_settings_icon(ui, icon_bg, icon); }
     else { egui::Image::new(icon).paint_at(ui, icon_bg); }
     let color = if selected {
@@ -1638,14 +1641,23 @@ fn settings_sidebar_row(
     response
 }
 
-fn settings_plugin_icon(ui: &egui::Ui, rect: egui::Rect, id: &str) {
+fn settings_plugin_icon(
+    ui: &egui::Ui, rect: egui::Rect, id: &str,
+    #[cfg(feature="sdk-js")] navigation_icon: Option<&crate::sdk_spike::local::NavigationIcon>,
+) {
     let painter = ui.painter();
+    #[cfg(feature="sdk-js")]
+    if let Some(icon) = navigation_icon {
+        let [r, g, b] = icon.background();
+        painter.rect_filled(rect, 6.0, Color32::from_rgb(r, g, b));
+        crate::plugin_canvas_ui::draw_navigation_icon(painter, rect, icon.commands(), Color32::WHITE);
+        return;
+    }
     let bg = match id {
         "daozai.notes" => Color32::from_rgb(181, 119, 37),
         "daozai.gold" => Color32::from_rgb(162, 114, 24),
         "daozai.live-pay" => Color32::from_rgb(34, 142, 101),
         "daozai.world-clock" => Color32::from_rgb(57, 126, 175),
-        "daozai.days" => Color32::from_rgb(209, 88, 76),
         _ => Color32::from_rgb(102, 86, 171),
     };
     painter.rect_filled(rect, 6.0, bg);
@@ -1677,7 +1689,6 @@ fn settings_plugin_icon(ui: &egui::Ui, rect: egui::Rect, id: &str) {
             line(at(11.5, 7.5), center);
             line(center, at(14.5, 13.0));
         }
-        "daozai.days" => crate::paint::days_calendar_icon(painter, rect, Color32::WHITE),
         _ => {
             box_outline(at(6.0, 6.0), at(17.0, 17.0));
             line(at(11.5, 9.0), at(11.5, 14.0));
@@ -1713,7 +1724,11 @@ impl App {
         #[cfg(feature="sdk-js")]
         let icon = settings_tab_module(start).and_then(|page|self.plugins.appearance_icon(page,true)).unwrap_or(icon);
         let selected = (start..=end).contains(&self.settings_tab);
-        if settings_sidebar_row(ui, name, icon, row_h, selected, start == SETTINGS_TAB_WIRELESS, None).clicked() && !selected {
+        if settings_sidebar_row(
+            ui, name, icon, row_h, selected, start == SETTINGS_TAB_WIRELESS, None,
+            #[cfg(feature="sdk-js")]
+            None,
+        ).clicked() && !selected {
             self.settings_tab = start;
             #[cfg(feature="sdk-js")]
             { self.settings_plugin = None; }
@@ -1846,7 +1861,10 @@ impl App {
                                         && self.settings_plugin.as_ref() == Some(id);
                                     let icon = egui::include_image!("../assets/settings-icons/system/shelf.svg");
                                     let response = ui.push_id(("plugin-settings-sidebar", id), |ui| {
-                                        settings_sidebar_row(ui, name, icon, row_h, selected, false, Some(id)).on_hover_text(name)
+                                        settings_sidebar_row(
+                                            ui, name, icon, row_h, selected, false, Some(id),
+                                            self.plugins.navigation_icon(id),
+                                        ).on_hover_text(name)
                                     }).inner;
                                     if selected && focus_requested && !ui.clip_rect().contains_rect(response.rect) {
                                         response.scroll_to_me(Some(egui::Align::Center));
