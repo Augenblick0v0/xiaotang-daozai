@@ -1119,6 +1119,65 @@ fn market_names_the_preview_channel_with_or_without_a_local_catalog() -> Result<
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("daozai-market-toolbar-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let catalog = dir.join("catalog.json");
+    let entries = [
+        ("example.appearance", "外观样例", "appearance"),
+        ("example.pages", "页面样例", "pages"),
+        ("example.status", "功能样例", "status"),
+        ("example.calendar", "日程样例", "calendar"),
+        ("example.tasks", "待办样例", "tasks"),
+        ("example.quota", "额度样例", "quota"),
+        ("example.wireless", "无线样例", "wireless"),
+    ]
+    .map(|(id, name, owner)| {
+        serde_json::json!({
+            "id": id, "name": name, "author": "示例作者", "version": "1.0.0",
+            "owner": owner, "size": 1, "sha256": "0".repeat(64),
+        })
+    });
+    fs::write(&catalog, serde_json::to_vec(&serde_json::json!({
+        "format": 1, "plugins": entries,
+    }))?)?;
+
+    let mut host = LocalPlugins::open(dir.join("installed"));
+    host.set_market_catalog(&catalog)?;
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let size = egui::vec2(370.0, 800.0);
+    let mut draw = |ui: &mut egui::Ui| {
+        host.market(ui, false);
+    };
+    let _ = frame_in(&ctx, size, vec![], &mut draw);
+    let output = frame_in(&ctx, size, vec![], &mut draw);
+    let bounds = |label| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                let rect = text.visual_bounding_rect();
+                assert!(shape.clip_rect.contains_rect(rect), "{label} 被裁剪");
+                Some(rect)
+            }
+            _ => None,
+        }).unwrap_or_else(|| panic!("找不到 {label}"))
+    };
+    let online = if option_env!("DAOZAI_TEST_BUILD").is_some() { "预览集市" } else { "官方" };
+    let channel_bottom = bounds(online).bottom().max(bounds("本地测试").bottom());
+    for label in ["全部", "外观", "页面管理", "独立功能", "日程", "待办与置物", "AI 额度", "无线设备"] {
+        assert!(bounds(label).top() > channel_bottom, "{label} 与频道工具行重叠");
+    }
+
+    click_in(&ctx, size, "独立功能", &mut draw);
+    let filtered = frame_in(&ctx, size, vec![], &mut draw);
+    assert!(has_text(&filtered, "功能样例"));
+    assert!(!has_text(&filtered, "外观样例"));
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 const WINDOW: egui::Vec2 = egui::vec2(940., 860.);
 
 fn click_in(ctx: &egui::Context, size: egui::Vec2, label: &str, mut draw: impl FnMut(&mut egui::Ui)) {
