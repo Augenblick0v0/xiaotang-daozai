@@ -35,6 +35,8 @@ mod source_https;
 mod source_read;
 #[path = "script_settings.rs"]
 mod script_settings;
+#[path = "settings_info.rs"]
+mod settings_info;
 #[path = "package_data.rs"]
 mod package_data;
 #[cfg(windows)]
@@ -70,7 +72,7 @@ const PAGE_SHORTCUT_ENTRY: &str = "shortcuts.json";
 const SCRIPT_SOURCE_LIMIT: u64 = 256 * 1024;
 const BACKDROP_PERMISSION: &str = "screen.backdrop";
 const SOURCE_PERMISSION: &str = "source.read";
-const API_VERSION: u32 = 1;
+const API_VERSION: u32 = 2;
 const WIRELESS_PLUGIN_ID: &str = "daozai.wireless-receivers";
 #[cfg(windows)]
 const WIRELESS_FEEDBACK_URL: &str = "https://github.com/Renly1994/xiaotang-daozai/issues/267";
@@ -173,6 +175,8 @@ struct Manifest {
     #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
     attribution: Option<source_https::Attribution>,
     settings: Vec<Field>,
+    #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
+    settings_info: Option<Vec<settings_info::Section>>,
     #[serde(default = "default_refresh")]
     refresh_seconds: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -216,6 +220,8 @@ struct Package {
     page_shortcut_colors: OnceLock<BTreeMap<String, [u8; 3]>>,
     #[serde(skip)]
     appearance: OnceLock<appearance_assets::Pack>,
+    #[serde(skip)]
+    settings_info: OnceLock<Vec<settings_info::Rows>>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
@@ -305,6 +311,7 @@ impl Record {
                 && !package.source.trim().is_empty()
                 && package.source.len() as u64 <= manifest.source_limit()
                 && package_data::valid_snapshot(&manifest.data, &package.data)
+                && package.settings_info_rows().is_ok()
                 && (package.canvas_images.is_empty()
                     || manifest.has_capability("status.canvas") && canvas_images::valid_snapshot(&package.canvas_images))
                 && package.validate_page_shortcut_colors().is_ok()
@@ -432,6 +439,10 @@ impl Manifest {
         false
     }
 
+    fn has_settings_content(&self) -> bool {
+        self.has_settings() || self.settings_info.is_some() || self.has_surface(Surface::IslandPinned)
+    }
+
     fn decode(contents: &str) -> Result<Self> {
         #[derive(Deserialize)]
         struct ApiHeader {
@@ -523,7 +534,7 @@ impl Manifest {
         let m = self;
         if !valid_id(&m.id)
             || !(60..=86400).contains(&m.refresh_seconds)
-            || m.api != API_VERSION
+            || !(1..=API_VERSION).contains(&m.api)
             || m.data_version != 1
             || m.name.trim().is_empty()
             || m.name.chars().count() > 80
@@ -556,6 +567,7 @@ impl Manifest {
         {
             return Err(fail("只有脚本插件可声明时区与包根目录中的 JSON 数据文件"));
         }
+        settings_info::validate(m)?;
         if let Some(layout) = &m.status_layout {
             if !m.is_status_page() {
                 return Err(fail("statusLayout 只适用于声明了 status.page 的插件"));
@@ -737,6 +749,16 @@ fn validate_code_free_files(
 }
 
 impl Package {
+    fn settings_info_rows(&self) -> Result<&[settings_info::Rows]> {
+        let Some(sections) = &self.manifest.settings_info else {
+            return Ok(&[]);
+        };
+        if self.settings_info.get().is_none() {
+            let _ = self.settings_info.set(settings_info::resolve(self, sections)?);
+        }
+        Ok(self.settings_info.get().unwrap())
+    }
+
     #[cfg(windows)]
     fn wireless_table(&self) -> Result<crate::bt::compat::Package> {
         let table = crate::bt::compat::Package::parse(self.source.as_bytes()).map_err(fail)?;
@@ -762,6 +784,7 @@ impl Package {
         let data = package_data::read_data(&manifest.data, |name| package_data::read_file(&base, name))?;
         let mut package = Self::from_entry(manifest, source, cover)?;
         package.data = data;
+        package.settings_info_rows()?;
         let manifest = &package.manifest;
         if manifest.is_material() || manifest.appearance_kind().is_some() {
             if path.file_name().and_then(|name| name.to_str()) != Some("plugin.json") {
@@ -795,6 +818,7 @@ impl Package {
             font_assets: BTreeMap::new(),
             page_shortcut_colors: OnceLock::new(),
             appearance: OnceLock::new(),
+            settings_info: OnceLock::new(),
         };
         package.validate_page_shortcut_colors()?;
         package.validate_appearance()?;

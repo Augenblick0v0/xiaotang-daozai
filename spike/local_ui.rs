@@ -640,8 +640,7 @@ fn owner_settings_tab(owner: &str) -> usize {
 
 fn standalone_settings_page(manifest: &Manifest) -> bool {
     manifest.owner == "status" && manifest.is_status_page()
-        && (manifest.has_settings() || manifest.has_surface(Surface::IslandPinned)
-            || manifest.source_kind().is_some())
+        && (manifest.has_settings_content() || manifest.source_kind().is_some())
 }
 
 // 官方面板按实际用途分组。其他清单字段保持原来的显示顺序。
@@ -805,9 +804,10 @@ impl LocalPlugins {
             toggle = plugin_setting_switch_row(
                 ui, WIRELESS_PLUGIN_ID, "启用兼容包", &version, enabled, true,
             );
-            egui::CollapsingHeader::new(egui::RichText::new("兼容接收器").size(12.5))
-                .id_salt("wireless-compat-receivers")
-                .show(ui, |ui| {
+            if package.manifest.settings_info.is_some() {
+                settings_info::show(ui, package);
+            } else {
+                settings_info::folding_section(ui, "兼容接收器", true, |ui| {
                     let Ok(table) = package.wireless_table() else {
                         settings_hint(ui, "无法读取兼容接收器名单");
                         return;
@@ -817,19 +817,11 @@ impl LocalPlugins {
                         ui,
                         &format!("此包补充识别 {} 个 2.4G USB 接收器，可按 USB ID 核对。", receivers.len()),
                     );
-                    egui::Grid::new("wireless-compat-receiver-list")
-                        .num_columns(2)
-                        .min_row_height(18.0)
-                        .max_col_width((ui.available_width() - 90.0).max(100.0))
-                        .spacing([16.0, 6.0])
-                        .show(ui, |ui| {
-                            for ((vid, pid), name) in receivers {
-                                ui.add(egui::Label::new(egui::RichText::new(name).size(12.5)).wrap());
-                                settings_hint(ui, &format!("{vid:04X}:{pid:04X}"));
-                                ui.end_row();
-                            }
-                        });
+                    settings_info::draw_rows(ui, true, receivers.map(|((vid, pid), name)| {
+                        (name, format!("{vid:04X}:{pid:04X}"))
+                    }));
                 });
+            }
             ui.hyperlink_to("反馈设备适配", WIRELESS_FEEDBACK_URL);
             if let Some(error) = ui.data(|data| data.get_temp::<Option<String>>(error_id).flatten()) {
                 settings_hint(ui, &error);
@@ -858,7 +850,7 @@ impl LocalPlugins {
         let (id, body) = cards.nth(self.card_index).unwrap();
         c.fill(42., 130., 335., 40., 9., theme::CARD);
         let manifest = &self.records[id].package.as_ref().unwrap().manifest;
-        let has_settings = manifest.has_settings() || manifest.has_surface(Surface::IslandPinned);
+        let has_settings = manifest.has_settings_content();
         c.text(
             52.,
             145.,
@@ -1199,7 +1191,7 @@ impl LocalPlugins {
             "pages" | "wireless" | "appearance" => true,
             _ => tasks_on,
         };
-        let has_settings = manifest.has_settings() || manifest.has_surface(Surface::IslandPinned);
+        let has_settings = manifest.has_settings_content();
         #[cfg(windows)]
         let has_source = manifest.source_kind().is_some();
         let key = egui::Id::new(("installed", &r.origin, id, &manifest.version));
@@ -2013,8 +2005,7 @@ impl LocalPlugins {
     pub(crate) fn settings_destination(&mut self, id: &str) -> Option<usize> {
         let record = self.records.get(id)?;
         let manifest = &record.package.as_ref()?.manifest;
-        self.focus = (record.enabled
-            && (manifest.has_settings() || manifest.has_surface(Surface::IslandPinned)))
+        self.focus = (record.enabled && manifest.has_settings_content())
             .then(|| id.to_owned());
         (record.enabled || manifest.owner != "status").then(|| owner_settings_tab(&manifest.owner))
     }
@@ -2145,8 +2136,7 @@ impl LocalPlugins {
             .filter(|(_, r)| {
                 r.enabled
                     && r.package.as_ref().is_some_and(|p| {
-                        p.manifest.owner == owner
-                            && (p.manifest.has_settings() || p.manifest.has_surface(Surface::IslandPinned))
+                        p.manifest.owner == owner && p.manifest.has_settings_content()
                     })
             })
             .map(|(id, _)| id.clone())
@@ -2224,7 +2214,8 @@ impl LocalPlugins {
 
     fn settings_form(&mut self, ui: &mut egui::Ui, id: &str) {
         let record = &self.records[id];
-        let manifest = &record.package.as_ref().unwrap().manifest;
+        let package = record.package.as_ref().unwrap();
+        let manifest = &package.manifest;
         let has_settings = manifest.has_settings();
         let supports_pinned = self.pinned_name(id).is_some();
         let standalone = standalone_settings_page(manifest);
@@ -2262,6 +2253,9 @@ impl LocalPlugins {
                     _ => {}
                 }
             });
+        }
+        if manifest.settings_info.is_some() {
+            settings_card(ui, |ui| settings_info::show(ui, package));
         }
         #[cfg(windows)]
         if record.source_kind().is_some() {

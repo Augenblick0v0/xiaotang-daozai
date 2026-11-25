@@ -230,6 +230,55 @@ fn storage_limit_error_is_visible_in_local_plugin_details() -> Result<()> {
 }
 
 #[test]
+fn status_plugin_settings_info_has_a_page_without_a_save_button() -> Result<()> {
+    const ID: &str = "example.read-only-status";
+    const NAME: &str = "模拟只读状态详情";
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-read-only-settings-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir)?;
+    let manifest = dir.join("plugin.json");
+    fs::write(&manifest, serde_json::to_vec(&json!({
+        "id": ID, "name": NAME, "author": "岛仔", "version": "1.0.0", "api": 2,
+        "runtime": "js", "entry": "main.js", "cover": "cover.png", "owner": "status",
+        "capabilities": ["status.page"], "dataVersion": 1, "permissions": {}, "settings": [],
+        "data": ["info.json"],
+        "settingsInfo": [{
+            "title": "兼容名单",
+            "collapsed": false,
+            "source": {"file": "info.json"},
+            "labelField": "name",
+            "valueFields": ["state"]
+        }]
+    }))?)?;
+    fs::write(dir.join("main.js"), "function refresh() { return {status: null}; }")?;
+    fs::write(dir.join("cover.png"), include_bytes!("examples/payday/cover.png"))?;
+    fs::write(dir.join("info.json"), r#"[{"name": "键盘", "state": "已支持"}]"#)?;
+
+    let mut host = LocalPlugins::open(dir.join("installed"));
+    host.install(&manifest)?;
+    assert!(host.standalone_settings_pages().next().is_none());
+    host.enable(ID, true)?;
+    assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
+
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let settings = frame(&ctx, vec![], |ui| host.standalone_settings(ui, ID));
+    for label in ["兼容名单", "键盘", "已支持"] {
+        assert!(has_text(&settings, label), "只读设置页缺少 {label}");
+    }
+    assert!(!has_text(&settings, "保存设置"));
+
+    drop(host);
+    let _ = fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn status_page_management_opens_and_switches_independently() -> Result<()> {
     const ID: &str = "example.status-management";
     const NAME: &str = "模拟状态详情";

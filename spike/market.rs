@@ -631,6 +631,7 @@ fn decode_zip(raw: &[u8], allow_material: bool) -> Result<Package> {
     })?;
     let mut package = Package::from_entry(manifest, source, cover)?;
     package.data = data;
+    package.settings_info_rows()?;
     package.canvas_images = super::canvas_images::decode_all(images, |name, remaining| {
         zip_bytes(&mut zip, name, remaining)
     })?;
