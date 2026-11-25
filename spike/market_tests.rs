@@ -76,8 +76,6 @@ fn navigation_icon_survives_local_install_market_zip_and_restart() -> Result<()>
     let archive = fixture.0.join("bundle.zip");
     let index = fixture.0.join("catalog.json");
     pack(&manifest, &archive)?;
-    let package = decode_zip(&fs::read(&archive)?)?;
-    assert_eq!(serde_json::to_value(&package.manifest)?["navigationIcon"], declaration);
     submit(&archive, &index)?;
 
     let storage = fixture.0.join("market-install");
@@ -91,6 +89,8 @@ fn navigation_icon_survives_local_install_market_zip_and_restart() -> Result<()>
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(host.navigation_icon(ID).unwrap().commands(), commands);
+    let installed = &host.records[ID].package.as_ref().unwrap().manifest;
+    assert_eq!(serde_json::to_value(installed)?["navigationIcon"], declaration);
     let reopened = LocalPlugins::open(storage);
     assert_eq!(reopened.navigation_icon(ID).unwrap().background(), [196, 88, 72]);
     assert_eq!(reopened.navigation_icon(ID).unwrap().commands(), commands);
