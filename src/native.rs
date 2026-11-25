@@ -713,10 +713,18 @@ impl Window {
             let mut current=RECT::default();
             if GetWindowRect(self.hwnd,&mut current).is_err(){return false;}
             let moved=(current.left,current.top)!=(x,y);
-            let resized=(current.right-current.left,current.bottom-current.top)!=(w,h);
+            let old_size=(current.right-current.left,current.bottom-current.top);
+            let resized=old_size!=(w,h);
             if moved||resized {
                 let flags=SWP_NOACTIVATE|SWP_NOZORDER|if resized{SET_WINDOW_POS_FLAGS(0)}else{SWP_NOSIZE};
                 if SetWindowPos(self.hwnd,None,x,y,w,h,flags).is_err(){return false;}
+                if !dock.is_side() && offset == 0.0 && self.crop.applied.is_none()
+                    && w > old_size.0 && h == old_size.1 && current.top == y
+                    && ((current.left - x) - (w - old_size.0) / 2).abs() <= 1 {
+                    if let Layering::Active(layered) = &mut self.layering {
+                        layered.keep_frame_position_after_widening(x - current.left);
+                    }
+                }
             }
             self.crop.canvas_changed|=self.crop.full!=Some(full) && self.crop.applied.is_some();
             self.crop.full=Some(full);
