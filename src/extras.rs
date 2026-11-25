@@ -1645,6 +1645,7 @@ fn settings_plugin_icon(ui: &egui::Ui, rect: egui::Rect, id: &str) {
         "daozai.gold" => Color32::from_rgb(162, 114, 24),
         "daozai.live-pay" => Color32::from_rgb(34, 142, 101),
         "daozai.world-clock" => Color32::from_rgb(57, 126, 175),
+        "daozai.days" => Color32::from_rgb(209, 88, 76),
         _ => Color32::from_rgb(102, 86, 171),
     };
     painter.rect_filled(rect, 6.0, bg);
@@ -1675,6 +1676,17 @@ fn settings_plugin_icon(ui: &egui::Ui, rect: egui::Rect, id: &str) {
             painter.circle_stroke(center, 6.5, stroke);
             line(at(11.5, 7.5), center);
             line(center, at(14.5, 13.0));
+        }
+        "daozai.days" => {
+            painter.add(egui::Shape::closed_line(vec![
+                at(5.5, 6.5), at(17.5, 6.5), at(17.5, 15.0),
+                at(14.0, 18.5), at(5.5, 18.5),
+            ], stroke));
+            line(at(8.5, 4.5), at(8.5, 8.0));
+            line(at(14.5, 4.5), at(14.5, 8.0));
+            line(at(5.5, 10.0), at(17.5, 10.0));
+            line(at(14.0, 18.5), at(14.0, 15.0));
+            line(at(14.0, 15.0), at(17.5, 15.0));
         }
         _ => {
             box_outline(at(6.0, 6.0), at(17.0, 17.0));

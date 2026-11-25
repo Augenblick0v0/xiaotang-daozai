@@ -368,6 +368,68 @@ fn days_settings_start_collapsed_and_open_for_direct_navigation() -> Result<()> 
 }
 
 #[test]
+fn days_standalone_settings_switch_persists_without_the_tasks_page() -> Result<()> {
+    const ID: &str = "daozai.days";
+    const NAME: &str = "我的日子";
+    let dir = std::env::temp_dir().join(format!("daozai-days-standalone-{}", std::process::id()));
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json"))?;
+    let mut record = host.records["example.payday"].clone();
+    let package = record.package.as_mut().unwrap();
+    package.manifest.id = ID.into();
+    package.manifest.name = NAME.into();
+    package.manifest.owner = "status".into();
+    package.manifest.capabilities = vec!["status.page".into(), "settings".into()];
+    package.source = "function refresh() { return {status: null}; }".into();
+    host.put(ID, record)?;
+    host.enable(ID, true)?;
+    host.tick_features(true, false, false, "2026-11-25");
+    host.tick_features(false, false, false, "2026-11-25");
+    assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
+    assert_eq!(host.status_pages().next(), Some((ID, NAME)));
+    assert!(!host.has_card());
+
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let tasks = frame(&ctx, vec![], |ui| host.settings(ui, "tasks", true));
+    assert!(!has_text(&tasks, NAME));
+    let settings = frame(&ctx, vec![], |ui| host.standalone_settings(ui, ID));
+    assert!(has_text(&settings, "启用我的日子"));
+    assert!(has_text(&settings, "插件"));
+    host.drafts.get_mut(ID).unwrap().insert("title".into(), "未保存的日子".into());
+    let switch = ctx
+        .read_response(egui::Id::new(("settings-plugin-switch", "daozai.days:status-page")))
+        .expect("我的日子独立开关")
+        .rect
+        .center();
+    click_at(&ctx, switch, |ui| host.standalone_settings(ui, ID));
+    assert!(host.records[ID].enabled);
+    assert!(host.status_pages().next().is_none());
+    assert_eq!(host.drafts[ID]["title"], "未保存的日子");
+    drop(host);
+
+    let mut host = LocalPlugins::open(dir.clone());
+    assert_eq!(host.independent_status_page_preferences().next(), Some((ID, NAME, true, false)));
+    assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
+    let pages = frame(&ctx, vec![], |ui| {
+        let _ = host.status_page_settings(ui);
+    });
+    assert!(!has_text(&pages, "打开"));
+    let management_switch = ctx
+        .read_response(egui::Id::new(("settings-plugin-switch", ID)))
+        .expect("页面管理的独立开关")
+        .rect
+        .center();
+    click_at(&ctx, management_switch, |ui| {
+        let _ = host.status_page_settings(ui);
+    });
+    assert_eq!(host.status_pages().next(), Some((ID, NAME)));
+    drop(host);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn management_buttons_jump_disable_and_confirm_uninstall() -> Result<()> {
     let dir = std::env::temp_dir().join(format!(
         "daozai-manage-{}-{}",
