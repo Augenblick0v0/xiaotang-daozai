@@ -38,7 +38,20 @@ fn official_index_path(channel: &str) -> String {
 
 #[cfg(not(test))]
 pub(super) fn official_index_url() -> Result<Url> {
-    let channel = if IS_PREVIEW_BUILD { "preview" } else { "stable" };
+    if IS_PREVIEW_BUILD {
+        index_url("preview")
+    } else {
+        stable_index_url()
+    }
+}
+
+#[cfg(not(test))]
+pub(super) fn stable_index_url() -> Result<Url> {
+    index_url("stable")
+}
+
+#[cfg(not(test))]
+fn index_url(channel: &str) -> Result<Url> {
     Ok(Url::parse(&format!(
         "https://gitee.com{}?ref=master",
         official_index_path(channel)
@@ -50,8 +63,8 @@ fn allows_market_material(index: Option<&Url>, preview_build: bool, entry: &Entr
         if !is_https_host(index, "gitee.com") || index.query() != Some("ref=master") {
             return false;
         }
-        if preview_build {
-            return index.path() == official_index_path("preview");
+        if index.path() == official_index_path("preview") {
+            return preview_build;
         }
         // 正式集市只接受验收过的液态玻璃包。下载后仍须校验实际文件的大小与哈希。
         index.path() == official_index_path("stable")

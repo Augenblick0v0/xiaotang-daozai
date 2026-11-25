@@ -63,7 +63,7 @@ enum Response {
 pub(super) struct MarketMetrics {
     endpoint: Option<Url>,
     channel: &'static str,
-    journal_path: PathBuf,
+    journal_path: Option<PathBuf>,
     journal: Journal,
     stats_path: PathBuf,
     stats: Option<Stats>,
@@ -76,7 +76,12 @@ pub(super) struct MarketMetrics {
 impl MarketMetrics {
     #[cfg(test)]
     pub(super) fn for_test(dir: &Path, endpoint: Url) -> Self {
-        Self::with_endpoint(dir, Some(endpoint), "preview", "preview-test")
+        Self::with_endpoint(dir, Some(endpoint), "preview", "preview-test", true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_stable_view_test(dir: &Path, endpoint: Url) -> Self {
+        Self::with_endpoint(dir, Some(endpoint), "stable", "stable-browse", false)
     }
 
     pub(super) fn open(dir: &Path) -> Self {
@@ -96,25 +101,36 @@ impl MarketMetrics {
                             || matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback()))
                 })
             {
-                return Self::with_endpoint(dir, Some(endpoint), channel, "preview-test");
+                return Self::with_endpoint(dir, Some(endpoint), channel, "preview-test", true);
             }
         }
         #[cfg(not(test))]
         let endpoint = Some(Url::parse(METRICS_URL).expect("集市统计地址有效"));
         #[cfg(test)]
         let endpoint = None;
-        Self::with_endpoint(dir, endpoint, channel, channel)
+        Self::with_endpoint(dir, endpoint, channel, channel, true)
+    }
+
+    pub(super) fn open_stable_view(dir: &Path) -> Self {
+        #[cfg(not(test))]
+        let endpoint = Some(Url::parse(METRICS_URL).expect("集市统计地址有效"));
+        #[cfg(test)]
+        let endpoint = None;
+        Self::with_endpoint(dir, endpoint, "stable", "stable-browse", false)
     }
 
     fn with_endpoint(
         dir: &Path,
         endpoint: Option<Url>,
         channel: &'static str,
-        journal_name: &str,
+        file_suffix: &str,
+        accepts_events: bool,
     ) -> Self {
-        let journal_path = dir.join(format!("market-metrics-{journal_name}.json"));
-        let journal = bounded(&journal_path, JOURNAL_LIMIT)
-            .ok()
+        let journal_path =
+            accepts_events.then(|| dir.join(format!("market-metrics-{file_suffix}.json")));
+        let journal = journal_path
+            .as_deref()
+            .and_then(|path| bounded(path, JOURNAL_LIMIT).ok())
             .and_then(|contents| serde_json::from_str::<Journal>(&contents).ok())
             .filter(|journal| {
                 journal.pending.len() <= QUEUE_LIMIT
@@ -126,7 +142,7 @@ impl MarketMetrics {
                     && journal.favorites.iter().all(|id| valid_id(id))
             })
             .unwrap_or_default();
-        let stats_path = dir.join(format!("market-stats-{journal_name}.json"));
+        let stats_path = dir.join(format!("market-stats-{file_suffix}.json"));
         let stats = bounded(&stats_path, STATS_LIMIT)
             .ok()
             .and_then(|contents| serde_json::from_str(&contents).ok());
@@ -172,7 +188,7 @@ impl MarketMetrics {
     }
 
     pub(super) fn record_download(&mut self, id: &str, version: String) {
-        if self.endpoint.is_none() {
+        if self.endpoint.is_none() || self.journal_path.is_none() {
             return;
         }
         let mut journal = self.journal.clone();
@@ -186,7 +202,7 @@ impl MarketMetrics {
         local: &BTreeMap<String, String>,
         official_ids: impl Iterator<Item = &'a str>,
     ) {
-        if self.endpoint.is_none() {
+        if self.endpoint.is_none() || self.journal_path.is_none() {
             return;
         }
         let changes = self
@@ -218,11 +234,14 @@ impl MarketMetrics {
     }
 
     fn save(&mut self, journal: Journal) -> bool {
+        let Some(path) = &self.journal_path else {
+            return false;
+        };
         let Ok(contents) = serde_json::to_vec(&journal) else {
             return false;
         };
         if contents.len() as u64 > JOURNAL_LIMIT
-            || crate::model::atomic_write(&self.journal_path, &contents).is_err()
+            || crate::model::atomic_write(path, &contents).is_err()
         {
             return false;
         }
@@ -260,7 +279,7 @@ impl MarketMetrics {
         if self.job.is_some() {
             return advanced;
         }
-        let size = if now >= self.next_send {
+        let size = if self.journal_path.is_some() && now >= self.next_send {
             self.journal.pending.len().min(self.batch_limit)
         } else {
             0
@@ -399,8 +418,13 @@ pub(super) mod tests {
                 }
             }
         });
-        let mut metrics =
-            MarketMetrics::with_endpoint(&dir.0, Some(endpoint.clone()), "preview", "preview");
+        let mut metrics = MarketMetrics::with_endpoint(
+            &dir.0,
+            Some(endpoint.clone()),
+            "preview",
+            "preview",
+            true,
+        );
         metrics.record_download(ID, "1.0.1".into());
         metrics.poll();
         wait_for_job(&mut metrics);
@@ -409,7 +433,7 @@ pub(super) mod tests {
         drop(metrics);
 
         let mut metrics =
-            MarketMetrics::with_endpoint(&dir.0, Some(endpoint), "preview", "preview");
+            MarketMetrics::with_endpoint(&dir.0, Some(endpoint), "preview", "preview", true);
         metrics.poll();
         wait_for_job(&mut metrics);
         assert_eq!(
@@ -421,7 +445,7 @@ pub(super) mod tests {
         );
         assert_eq!(metrics.counts("absent.plugin"), None);
         assert!(metrics.journal.pending.is_empty());
-        let stable = MarketMetrics::with_endpoint(&dir.0, None, "stable", "stable");
+        let stable = MarketMetrics::with_endpoint(&dir.0, None, "stable", "stable", true);
         assert!(stable.journal.installation_id.is_empty());
         server.join().unwrap();
     }
@@ -430,8 +454,13 @@ pub(super) mod tests {
     fn imports_existing_official_favorites_once_and_queues_removal_after_restart() {
         let dir = DataDir::new();
         let endpoint = Url::parse("http://127.0.0.1").unwrap();
-        let mut metrics =
-            MarketMetrics::with_endpoint(&dir.0, Some(endpoint.clone()), "preview", "preview");
+        let mut metrics = MarketMetrics::with_endpoint(
+            &dir.0,
+            Some(endpoint.clone()),
+            "preview",
+            "preview",
+            true,
+        );
         let local = BTreeMap::from([
             (ID.into(), "发薪倒计时".into()),
             ("dev.local".into(), "本地插件".into()),
@@ -440,7 +469,7 @@ pub(super) mod tests {
         drop(metrics);
 
         let mut metrics =
-            MarketMetrics::with_endpoint(&dir.0, Some(endpoint), "preview", "preview");
+            MarketMetrics::with_endpoint(&dir.0, Some(endpoint), "preview", "preview", true);
         metrics.sync_favorites(&local, [ID].into_iter());
         assert_eq!(metrics.journal.pending.len(), 1);
         metrics.sync_favorites(&BTreeMap::new(), std::iter::empty());
@@ -459,6 +488,60 @@ pub(super) mod tests {
             metrics.journal.pending[1].action,
             Action::Favorite { saved: false }
         ));
+    }
+
+    #[test]
+    fn stable_browse_refreshes_its_snapshot_without_submitting_events() {
+        let dir = DataDir::new();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = mock_endpoint(&listener);
+        let mut stable =
+            MarketMetrics::with_endpoint(&dir.0, Some(endpoint.clone()), "stable", "stable", true);
+        stable.record_download(ID, "1.0.1".into());
+        let journal_path = dir.0.join("market-metrics-stable.json");
+        let journal = fs::read(&journal_path).unwrap();
+        let browse_journal_path = dir.0.join("market-metrics-stable-browse.json");
+        fs::write(&browse_journal_path, &journal).unwrap();
+        let cached = r#"{"plugins":{"example.payday":{"downloads":5,"favorites":0}}}"#;
+        fs::write(dir.0.join("market-stats-stable-browse.json"), cached).unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let (request, body) = next_request(&mut socket);
+            assert_eq!(request, "GET /v1/stats?channel=stable HTTP/1.1\r\n");
+            assert!(body.is_null());
+            let body = r#"{"plugins":{"example.payday":{"downloads":14,"favorites":1}}}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+
+        let mut browse =
+            MarketMetrics::with_endpoint(&dir.0, Some(endpoint), "stable", "stable-browse", false);
+        assert_eq!(browse.counts(ID).unwrap().downloads, 5);
+        browse.record_download(ID, "1.0.1".into());
+        browse.sync_favorites(
+            &BTreeMap::from([(ID.into(), "发薪倒计时".into())]),
+            [ID].into_iter(),
+        );
+        assert!(browse.journal.pending.is_empty());
+        assert!(!browse.busy());
+        browse.request_refresh(true);
+        browse.poll();
+        wait_for_job(&mut browse);
+        server.join().unwrap();
+
+        assert_eq!(browse.counts(ID).unwrap().downloads, 14);
+        assert_eq!(
+            MarketMetrics::open_stable_view(&dir.0).counts(ID),
+            browse.counts(ID)
+        );
+        assert_eq!(fs::read(journal_path).unwrap(), journal);
+        assert_eq!(fs::read(browse_journal_path).unwrap(), journal);
+        assert!(!dir.0.join("market-stats-stable.json").exists());
     }
 }
 

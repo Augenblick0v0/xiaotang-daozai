@@ -4,8 +4,8 @@ fn detail_id() -> egui::Id {
     egui::Id::new("plugin-market-details")
 }
 
-fn filter_id() -> egui::Id {
-    egui::Id::new("plugin-market-filter")
+fn filter_id(view: MarketView) -> egui::Id {
+    egui::Id::new(("plugin-market-filter", view))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,12 +58,12 @@ pub(super) fn close_detail(ui: &egui::Ui) {
     ui.data_mut(|data| data.remove::<String>(detail_id()));
 }
 
-/// 集市切换的结果：留在原处、去「已安装」，或切换官方与本地测试目录。
+/// 集市切换的结果：留在原处、去「已安装」，或切换集市来源。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MarketNav {
     Stay,
     Mine,
-    Source { official: bool },
+    Source(MarketView),
 }
 
 fn market_frame(ui: &egui::Ui) -> egui::Frame {
@@ -289,18 +289,18 @@ type AvatarTextures = std::collections::VecDeque<(egui::Id, Option<egui::Texture
 
 impl LocalPlugins {
     /// 集市页包含目录、排序、分类和插件卡片。
-    pub(super) fn market(&mut self, ui: &mut egui::Ui, official: bool) -> MarketNav {
-        if official {
-            self.ensure_official_catalog();
-            if let Some(delay) = self.market_stats_repaint_delay() {
-                ui.ctx().request_repaint_after(delay);
-            }
+    pub(super) fn market(&mut self, ui: &mut egui::Ui, view: MarketView) -> MarketNav {
+        let _ = self.load_market_view(view, false);
+        if let Some(delay) = self.market_view_repaint_delay(view) {
+            ui.ctx().request_repaint_after(delay);
         }
+        let online = view.is_online();
+        let show_favorites = online && !view.is_read_only();
         let busy = self.market_busy();
-        let syncing = official && self.official_catalog_busy();
-        let catalog = self.market_catalog(official);
-        let failure = if official && !syncing {
-            self.official_catalog_error().map(str::to_owned)
+        let syncing = self.market_view_syncing(view);
+        let catalog = self.market_view_catalog(view);
+        let failure = if !syncing {
+            self.market_view_error(view).map(str::to_owned)
         } else {
             None
         };
@@ -321,18 +321,18 @@ impl LocalPlugins {
             .copied()
             .collect();
         let mut filter = ui
-            .data(|data| data.get_temp::<String>(filter_id()))
+            .data(|data| data.get_temp::<String>(filter_id(view)))
             .filter(|filter| {
-                (filter == "favorites" && official) || owners.iter().any(|(key, _)| key == filter)
+                (filter == "favorites" && show_favorites) || owners.iter().any(|(key, _)| key == filter)
             })
             .unwrap_or_else(|| "all".to_owned());
-        let sort_id = egui::Id::new(("plugin-market-sort", official));
+        let sort_id = egui::Id::new(("plugin-market-sort", view));
         let mut order = ui.data(|data| data.get_temp::<MarketSort>(sort_id)).unwrap_or(
-            if official { MarketSort::Downloads } else { MarketSort::Latest },
+            if online { MarketSort::Downloads } else { MarketSort::Latest },
         );
         let mut nav = MarketNav::Stay;
 
-        if official {
+        if online {
             if plugin_guide_ui::guide_banner(ui) {
                 close_detail(ui);
                 plugin_guide_ui::open_guide(ui);
@@ -341,24 +341,35 @@ impl LocalPlugins {
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let preview_build = market::IS_PREVIEW_BUILD;
-            let online = if preview_build { "预览集市" } else { "官方" };
-            if has_test {
-                let options = [online.to_owned(), "本地测试".to_owned()];
-                if let Some(index) = segmented(ui, "plugin-market-source", &options, usize::from(!official), &[false, false], 12.0) {
-                    nav = MarketNav::Source { official: index == 0 };
+            let preview_build = self.has_stable_market_view();
+            if preview_build || has_test {
+                let primary = if preview_build { "预览集市" } else { "官方" };
+                let (views, labels): (Vec<_>, Vec<_>) = [
+                    (MarketView::Online, primary),
+                    (MarketView::Stable, "正式集市"),
+                    (MarketView::Local, "本地测试"),
+                ]
+                .into_iter()
+                .filter(|(source, _)| match source {
+                    MarketView::Online => true,
+                    MarketView::Stable => preview_build,
+                    MarketView::Local => has_test,
+                })
+                .map(|(source, label)| (source, label.to_owned()))
+                .unzip();
+                let selected = views.iter().position(|source| *source == view).unwrap_or_default();
+                if let Some(index) = segmented(ui, "plugin-market-source", &labels, selected, &[], 12.0) {
+                    nav = MarketNav::Source(views[index]);
                 }
-            } else if official && preview_build {
-                ui.label(egui::RichText::new(online).strong());
             }
             if refresh_button(ui, !busy && !syncing, syncing, failure.as_deref()).clicked() {
                 forget_covers(ui);
-                ui.data_mut(|data| {
-                    data.remove::<AvatarTextures>(egui::Id::new((AVATAR_TEXTURES, official)));
-                });
-                if official {
-                    self.refresh_official_catalog();
-                } else if let Err(error) = self.refresh_market_catalog() {
+                if let Some(catalog) = &catalog {
+                    ui.data_mut(|data| {
+                        data.remove::<AvatarTextures>(egui::Id::new((AVATAR_TEXTURES, &catalog.path)));
+                    });
+                }
+                if let Err(error) = self.load_market_view(view, true) {
                     self.notice = error.to_string();
                 }
             }
@@ -371,17 +382,20 @@ impl LocalPlugins {
                 })
                 .response
                 .on_hover_text("排序方式");
+            if view.is_read_only() {
+                settings_hint(ui, "仅浏览");
+            }
         });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            if !official {
+            if !online {
                 ui.label(egui::RichText::new("本地测试集市").strong());
             }
             if chip(ui, "全部", filter == "all").clicked() {
                 filter = "all".to_owned();
             }
-            if official
+            if show_favorites
                 && chip(ui, &format!("收藏 {favorites_count}"), filter == "favorites").clicked()
             {
                 filter = "favorites".to_owned();
@@ -394,7 +408,7 @@ impl LocalPlugins {
         });
         let favorites = filter == "favorites";
         ui.data_mut(|data| {
-            data.insert_temp(filter_id(), filter.clone());
+            data.insert_temp(filter_id(view), filter.clone());
             data.insert_temp(sort_id, order);
         });
         if nav != MarketNav::Stay {
@@ -432,11 +446,7 @@ impl LocalPlugins {
                 })
                 .collect();
             sort_entries(&mut entries, order, |id| {
-                if official {
-                    self.market_counts(id).map(|counts| counts.downloads)
-                } else {
-                    None
-                }
+                self.market_view_counts(view, id).map(|counts| counts.downloads)
             });
             if entries.is_empty() && !favorites {
                 settings_card(ui, |ui| {
@@ -453,7 +463,7 @@ impl LocalPlugins {
             for row in entries.chunks(columns) {
                 ui.columns(columns, |cells| {
                     for (ui, &entry) in cells.iter_mut().zip(row) {
-                        if ui.push_id(&entry.id, |ui| self.market_card(ui, catalog, entry)).inner {
+                        if ui.push_id((view, &entry.id), |ui| self.market_card(ui, catalog, entry, view)).inner {
                             nav = MarketNav::Mine;
                         }
                     }
@@ -495,7 +505,7 @@ impl LocalPlugins {
                 });
             }
         }
-        if self.detail_drawer(ui, official) {
+        if self.detail_drawer(ui, view) {
             nav = MarketNav::Mine;
         }
         if nav == MarketNav::Mine {
@@ -537,7 +547,7 @@ impl LocalPlugins {
         }
         let official = catalog.is_official();
         let texture = entry.avatar_name().and_then(|filename| {
-            let cache_id = egui::Id::new((AVATAR_TEXTURES, official));
+            let cache_id = egui::Id::new((AVATAR_TEXTURES, &catalog.path));
             let key = egui::Id::new((&catalog.path, filename));
             if let Some(texture) = ui.data_mut(|data| {
                 let cache = data.get_temp_mut_or_default::<AvatarTextures>(cache_id);
@@ -621,6 +631,7 @@ impl LocalPlugins {
         ui: &mut egui::Ui,
         catalog: &Arc<market::Catalog>,
         entry: &market::Entry,
+        view: MarketView,
     ) -> bool {
         let hover_id = ui.id().with("card-hover");
         let was_hovered = ui.data(|data| data.get_temp::<bool>(hover_id)).unwrap_or(false);
@@ -713,12 +724,15 @@ impl LocalPlugins {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             if catalog.is_official() {
-                                let downloads = self.market_counts(&entry.id).map(|counts| counts.downloads);
+                                let downloads = self.market_view_counts(view, &entry.id).map(|counts| counts.downloads);
                                 download_count(ui, &compact(downloads))
                                     .on_hover_text(downloads.map_or_else(
                                         || "暂无统计数据".to_owned(),
                                         |count| format!("{count} 次下载"),
                                     ));
+                            }
+                            if view.is_read_only() {
+                                return false;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let manage = self.market_action_button(ui, catalog, entry, cover.inner);
@@ -739,16 +753,21 @@ impl LocalPlugins {
     }
 
     /// 打开中的详情抽屉。集市页和已安装页都用它；返回真表示用户点了「已安装」要去管理。
-    pub(super) fn detail_drawer(&mut self, ui: &mut egui::Ui, official_first: bool) -> bool {
+    pub(super) fn detail_drawer(&mut self, ui: &mut egui::Ui, view: MarketView) -> bool {
         let Some(id) = ui.data(|data| data.get_temp::<String>(detail_id())) else {
             return false;
         };
-        let found = [official_first, !official_first].into_iter().find_map(|official| {
-            let catalog = self.market_catalog(official)?;
+        let fallback = match view {
+            MarketView::Online => Some(MarketView::Local),
+            MarketView::Stable => None,
+            MarketView::Local => Some(MarketView::Online),
+        };
+        let found = std::iter::once(view).chain(fallback).find_map(|view| {
+            let catalog = self.market_view_catalog(view)?;
             let entry = catalog.entries.iter().find(|entry| entry.id == id)?.clone();
-            Some((catalog, entry))
+            Some((catalog, entry, view))
         });
-        let go = self.market_drawer(ui, &id, found);
+        let go = self.market_drawer(ui, &id, found, view);
         if go {
             close_detail(ui);
         }
@@ -760,7 +779,8 @@ impl LocalPlugins {
         &mut self,
         ui: &mut egui::Ui,
         id: &str,
-        found: Option<(Arc<market::Catalog>, market::Entry)>,
+        found: Option<(Arc<market::Catalog>, market::Entry, MarketView)>,
+        view: MarketView,
     ) -> bool {
         let opened = ui
             .data(|data| data.get_temp::<f64>(detail_id().with("opened")))
@@ -779,12 +799,15 @@ impl LocalPlugins {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    if let Some(error) = self.errors.get(id) {
+                    if let Some(error) = self.errors.get(id).filter(|_| !view.is_read_only()) {
                         settings_hint(ui, &format!("刷新失败 · {error}"));
                     }
                     match &found {
-                        Some((catalog, entry)) => {
-                            manage = self.market_details(ui, catalog, entry);
+                        Some((catalog, entry, view)) => {
+                            manage = self.market_details(ui, catalog, entry, *view);
+                        }
+                        None if view.is_read_only() => {
+                            ui.strong("暂时无法查看详情");
                         }
                         None => {
                             if let Some(package) =
@@ -824,6 +847,7 @@ impl LocalPlugins {
         ui: &mut egui::Ui,
         catalog: &Arc<market::Catalog>,
         entry: &market::Entry,
+        view: MarketView,
     ) -> bool {
         let has_cover = self.market_cover(ui, catalog, entry, egui::CornerRadius::same(9));
         let is_material = if !catalog.allows_material(entry)
@@ -831,7 +855,7 @@ impl LocalPlugins {
         {
             Some(false)
         } else if catalog.is_official() {
-            self.official_cover_is_material(entry)
+            self.official_cover_is_material(catalog, entry)
         } else {
             let key = egui::Id::new(("local-market-material", &catalog.path, &entry.sha256));
             Some(has_cover && ui.data_mut(|data| {
@@ -855,8 +879,8 @@ impl LocalPlugins {
             {
                 meta.push_str(&format!(" · 更新于 {date}"));
             }
-            if catalog.is_official() {
-                let counts = self.market_counts(&entry.id);
+            if view.is_online() {
+                let counts = self.market_view_counts(view, &entry.id);
                 meta.push_str(&format!(
                     " · 下载 {} · 收藏 {}",
                     compact(counts.as_ref().map(|c| c.downloads)),
@@ -915,16 +939,21 @@ impl LocalPlugins {
                     });
                 }
             });
-        if self.market_status(catalog, entry) == MarketStatus::Update {
+        if !view.is_read_only() && self.market_status(catalog, entry) == MarketStatus::Update {
             let package = self.records[&entry.id].package.as_ref().unwrap();
             settings_hint(ui, &format!("已安装 v{}", package.manifest.version));
         }
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            let manage = self.market_action_button(ui, catalog, entry, has_cover);
-            if catalog.is_official() {
-                self.market_favorite_button(ui, entry);
-            }
+            let manage = if view.is_read_only() {
+                false
+            } else {
+                let manage = self.market_action_button(ui, catalog, entry, has_cover);
+                if catalog.is_official() {
+                    self.market_favorite_button(ui, entry);
+                }
+                manage
+            };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if entry.id == WIRELESS_PLUGIN_ID {
                     ui.hyperlink_to("反馈设备适配", WIRELESS_FEEDBACK_URL);

@@ -651,6 +651,7 @@ fn market_buttons_install_and_update_an_existing_sample() -> Result<()> {
 fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<()> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use market_metrics::tests::next_request;
+    use market_state::MarketView;
     use std::{io::Write, net::TcpListener, sync::mpsc, thread};
 
     const ID: &str = "example.payday";
@@ -669,15 +670,17 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     let index_file = dir.join("catalog.json");
     market::pack(&sample, &bundle)?;
     market::submit(&bundle, &index_file)?;
-    let contents = |name: &str| -> Result<Vec<u8>> {
+    let contents = |channel, name: &str| -> Result<Vec<u8>> {
         let bytes = fs::read(dir.join(name))?;
         Ok(serde_json::to_vec(&json!({
-            "type": "file", "path": format!("preview/{name}"), "encoding": "base64",
+            "type": "file", "path": format!("{channel}/{name}"), "encoding": "base64",
             "size": bytes.len(), "content": STANDARD.encode(&bytes)
         }))?)
     };
-    let index_body = contents("catalog.json")?;
-    let zip_body = contents(ZIP)?;
+    let index_body = contents("preview", "catalog.json")?;
+    let zip_body = contents("preview", ZIP)?;
+    let stable_index = contents("stable", "catalog.json")?;
+    let stable_zip = contents("stable", ZIP)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     listener.set_nonblocking(true)?;
@@ -713,6 +716,15 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
                 }
                 "GET /v1/stats?channel=preview HTTP/1.1" => {
                     ("统计 GET", snapshot(downloads, favorites))
+                }
+                "GET /contents/stable/catalog.json?ref=master HTTP/1.1" => {
+                    ("正式目录 GET", stable_index.clone())
+                }
+                "GET /contents/stable/plugin-example.payday-1.0.0.zip?ref=master HTTP/1.1" => {
+                    ("正式 ZIP GET", stable_zip.clone())
+                }
+                "GET /v1/stats?channel=stable HTTP/1.1" => {
+                    ("正式统计 GET", snapshot(14, 3))
                 }
                 "POST /v1/events HTTP/1.1" => {
                     assert_eq!(data["channel"], "preview");
@@ -778,6 +790,19 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
         );
     };
     let click_button = |host: &mut LocalPlugins, label| click(&ctx, label, |ui| draw(host, ui));
+    let close_drawer = |host: &mut LocalPlugins| {
+        frame(
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            |ui| draw(host, ui),
+        );
+    };
     let finish = |host: &mut LocalPlugins| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -803,7 +828,7 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     finish(&mut host);
     assert_requests("首次打开", &["目录 GET", "统计 GET", "ZIP GET"]);
     assert!(
-        host.market_stats_repaint_delay().is_none(),
+        host.market_view_repaint_delay(MarketView::Online).is_none(),
         "空闲集市无需定时刷新"
     );
     click_button(&mut host, "收藏 0");
@@ -818,17 +843,7 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
         ctx.data(|data| data.get_temp::<String>(detail)).as_deref(),
         Some(ID)
     );
-    let _ = frame(
-        &ctx,
-        vec![egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }],
-        |ui| draw(&mut host, ui),
-    );
+    close_drawer(&mut host);
     assert!(ctx.data(|data| data.get_temp::<String>(detail)).is_none());
     let _ = frame(&ctx, vec![], |ui| {
         ui.label("其他设置");
@@ -845,26 +860,55 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
         host.records[ID].package.as_ref().unwrap().manifest.version,
         "1.0.0"
     );
-    assert_eq!(host.market_counts(ID).unwrap().downloads, 1);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().downloads, 1);
     assert_requests("安装", &["ZIP GET", "下载 POST"]);
     let catalog = host.market_catalog(true).unwrap();
     let entry = &catalog.entries[0];
     host.set_favorite(entry, true)?;
     finish(&mut host);
-    assert_eq!(host.market_counts(ID).unwrap().favorites, 1);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().favorites, 1);
     assert_requests("收藏", &["收藏 POST"]);
     host.remove_favorite(ID)?;
     finish(&mut host);
-    assert_eq!(host.market_counts(ID).unwrap().favorites, 0);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().favorites, 0);
     assert_requests("取消收藏", &["取消收藏 POST"]);
 
     drop(host);
     let mut host = open()?;
     host.ensure_official_catalog();
-    assert_eq!(host.market_counts(ID).unwrap().downloads, 1);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().downloads, 1);
     assert!(host.market_catalog(true).is_some());
     assert!(!host.market_pending());
     assert_requests("重启后恢复目录和统计", &[]);
+
+    host.set_stable_test_index(url::Url::parse(&format!(
+        "http://{addr}/contents/stable/catalog.json?ref=master"
+    ))?);
+    host.stable_market_metrics = Some(market_metrics::MarketMetrics::for_stable_view_test(
+        &storage,
+        url::Url::parse(&format!("http://{addr}"))?,
+    ));
+    click_button(&mut host, "正式集市");
+    finish(&mut host);
+    assert_requests("打开正式集市", &["正式目录 GET", "正式统计 GET", "正式 ZIP GET"]);
+    let stable = host.market_view_catalog(MarketView::Stable).unwrap();
+    assert_ne!(stable.path, host.market_catalog(true).unwrap().path);
+    assert_eq!(host.market_view_counts(MarketView::Stable, ID).unwrap().downloads, 14);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().downloads, 1);
+    let out = frame(&ctx, vec![], |ui| draw(&mut host, ui));
+    assert!(has_text(&out, "14"));
+    assert!(has_text(&out, "仅浏览"));
+    assert!(!has_text(&out, "安装"));
+    click_button(&mut host, "发薪倒计时");
+    let out = frame(&ctx, vec![], |ui| draw(&mut host, ui));
+    assert!(out.shapes.iter().any(|shape| matches!(
+        &shape.shape, egui::Shape::Text(text) if text.galley.text().contains("下载 14 · 收藏 3")
+    )));
+    assert!(!has_text(&out, "安装"));
+    close_drawer(&mut host);
+    click_button(&mut host, "预览集市");
+    finish(&mut host);
+    assert_requests("切回预览集市", &["ZIP GET"]);
     stop.send(())?;
     server.join().unwrap();
     fs::remove_dir_all(dir)?;

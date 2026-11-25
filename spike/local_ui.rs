@@ -1,5 +1,5 @@
 #[cfg(windows)]
-use super::market_state::MarketStatus;
+use super::market_state::{MarketStatus, MarketView};
 use super::*;
 use crate::{
     extras::{settings_apply_style, settings_card, settings_control_row, settings_hint, settings_label},
@@ -539,9 +539,15 @@ fn option_card(ui: &mut egui::Ui, title: &str, detail: &str, danger: bool) -> bo
 #[cfg(windows)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PluginPage {
-    Market,
+    Market(MarketView),
     Mine,
-    TestMarket,
+}
+
+#[cfg(windows)]
+fn last_market_view(ui: &egui::Ui) -> MarketView {
+    ui.data(|data| data.get_temp::<MarketView>(egui::Id::new("settings-plugins-market-view")))
+        .filter(|view| view.is_read_only())
+        .unwrap_or(MarketView::Online)
 }
 
 /// 「开发者工具」入口：代码图标加正常字色，悬停变紫并出现下划线，一看就能点。
@@ -891,7 +897,7 @@ impl LocalPlugins {
     fn current_page(&self, ui: &egui::Ui, nothing_installed: bool) -> PluginPage {
         ui.data(|data| data.get_temp::<PluginPage>(egui::Id::new("settings-plugins-market")))
             .unwrap_or(if nothing_installed && self.invalid.is_empty() {
-                PluginPage::Market
+                PluginPage::Market(MarketView::Online)
             } else {
                 PluginPage::Mine
             })
@@ -917,12 +923,17 @@ impl LocalPlugins {
                 &[false, updates > 0],
                 13.0,
             ) {
-                let page = if index == 0 { PluginPage::Market } else { PluginPage::Mine };
                 market_browse_ui::close_detail(ui);
-                if page == PluginPage::Market {
+                let page = if index == 0 {
+                    let view = last_market_view(ui);
                     forget_covers(ui);
-                    self.refresh_official_catalog();
-                }
+                    if let Err(error) = self.load_market_view(view, true) {
+                        self.notice = error.to_string();
+                    }
+                    PluginPage::Market(view)
+                } else {
+                    PluginPage::Mine
+                };
                 ui.data_mut(|data| data.insert_temp(key, page));
             }
         }
@@ -966,18 +977,23 @@ impl LocalPlugins {
             ui.add_space(4.0);
         }
         #[cfg(windows)]
-        if page != PluginPage::Mine {
-            match self.market(ui, page == PluginPage::Market) {
+        if let PluginPage::Market(view) = page {
+            ui.data_mut(|data| data.insert_temp(egui::Id::new("settings-plugins-market-view"), view));
+            match self.market(ui, view) {
                 market_browse_ui::MarketNav::Stay => {}
                 market_browse_ui::MarketNav::Mine => {
                     ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Mine));
                     ui.ctx().request_repaint();
                 }
-                market_browse_ui::MarketNav::Source { official } => {
+                market_browse_ui::MarketNav::Source(view) => {
                     forget_covers(ui);
                     self.notice.clear();
-                    let target = if official { PluginPage::Market } else { PluginPage::TestMarket };
-                    ui.data_mut(|data| data.insert_temp(page_id, target));
+                    if view.is_read_only() {
+                        if let Err(error) = self.load_market_view(view, true) {
+                            self.notice = error.to_string();
+                        }
+                    }
+                    ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(view)));
                     ui.ctx().request_repaint();
                 }
             }
@@ -987,7 +1003,7 @@ impl LocalPlugins {
             // 教程里的「从模板创建」「打开开发者工具」在集市页直接弹出，盖在教程上面。
             self.guide_drawer(ui);
             if self.developer_dialog(ui) {
-                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::TestMarket));
+                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(MarketView::Local)));
             }
             plugin_feedback(ui);
             return None;
@@ -998,7 +1014,8 @@ impl LocalPlugins {
                 settings_hint(ui, "装好后可以在这里管理。");
                 #[cfg(windows)]
                 if ui.add(market_button(ui, "去插件集市")).clicked() {
-                    ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market));
+                    let view = last_market_view(ui);
+                    ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(view)));
                 }
             });
         }
@@ -1086,11 +1103,11 @@ impl LocalPlugins {
                 );
             });
             if self.developer_dialog(ui) {
-                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::TestMarket));
+                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(MarketView::Local)));
             }
         }
         #[cfg(windows)]
-        self.detail_drawer(ui, true);
+        self.detail_drawer(ui, MarketView::Online);
         #[cfg(windows)]
         self.source_dialog(ui);
         #[cfg(all(windows, feature = "sdk-material"))]
