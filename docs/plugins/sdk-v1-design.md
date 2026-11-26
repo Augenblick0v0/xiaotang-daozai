@@ -27,7 +27,7 @@ function refresh({ settings, today }) {
 | 文字卡、私有存储 · 已实现 | 上例返回 card 和 storage。首次的 storage 为 null，之后可用 `storage?.lastDays` 读回天数 | `owner: "tasks"` 显示在待办页 |
 | 日期标注 · 已实现 | 声明 `calendar.marker`，`refresh` 返回 `marker`，空字表示当天不标注。旧版 `owner: "calendar"` 加 `card` 的写法继续有效，`card` 即标注 | 展开「日程 → 日历」查看电脑当天日期下方的标注 |
 | 一个插件多处输出 · 测试版 | 在 capabilities 里同时列出几种输出，例如 `["card","calendar.marker","timer"]`，一次返回 `{card, marker}`。同时有多种输出时，某项返回空值表示这次不显示 | 每处输出只跟着自己所在模块的开关，关日程只撤日历标注；关掉插件归属的模块则整个插件暂停 |
-| 周期刷新 · 已实现 | 两个样例在清单声明 `"refreshSeconds":60` 和 timer 能力。到期由岛仔调用 refresh | 卡片按期更新 |
+| 周期刷新 · 已实现 | 在清单中声明 `timer` 和 `refreshSeconds`，到期由岛仔调用 `refresh`。使用本机回环来源的状态页支持秒级刷新 | 卡片按期更新 |
 | 岛上常驻位 · 实验 | 声明 `island.pinned`，通过 `refresh` 返回 `pinned:{text:"今日金价",value:"850 元/克",icon:"coin"}` | 收起时各插件一起显示，用户可调整顺序 |
 | 结构化状态卡和独立详情页 · 测试版 | 清单使用 `"owner":"status"` 和 `"capabilities":["status.page","timer"]`，`refresh` 返回 `status`。可用 `statusLayout` 选择组件、排序和样式。 | 在岛上翻页查看，在「设置 → 页面管理 → 状态详情」单独启停 |
 | 状态页组件与主题令牌 · 实验 | 在状态页布局中添加列表、迷你折线、多行说明和标签，可设强调色、强调程度及岛仔内置图标 | 在状态详情页查看 |
@@ -146,6 +146,8 @@ JS 卡片可用空权限，或申请一个本地只读数据源。材质插件�
 `network.sources` 按清单中的 key 向脚本提供 `sources`，例如 `sources.gold`。文件、本机 HTTP 和旧版单一 HTTPS 仍使用 `source`。每个来源未授权为 `{status:"unconfigured"}`，无法读取为 `{status:"offline"}`，读取成功为 `{status:"ready",text:"…"}`。校验和打包时传入 `unconfigured`。单个来源失败后独立退避，间隔依次为正常值的 1、2、4、8 倍，退避上限为 30 分钟，并遵守用户设置的正常间隔。成功一次后恢复正常周期。
 
 `timer` 按 `refreshSeconds` 调度。声明 `minRefreshSeconds` 后，所属插件设置页提供「刷新间隔」，可在该值至 86400 秒之间选择，未设置时使用 `refreshSeconds` 下限校正后的值。清单可选填 `attribution`，宿主在状态页和已安装详情显示来源与最近成功取数时间。
+
+`refreshSeconds` 默认为 60，通常可填 60 至 86400 秒。JS 插件使用 `owner: "status"`、声明 `timer` 并使用 `permissions: {"source.read": "loopback"}` 时，可填 5 至 86400 秒。用户授权本机地址后，该插件的状态页展开且正在显示，或该插件的常驻卡片正在岛上显示时，岛仔才按低于 60 秒的间隔刷新。两个位置均不可见或 Windows 锁屏时，后台刷新间隔至少为 60 秒。连续取数失败时，宿主逐步延长重试间隔。
 
 ```js
 function refresh({ source }) {
@@ -386,7 +388,7 @@ version 是插件版本，api 是需要的接口主版本，dataVersion 是存�
 
 清单 `data` 可列出包根目录的 UTF-8 JSON，单个 64 KiB、合计 256 KiB。脚本通过 `input.data[文件名]` 读取。安装、测试集市和 `--plugin-pack` 都包含已声明的数据。节假日示例自带 2026 年数据，2027 年起由作者随新版本按年更新。
 
-带 `timer` 的插件可返回 Unix 秒 `next_refresh_at`。下一次刷新取正常周期和指定时刻里较早的时间，至少间隔 60 秒。`storage` 单独限 256 KiB，其余输出限 16 KiB，包含画布时为 64 KiB。写入超限时保留原有数据，在插件详情提示错误。
+带 `timer` 的插件可返回 Unix 秒 `next_refresh_at`。宿主将脚本指定的时刻限制在至少 60 秒之后，并与正常周期比较，取较早的时间。已授权且正在显示的本机回环状态插件仍按清单配置执行秒级自动刷新。`storage` 单独限 256 KiB，其余输出限 16 KiB，包含画布时为 64 KiB。写入超限时保留原有数据，在插件详情提示错误。
 
 宿主检查字段、ID、默认值、版本、入口和封面，并拒绝越出包目录的文件。重启时重新检查安装快照，出现无效记录提示重新安装。测试集市 ZIP 包含包根的 `plugin.json`、`cover.png`、清单指定的入口和数据文件。声明 `status.canvas` 时，`--plugin-pack` 也会打包符合要求的 PNG 和 SVG，保留包内相对路径。普通 ZIP 上限为 832 KiB，画布版 ZIP 上限为 1376 KiB，画布图片仍须遵守 512 KiB 合计上限。宿主核对目录中的大小与 SHA-256，直接在内存中读取包内容。正式资源包和独立模块的字段见清单格式检查表。
 

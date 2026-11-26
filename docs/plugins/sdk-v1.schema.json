@@ -118,7 +118,7 @@
       "maxItems": 32,
       "uniqueItems": true
     },
-    "refreshSeconds": {"type":"integer","minimum":60,"maximum":86400,"default":60},
+    "refreshSeconds": {"type":"integer","minimum":5,"maximum":86400,"default":60},
     "network": {
       "type": "object",
       "properties": {
@@ -780,6 +780,17 @@
     }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "runtime": {"const": "js"},
+          "owner": {"const": "status"},
+          "capabilities": {"contains": {"const": "timer"}},
+          "permissions": {"const": {"source.read": "loopback"}}
+        }
+      },
+      "else": {"properties": {"refreshSeconds": {"minimum": 60}}}
+    },
     {
       "if": {
         "properties": {"permissions": {

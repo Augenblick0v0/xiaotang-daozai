@@ -98,6 +98,119 @@ fn snapshot(progress: u8) -> String {
 }
 
 #[test]
+fn short_loopback_refresh_tracks_visibility_without_skipping_retry_backoff() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = fixture.plugin(
+        PRINTER, "status", &["status.page", "timer"],
+        json!({"source.read":"loopback"}), SOURCE_STATUS,
+    )?;
+    let mut manifest: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+    manifest["refreshSeconds"] = json!(5);
+    fs::write(&path, manifest.to_string())?;
+    let mut host = fixture.host();
+    host.install(&path)?;
+    host.enable(PRINTER, true)?;
+
+    let start = Instant::now();
+    let tick = |host: &mut LocalPlugins, seconds, visible| {
+        host.tick_features_at(false, false, false, TODAY, |id| visible && id == PRINTER,
+            start + Duration::from_secs(seconds));
+    };
+    let wait_for_deadline = |host: &mut LocalPlugins, seconds, visible| {
+        tick(host, seconds, visible);
+        assert!(host.jobs.is_empty(), "第 {seconds} 秒不应开始取数");
+    };
+    wait_for_deadline(&mut host, 0, true);
+    assert!(!host.next.contains_key(PRINTER));
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let url = format!("http://{}/status", listener.local_addr()?);
+    host.set_source_grant(PRINTER, Some(source_read::grant_url(&url)?))?;
+    let respond = |host: &mut LocalPlugins, seconds, visible, success| -> Result<()> {
+        tick(host, seconds, visible);
+        assert!(host.jobs.contains_key(PRINTER), "第 {seconds} 秒应开始取数");
+        let mut stream = None;
+        wait(|| {
+            stream = listener.accept().ok().map(|(stream, _)| stream);
+            stream.is_some()
+        });
+        let mut stream = stream.unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        for line in BufReader::new(&mut stream).lines() {
+            if line?.is_empty() { break; }
+        }
+        let (code, body) = if success {
+            ("200 OK", r#"{"status":{"state":"running","label":"打印中"},"next_refresh_at":1}"#)
+        } else {
+            ("503 Service Unavailable", "")
+        };
+        write!(stream, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+        drop(stream);
+        wait(|| host.jobs[PRINTER].result.is_finished());
+        wait_for_deadline(host, seconds, visible);
+        let expected = if success { StatusHealth::Ready } else { StatusHealth::Offline };
+        assert_eq!(status(host, PRINTER).1, expected);
+        Ok(())
+    };
+
+    respond(&mut host, 0, false, true)?;
+    wait_for_deadline(&mut host, 4, true);
+    wait_for_deadline(&mut host, 5, false);
+    respond(&mut host, 5, true, true)?;
+    wait_for_deadline(&mut host, 64, false);
+    respond(&mut host, 65, false, false)?;
+    wait_for_deadline(&mut host, 124, true);
+    respond(&mut host, 125, true, false)?;
+    wait_for_deadline(&mut host, 134, true);
+    wait_for_deadline(&mut host, 135, false);
+    respond(&mut host, 135, true, true)?;
+    wait_for_deadline(&mut host, 139, true);
+    respond(&mut host, 140, true, true)?;
+    host.set_source_grant(PRINTER, None)?;
+    wait_for_deadline(&mut host, 145, true);
+    assert!(!host.next.contains_key(PRINTER));
+    Ok(())
+}
+
+#[test]
+fn only_timed_loopback_status_plugins_can_use_short_refresh_intervals() -> Result<()> {
+    let mut manifest: Value = serde_json::from_str(include_str!("examples/printer-status/plugin.json"))?;
+    manifest["permissions"] = json!({"source.read": "loopback"});
+    let decode = |manifest: &Value| Manifest::decode(&manifest.to_string());
+    for seconds in [5, 59, 60, 86400] {
+        manifest["refreshSeconds"] = json!(seconds);
+        assert_eq!(decode(&manifest)?.refresh_seconds, seconds);
+    }
+    for seconds in [4, 86401] {
+        manifest["refreshSeconds"] = json!(seconds);
+        assert!(decode(&manifest).is_err(), "{seconds}");
+    }
+    manifest.as_object_mut().unwrap().remove("refreshSeconds");
+    assert_eq!(decode(&manifest)?.refresh_seconds, 60);
+
+    let mut ordinary = manifest.clone();
+    ordinary["permissions"] = json!({});
+    let mut file = manifest.clone();
+    file["permissions"] = json!({"source.read": "file"});
+    let mut https = manifest.clone();
+    https["permissions"] = json!({"source.read": "https"});
+    https["network"] = json!({"hosts": ["example.com"], "url": "https://example.com/status"});
+    let mut quota = manifest.clone();
+    quota["owner"] = json!("quota");
+    quota["capabilities"] = json!(["quota.source", "timer"]);
+    quota.as_object_mut().unwrap().remove("statusLayout");
+    manifest["capabilities"] = json!(["status.page", "storage"]);
+    for mut other in [ordinary, file, https, quota, manifest] {
+        other["refreshSeconds"] = json!(60);
+        decode(&other)?;
+        other["refreshSeconds"] = json!(59);
+        assert!(decode(&other).is_err(), "{other}");
+    }
+    Ok(())
+}
+
+#[test]
 fn canvas_title_accent_must_be_a_proper_status_page_suffix() -> Result<()> {
     let mut manifest: Value = serde_json::from_str(include_str!("examples/canvas-demo/plugin.json"))?;
     let decode = |manifest: &Value| Manifest::decode(&manifest.to_string());
