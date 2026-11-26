@@ -303,7 +303,7 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
     let ctx = egui::Context::default();
     crate::theme::load_fonts(&ctx);
     let draw = |ui: &mut egui::Ui, host: &mut LocalPlugins| {
-        let _ = host.status_page_settings(ui);
+        let _ = host.status_page_settings(ui, ID);
     };
     let toggle_page = |host: &mut LocalPlugins| {
         for _ in 0..2 {
@@ -389,12 +389,12 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
     assert!(has_text(&standalone, &format!("启用{NAME}")));
     let mut opened = None;
     click(&ctx, "打开", |ui| {
-        opened = host.status_page_settings(ui).or(opened.take());
+        opened = host.status_page_settings(ui, ID).or(opened.take());
     });
     assert_eq!(opened, Some(SettingsNavigation::OpenStatus(ID.into())));
     let mut settings = None;
     click(&ctx, "设置", |ui| {
-        settings = host.status_page_settings(ui).or(settings.take());
+        settings = host.status_page_settings(ui, ID).or(settings.take());
     });
     assert_eq!(settings, Some(SettingsNavigation::Plugin(ID.into())));
     frame(&ctx, vec![], |ui| host.standalone_settings(ui, ID));
@@ -425,7 +425,7 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
     assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
     let mut hidden_route = None;
     click(&ctx, "设置", |ui| {
-        hidden_route = host.status_page_settings(ui).or(hidden_route.take());
+        hidden_route = host.status_page_settings(ui, ID).or(hidden_route.take());
     });
     assert_eq!(hidden_route, Some(SettingsNavigation::Plugin(ID.into())));
 
@@ -480,7 +480,7 @@ fn embedded_status_plugin_only_has_settings_in_its_owner_module() -> Result<()> 
     crate::theme::load_fonts(&ctx);
 
     let page_management = frame(&ctx, vec![], |ui| {
-        assert_eq!(host.status_page_settings(ui), None);
+        assert_eq!(host.status_page_settings(ui, ID), None);
     });
     assert!(!has_text(&page_management, NAME));
     assert!(ctx.read_response(egui::Id::new(("settings-plugin-switch", ID))).is_none());
@@ -575,7 +575,7 @@ fn days_standalone_settings_switch_persists_without_the_tasks_page() -> Result<(
     assert_eq!(host.independent_status_page_preferences().next(), Some((ID, NAME, true, false)));
     assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
     let pages = frame(&ctx, vec![], |ui| {
-        let _ = host.status_page_settings(ui);
+        let _ = host.status_page_settings(ui, ID);
     });
     assert!(!has_text(&pages, "打开"));
     let management_switch = ctx
@@ -584,7 +584,7 @@ fn days_standalone_settings_switch_persists_without_the_tasks_page() -> Result<(
         .rect
         .center();
     click_at(&ctx, management_switch, |ui| {
-        let _ = host.status_page_settings(ui);
+        let _ = host.status_page_settings(ui, ID);
     });
     assert_eq!(host.status_pages().next(), Some((ID, NAME)));
     drop(host);

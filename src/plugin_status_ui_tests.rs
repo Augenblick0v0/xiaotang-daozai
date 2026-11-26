@@ -70,6 +70,29 @@ fn text_y(h: &H, label: &str) -> f32 {
         .unwrap_or_else(|| panic!("未绘制：{label}"))
 }
 
+fn render_settings(h: &mut H, size: egui::Vec2, events: Vec<egui::Event>) -> egui::FullOutput {
+    h.ctx.set_embed_viewports(false);
+    h.t += 1.0 / 60.0;
+    let time = Some(h.t);
+    let output = std::sync::Arc::new(Mutex::new(None));
+    let capture = output.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let id = viewport.ids.this;
+        let raw = egui::RawInput {
+            viewport_id: id,
+            time,
+            events: events.clone(),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            viewports: [(id, egui::ViewportInfo { native_pixels_per_point: Some(1.0), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        };
+        *capture.lock().unwrap() = Some(ctx.run(raw, |ctx| (viewport.viewport_ui_cb)(ctx)));
+    });
+    let _ = h.ctx.run(egui::RawInput { time, ..Default::default() }, |ctx| h.app.settings_ui(ctx, false));
+    let result = output.lock().unwrap().take().unwrap();
+    result
+}
+
 #[test]
 fn plugin_settings_pages_gear_routes_by_id_and_sidebar_fits() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
@@ -117,27 +140,7 @@ fn plugin_settings_pages_gear_routes_by_id_and_sidebar_fits() {
     assert_eq!(h.app.settings_plugin.as_deref(), Some(standalone[1].0));
     assert_eq!(h.app.settings_tab, crate::extras::SETTINGS_TAB_PLUGIN_DETAIL);
 
-    let render_settings = |h: &mut H, size: egui::Vec2| {
-        h.ctx.set_embed_viewports(false);
-        h.t += 1.0 / 60.0;
-        let time = Some(h.t);
-        let output = std::sync::Arc::new(Mutex::new(None));
-        let capture = output.clone();
-        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
-            let id = viewport.ids.this;
-            let raw = egui::RawInput {
-                viewport_id: id,
-                time,
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                viewports: [(id, egui::ViewportInfo { native_pixels_per_point: Some(1.0), ..Default::default() })].into_iter().collect(),
-                ..Default::default()
-            };
-            *capture.lock().unwrap() = Some(ctx.run(raw, |ctx| (viewport.viewport_ui_cb)(ctx)));
-        });
-        let _ = h.ctx.run(egui::RawInput { time, ..Default::default() }, |ctx| h.app.settings_ui(ctx, false));
-        let result = output.lock().unwrap().take().unwrap();
-        result
-    };
+    let render_settings = |h: &mut H, size| render_settings(h, size, vec![]);
     let visible_rows = |output: &egui::FullOutput, label: &str, sidebar: bool| {
         let mut rows: Vec<_> = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
             egui::Shape::Text(text) => {
@@ -292,6 +295,77 @@ function refresh() {
     let record: Value = serde_json::from_slice(&fs::read(&installed).unwrap()).unwrap();
     assert_eq!(record["status_page_disabled"], true);
     assert_eq!(fs::read_to_string(pin_order).unwrap(), json!([id]).to_string());
+}
+
+#[test]
+fn plugin_page_order_drag_persists_across_restart_and_visibility() {
+    use crate::app::{FOCUS_PAGE, MUSIC_PAGE, PAGE_NAMES};
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let profile = crate::model::config_dir();
+    let (id, name) = ("test.page-order", "排序插件");
+    install(&mut h, &profile, id, name, &json!({"state":"idle","label":name}));
+    h.app.plugins = crate::sdk_spike::local::LocalPlugins::open(profile.join("local-plugins"));
+    h.app.plugins.enable(id, true).unwrap();
+    h.app.settings_tab = crate::extras::SETTINGS_TAB_PAGES;
+    h.app.open_settings();
+
+    let size = egui::vec2(690.0, 1500.0);
+    for _ in 0..2 {
+        render_settings(&mut h, size, vec![]);
+    }
+    let position = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => {
+                let point = text.visual_bounding_rect().left_center();
+                (text.galley.text() == label && point.x > 180.0
+                    && shape.clip_rect.contains(point)).then_some(point)
+            }
+            _ => None,
+        }).unwrap_or_else(|| panic!("未显示页面管理条目：{label}"))
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let original = render_settings(&mut h, size, vec![]);
+    let music = position(&original, "播放控制与同步歌词");
+    let focus = position(&original, "番茄钟与休息计时");
+    let plugin = position(&original, name);
+    assert!(focus.y < plugin.y, "新插件默认排在内置页之后");
+    let from = egui::pos2(music.x - 18.0, plugin.y + 6.0);
+    render_settings(&mut h, size, vec![egui::Event::PointerMoved(from), button(from, true)]);
+    render_settings(&mut h, size, vec![egui::Event::PointerMoved(from - egui::vec2(0.0, 10.0))]);
+    render_settings(&mut h, size, vec![egui::Event::PointerMoved(focus)]);
+    let dragging = render_settings(&mut h, size, vec![]);
+    assert!(position(&dragging, name).y > focus.y, "松手前保持原顺序");
+    render_settings(&mut h, size, vec![button(focus, false)]);
+    let sorted = render_settings(&mut h, size, vec![]);
+    let plugin = position(&sorted, name);
+    assert!(position(&sorted, "播放控制与同步歌词").y < plugin.y);
+    assert!(plugin.y < position(&sorted, "番茄钟与休息计时").y);
+
+    h.app = App::new(&h.ctx, Options { fetch_lyrics: false, pet_idle: 1e9 });
+    let cursor = H::local(225.0, 80.0);
+    let next = H::local(398.0, 68.0);
+    h.app.show_page(MUSIC_PAGE);
+    h.hover(cursor, 0.75);
+    h.click(next);
+    assert_eq!(h.app.page(), PAGE_NAMES.len(), "重启后仍先切到插件页");
+    h.hover(cursor, 0.75);
+    h.click(next);
+    assert_eq!(h.app.page(), FOCUS_PAGE);
+
+    for (enabled, expected) in [(false, FOCUS_PAGE), (true, PAGE_NAMES.len())] {
+        h.app.plugins.set_status_page_enabled(id, enabled).unwrap();
+        h.app.show_page(MUSIC_PAGE);
+        h.hover(cursor, 0.75);
+        h.click(next);
+        assert_eq!(h.app.page(), expected, "插件页开关应保留其排序");
+    }
 }
 
 #[test]
