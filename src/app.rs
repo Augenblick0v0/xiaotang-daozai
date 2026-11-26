@@ -784,6 +784,8 @@ pub struct App {
     #[cfg(feature="sdk-js")]
     pub(crate) pinned_displays: Vec<crate::sdk_spike::local::PinnedDisplay>,
     #[cfg(feature="sdk-js")]
+    pub(crate) visible_plugin_pins: Vec<usize>,
+    #[cfg(feature="sdk-js")]
     pinned_horizontal_width: f32,
     pub opts: Options,
     pub settings: model::Settings,
@@ -1049,6 +1051,8 @@ impl App {
             plugin_form_focused: false,
             #[cfg(feature="sdk-js")]
             pinned_displays: Vec::new(),
+            #[cfg(feature="sdk-js")]
+            visible_plugin_pins: Vec::new(),
             #[cfg(feature="sdk-js")]
             pinned_horizontal_width: WIN_W,
             opts,
@@ -2391,8 +2395,7 @@ impl App {
         if !wireless.is_empty()&&wireless_w<=self.resident_limit()-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
         #[cfg(feature="sdk-js")]
         {
-            let suppress = self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
-                || plugin_notice_detail || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked;
+            let suppress = self.plugin_pins_suppressed(env);
             let (mut displays, repaint) = self.plugins.pinned_displays(self.open || suppress);
             if let Some(delay) = repaint { ctx.request_repaint_after(delay); }
             for display in &mut displays { display.measure_width(ui); }
@@ -2419,6 +2422,7 @@ impl App {
                 layout.append_pinned(&widths, self.resident_limit());
             }
             self.pinned_displays = displays;
+            self.visible_plugin_pins.clear();
         }
         if self.pet_enabled() {
             if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
@@ -3898,9 +3902,14 @@ impl App {
             {
                 let theme = self.pinned_canvas_theme();
                 let mut clicked = None;
-                for (slot, display) in layout.pinned_slots().zip(&self.pinned_displays) {
+                for (index, (slot, display)) in layout.pinned_slots().zip(&self.pinned_displays).enumerate() {
                     if let Some(x) = layout.x[slot] {
-                        if display.draw(&c, local_cx + x, 15.0, layout.widths[slot], false, theme) {
+                        let x = local_cx + x;
+                        let width = layout.widths[slot];
+                        if c.live && c.rect(x - width / 2.0, 4.0, width, 22.0).intersect(c.painter.clip_rect()).is_positive() {
+                            self.visible_plugin_pins.push(index);
+                        }
+                        if display.draw(&c, x, 15.0, width, false, theme) {
                             clicked = Some(display.plugin.clone());
                         }
                     }
@@ -3913,6 +3922,14 @@ impl App {
         if self.pomo.running && compact_alpha>0.004 {
             crate::focus_bar::draw(&base.faded(compact_alpha),local_cx+layout.x[bar::FOCUS].unwrap(),15.0,self.t,&self.pomo,self.phase_secs(self.pomo.phase),false);
         }
+    }
+
+    #[cfg(feature="sdk-js")]
+    fn plugin_pins_suppressed(&self, env: &Env) -> bool {
+        #[cfg(windows)]
+        if self.plugin_notice_detail_open() { return true; }
+        self.effective_minimal() || self.notice.is_some() || self.hud_alpha > 0.003
+            || self.island_lyrics_active() || env.fullscreen_hidden || env.screen_locked
     }
 
     #[cfg(feature="sdk-js")]
@@ -4360,7 +4377,17 @@ impl App {
             let plugin_start=std::time::Instant::now();
             let calendar_on=self.module_on(CALENDAR_PAGE);
             let quota_on=self.quota_active();
-            self.plugins.tick_features(todo_on,calendar_on,quota_on,&env.today);
+            let island_visible = !env.fullscreen_hidden && !env.screen_locked;
+            let shown_page = self.plugin_canvas_frame.as_ref()
+                .filter(|(page, _)| island_visible && self.open && *page == self.page)
+                .and_then(|(page, _)| self.status_pages.get(page - PAGE_NAMES.len()));
+            let pins_visible = !self.open && !self.plugin_pins_suppressed(env);
+            let pins = &self.pinned_displays;
+            let visible_pin_slots = &self.visible_plugin_pins;
+            self.plugins.tick_features_with_visible_status(todo_on, calendar_on, quota_on, &env.today, |id| {
+                shown_page.is_some_and(|(shown, _)| shown == id)
+                    || pins_visible && visible_pin_slots.iter().any(|&slot| pins[slot].plugin == id)
+            });
             if let Some(minutes)=focus_finished {
                 self.plugins.focus_finished(chrono::Utc::now().timestamp(),minutes,todo_on,calendar_on,quota_on);
             }

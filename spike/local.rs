@@ -532,10 +532,19 @@ impl Manifest {
         self.id == "daozai.lunar-today" && self.version == "1.0.0" && self.owner == "tasks"
     }
 
+    fn min_refresh_seconds(&self) -> u32 {
+        if self.owner == "status" && self.has_capability("timer")
+            && self.source_kind() == Some(SourceKind::Loopback)
+        {
+            5
+        } else {
+            default_refresh()
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         let m = self;
         if !valid_id(&m.id)
-            || !(60..=86400).contains(&m.refresh_seconds)
             || !(1..=API_VERSION).contains(&m.api)
             || m.data_version != 1
             || m.name.trim().is_empty()
@@ -549,6 +558,10 @@ impl Manifest {
                 .all(|v| v.parse::<u32>().is_ok_and(|n| n.to_string() == v))
         {
             return Err(fail("请核对插件 ID、作者、版本和 API 版本"));
+        }
+        let min_refresh = m.min_refresh_seconds();
+        if !(min_refresh..=86400).contains(&m.refresh_seconds) {
+            return Err(fail(&format!("refreshSeconds 须为 {min_refresh}～86400 秒")));
         }
         capabilities::check(&m.runtime, &m.owner, &m.capabilities).map_err(|e| fail(&e))?;
         if m.navigation_icon.is_some() && (m.owner != "status" || !m.has_capability("status.page")) {
@@ -1080,6 +1093,43 @@ enum Rendered {
     Output(Output, Option<Staged>),
     StatusOffline,
 }
+enum RefreshDeadline {
+    Fixed(Instant),
+    Loopback {
+        started_at: Instant,
+        failures: u32,
+        attempt_interval: Duration,
+    },
+}
+
+impl RefreshDeadline {
+    fn loopback(now: Instant, interval: Duration, previous: Option<&Self>) -> Self {
+        let failures = match previous {
+            Some(Self::Loopback { failures, .. }) => *failures,
+            _ => 0,
+        };
+        Self::Loopback { started_at: now, failures, attempt_interval: interval }
+    }
+
+    fn due(&self, interval: impl FnOnce() -> Duration) -> Instant {
+        match self {
+            Self::Fixed(at) => *at,
+            Self::Loopback { started_at, failures, attempt_interval } => {
+                let interval = interval();
+                // 切回前台可以加快成功后的刷新，不能缩短已经开始的失败退避。
+                let interval = if *failures > 0 { interval.max(*attempt_interval) } else { interval };
+                *started_at + interval * (1 << failures.saturating_sub(1))
+            }
+        }
+    }
+
+    fn record_result(&mut self, succeeded: bool) {
+        if let Self::Loopback { failures, .. } = self {
+            *failures = if succeeded { 0 } else { (*failures + 1).min(4) };
+        }
+    }
+}
+
 struct Job {
     cancelled: Arc<AtomicBool>,
     reading_source: bool,
@@ -1122,7 +1172,7 @@ pub struct LocalPlugins {
     status: BTreeMap<String, std::result::Result<(u64, PluginStatus), StatusHealth>>,
     interactions: InteractionState,
     calendar_day: String,
-    next: BTreeMap<String, Instant>,
+    next: BTreeMap<String, RefreshDeadline>,
     #[cfg(windows)]
     source_fetch: BTreeMap<String, source_https::FetchState>,
     #[cfg(windows)]
@@ -1632,8 +1682,10 @@ impl LocalPlugins {
                 let previous = fetch.next_due();
                 fetch.set_interval(interval);
                 if let Some(due) = fetch.next_due() {
-                    let next = self.next.entry(id.to_owned()).or_insert(due);
-                    *next = if Some(*next) == previous { due } else { (*next).min(due) };
+                    let next = self.next.entry(id.to_owned()).or_insert(RefreshDeadline::Fixed(due));
+                    if let RefreshDeadline::Fixed(next) = next {
+                        *next = if Some(*next) == previous { due } else { (*next).min(due) };
+                    }
                 }
             }
             self.source_settings_pending.insert(id.to_owned());
@@ -1743,8 +1795,22 @@ impl LocalPlugins {
         self.tick_features(tasks_on, calendar_on, false, today);
     }
 
+    #[cfg(test)]
     pub(crate) fn tick_features(&mut self, tasks_on: bool, calendar_on: bool, quota_on: bool, today: &str) {
-        self.poll_local_reloads(Instant::now());
+        self.tick_features_with_visible_status(tasks_on, calendar_on, quota_on, today, |_| false);
+    }
+
+    pub(crate) fn tick_features_with_visible_status(
+        &mut self, tasks_on: bool, calendar_on: bool, quota_on: bool, today: &str, visible: impl Fn(&str) -> bool,
+    ) {
+        self.tick_features_at(tasks_on, calendar_on, quota_on, today, visible, Instant::now());
+    }
+
+    fn tick_features_at(
+        &mut self, tasks_on: bool, calendar_on: bool, quota_on: bool, today: &str, visible: impl Fn(&str) -> bool, now: Instant,
+    ) {
+        let standard_interval = Duration::from_secs(u64::from(default_refresh()));
+        self.poll_local_reloads(now);
         #[cfg(windows)]
         self.poll_market();
         let new_day = calendar_on && self.calendar_day != today;
@@ -1786,7 +1852,7 @@ impl LocalPlugins {
                 if let Ok(mut fetch) = job.fetch.try_recv() {
                     fetch.set_interval(self.records[&id].refresh_interval());
                     if let Some(next) = fetch.next_due() {
-                        self.next.insert(id.clone(), next);
+                        self.next.insert(id.clone(), RefreshDeadline::Fixed(next));
                     }
                     self.source_fetch.insert(id.clone(), fetch);
                 }
@@ -1813,6 +1879,9 @@ impl LocalPlugins {
                     }
                     Ok(Some(output))
                 });
+            if let Some(next) = self.next.get_mut(&id) {
+                next.record_result(matches!(&result, Ok(Some(_))));
+            }
             match result {
                 Ok(Some(ref output)) if preserve_status && output.status.as_ref().is_none_or(|status| {
                     status.state == crate::plugin_status::StatusState::Offline
@@ -1834,17 +1903,18 @@ impl LocalPlugins {
                     else {
                         continue;
                     };
-                    if let Some(at) = next_refresh_at {
-                        if manifest.capabilities.iter().any(|cap| cap == "timer") {
-                            let delay = script_settings::next_delay(chrono::Utc::now().timestamp(), at, manifest.refresh_seconds);
-                            let now = Instant::now();
-                            if let Some(next) = self.next.get_mut(&id) {
-                                let script_due = (now + delay).max(now + Duration::from_secs(60));
-                                if job.settings_refresh && !job.reading_source {
-                                    *next = (*next).min(script_due);
-                                } else {
-                                    *next = (*next).min(script_due).max(now + Duration::from_secs(60));
-                                }
+                    if let (Some(at), Some(RefreshDeadline::Fixed(next))) =
+                        (next_refresh_at, self.next.get_mut(&id))
+                    {
+                        if manifest.has_capability("timer") {
+                            let delay = script_settings::next_delay(
+                                chrono::Utc::now().timestamp(), at, manifest.refresh_seconds.max(default_refresh()),
+                            );
+                            let script_due = (now + delay).max(now + standard_interval);
+                            if job.settings_refresh && !job.reading_source {
+                                *next = (*next).min(script_due);
+                            } else {
+                                *next = (*next).min(script_due).max(now + standard_interval);
                             }
                         }
                     }
@@ -1920,7 +1990,6 @@ impl LocalPlugins {
         if self.jobs.len() >= 2 {
             return;
         }
-        let now = Instant::now();
         let due: Vec<_> = self
             .records
             .iter()
@@ -1934,8 +2003,9 @@ impl LocalPlugins {
                     && r.enabled
                     && r.package.as_ref().is_some_and(|pkg| {
                         r.owner_on(tasks_on, calendar_on, quota_on)
-                            && (settings_due || self.interactions.has_call(id) || self.next.get(*id).is_none_or(|t| {
-                                *t <= now && pkg.manifest.has_capability("timer")
+                            && (settings_due || self.interactions.has_call(id) || self.next.get(*id).is_none_or(|next| {
+                                pkg.manifest.has_capability("timer")
+                                    && next.due(|| if visible(id) { r.refresh_interval() } else { standard_interval }) <= now
                             }))
                     })
             })
@@ -1969,7 +2039,13 @@ impl LocalPlugins {
             let today = today.to_owned();
             let interval = r.refresh_interval();
             if cached_source.is_none() {
-                self.next.insert(id.clone(), now + interval);
+                let next = if interval < standard_interval && matches!(r.source_grant(), Some(SourceGrant::Loopback(_))) {
+                    let attempt_interval = if visible(&id) { interval } else { standard_interval };
+                    RefreshDeadline::loopback(now, attempt_interval, self.next.get(&id))
+                } else {
+                    RefreshDeadline::Fixed(now + interval.max(standard_interval))
+                };
+                self.next.insert(id.clone(), next);
             }
             static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let seq = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2071,6 +2147,9 @@ impl LocalPlugins {
                     });
                 }
                 Err(_) => {
+                    if let Some(next) = self.next.get_mut(&id) {
+                        next.record_result(false);
+                    }
                     let message = if is_action {
                         "暂时无法启动插件操作，请稍后重试"
                     } else {

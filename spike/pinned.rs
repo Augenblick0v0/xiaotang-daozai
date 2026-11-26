@@ -956,10 +956,11 @@ mod tests {
                     matches!(&shape.shape, egui::Shape::Text(text)
                         if text.galley.text().starts_with("常驻"))
                 }).count();
-                if captions == 5 { break; }
+                if captions == 5 && app.visible_plugin_pins.len() == 5 { break; }
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert_eq!(captions, 5, "{dock:?}");
+            assert_eq!(app.visible_plugin_pins, [0, 1, 2, 3, 4], "{dock:?}");
         }
         Ok(())
     }
