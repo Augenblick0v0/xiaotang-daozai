@@ -393,7 +393,7 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
     });
     assert_eq!(opened, Some(SettingsNavigation::OpenStatus(ID.into())));
     let mut settings = None;
-    click(&ctx, "设置", |ui| {
+    click(&ctx, "设置 ›", |ui| {
         settings = host.status_page_settings(ui, ID).or(settings.take());
     });
     assert_eq!(settings, Some(SettingsNavigation::Plugin(ID.into())));
@@ -424,7 +424,7 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
     assert!(host.status_page_settings_hidden(ID));
     assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
     let mut hidden_route = None;
-    click(&ctx, "设置", |ui| {
+    click(&ctx, "设置 ›", |ui| {
         hidden_route = host.status_page_settings(ui, ID).or(hidden_route.take());
     });
     assert_eq!(hidden_route, Some(SettingsNavigation::Plugin(ID.into())));
