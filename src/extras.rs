@@ -1540,17 +1540,19 @@ fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
         ui.separator();
         let count = snapshot.map_or(BUNDLED_SUPPORTERS, |data| data.count);
         ui.label(format!("已有 {count} 位朋友请岛仔喝过咖啡"));
-        ui.horizontal_wrapped(|ui| {
+        let view_wall = ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("最近支持").size(11.0).weak());
             let image = match snapshot {
                 Some(data) => egui::Image::from_bytes(format!("bytes://supporters/recent-{}.webp", data.version), data.recent.clone()),
                 None => egui::Image::new(egui::include_image!("../assets/support/recent.webp")),
             }.max_size(egui::vec2(190.0, 29.0)).alt_text("最近支持的朋友");
             add_support_image(ui, image, SUPPORT_RECENT_URI);
-            if ui.link("查看感谢墙 →").clicked() {
-                ui.ctx().data_mut(|data| data.insert_temp(wall_id, true));
-            }
-        });
+            ui.link("查看感谢墙 →").clicked()
+        }).inner;
+        if view_wall {
+            ui.ctx().data_mut(|data| data.insert_temp(wall_id, true));
+            supporters.refresh_on_open(ui.ctx());
+        }
     } else {
         release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
     }
