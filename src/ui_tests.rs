@@ -11680,32 +11680,40 @@ pub(crate) fn open_quota_details(h:&H){
 
 #[test]
 fn performance_custom_selection_controls_both_docks_and_persists() {
-    use crate::performance::{BarStyle, Metric};
+    use crate::performance::{BarStyle, CustomColumn, Metric};
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=BarStyle::Custom;
-    for (metrics, width, height) in [
-        (vec![], 0., 0.),
-        (vec![Metric::Ram], 52., 23.),
-        (vec![Metric::Upload], 66., 23.),
-        (vec![Metric::Write], 66., 23.),
-        (vec![Metric::Ram, Metric::Upload, Metric::Write], 184., 69.),
-        (vec![Metric::GpuTemp, Metric::Download, Metric::Upload, Metric::Read, Metric::Write], 200., 69.),
-        (Metric::ALL.to_vec(), 320., 161.),
+    for (metrics, reordered, width, height) in [
+        (vec![], false, 0., 0.),
+        (vec![Metric::Ram], false, 52., 23.),
+        (vec![Metric::Upload], false, 66., 23.),
+        (vec![Metric::Write], false, 66., 23.),
+        (vec![Metric::Ram, Metric::Upload, Metric::Write], false, 184., 69.),
+        (vec![Metric::GpuTemp, Metric::Download, Metric::Upload, Metric::Read, Metric::Write], false, 200., 69.),
+        (Metric::ALL.to_vec(), false, 320., 184.),
+        (vec![Metric::Upload, Metric::Download, Metric::CpuTemp], true, 134., 46.),
+        (vec![Metric::Upload, Metric::Ram, Metric::Download, Metric::Write, Metric::Cpu], true, 302., 115.),
+        (vec![Metric::CpuTemp, Metric::Upload, Metric::Cpu, Metric::Read, Metric::GpuTemp, Metric::Download,
+            Metric::Vram, Metric::Write, Metric::Ram, Metric::Gpu], true, 572., 230.),
     ] {
         let mask=metrics.iter().fold(0,|bits,m|bits|m.bit());
+        let order=if reordered {metrics.as_slice()} else {&[]};
         h.app.settings.performance_metrics=mask;
-        let shown=BarStyle::value_columns(mask).flat_map(|(m,n,_)|std::iter::once(m).chain(n))
-            .chain(BarStyle::rate_columns(mask).flatten().flatten()).collect::<Vec<_>>();
+        h.app.settings.performance_metric_order=order.to_vec();
+        let shown=BarStyle::custom_columns(mask,order).flat_map(|column|match column {
+            CustomColumn::Values(first,second)=>[Some(first),second],
+            CustomColumn::Rates(pair)=>pair,
+        }).flatten().collect::<Vec<_>>();
         assert_eq!(shown,metrics);
-        assert_eq!(BarStyle::Custom.width(mask),width);
-        assert_eq!(BarStyle::Custom.side_height(mask),height);
+        assert_eq!(BarStyle::Custom.width(mask,order),width);
+        assert_eq!(BarStyle::Custom.side_height(mask,order),height);
         assert_eq!(h.app.performance_on_bar(),!metrics.is_empty());
         h.frame(vec![]);
         let w=h.app.resident.current();
         assert_eq!(w.x[crate::bar_layout::PERFORMANCE].is_some(),!metrics.is_empty());
-        if !metrics.is_empty() {assert_eq!(w.widths[crate::bar_layout::PERFORMANCE],BarStyle::Custom.width(mask));}
+        if !metrics.is_empty() {assert_eq!(w.widths[crate::bar_layout::PERFORMANCE],width);}
         let side=h.app.side_items().into_iter().find_map(|item|match item {
             crate::side_dock::SideItem::Performance(h)=>Some(h), _=>None,
         });
@@ -11713,7 +11721,50 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
         h.app.settings.save();
         let loaded=crate::model::Settings::load();
         assert_eq!((loaded.performance_bar,loaded.performance_metrics),(BarStyle::Custom,mask));
+        assert_eq!(loaded.performance_metric_order,order);
     }
+}
+
+#[test]
+fn performance_custom_chips_drag_without_toggling_their_selection() {
+    use crate::performance::{BarStyle, Metric};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.performance_bar=BarStyle::Custom;
+    let mask=Metric::Cpu.bit() | Metric::Download.bit() | Metric::Upload.bit();
+    h.app.settings.performance_metrics=mask;
+    let draw=|h:&mut H,events|{
+        h.t+=0.02;
+        let _=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(440.,720.))),time:Some(h.t),events,..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|h.app.performance_settings(ui));
+        });
+    };
+    let center=|h:&H,metric:Metric|h.ctx.read_response(egui::Id::new(("performance-metric",metric.bit()))).unwrap().rect.center();
+    let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    draw(&mut h,vec![]);
+    let (from,to)=(center(&h,Metric::Upload),center(&h,Metric::Cpu));
+    draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
+    draw(&mut h,vec![egui::Event::PointerMoved(to)]);
+    draw(&mut h,vec![button(to,false)]);
+    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Upload));
+    assert_eq!(h.app.settings.performance_metrics,mask);
+
+    draw(&mut h,vec![]);
+    draw(&mut h,vec![]);
+    let point=center(&h,Metric::Upload);
+    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
+    draw(&mut h,vec![button(point,false)]);
+    assert_eq!(h.app.settings.performance_metrics,mask & !Metric::Upload.bit());
+    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Upload));
+
+    let point=center(&h,Metric::CpuTemp);
+    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
+    draw(&mut h,vec![button(point,false)]);
+    assert_eq!(h.app.settings.performance_metrics,(mask & !Metric::Upload.bit()) | Metric::CpuTemp.bit());
+    h.app.settings.save();
+    let loaded=crate::model::Settings::load();
+    assert_eq!(loaded.performance_metrics,h.app.settings.performance_metrics);
+    assert_eq!(loaded.performance_metric_order,h.app.settings.performance_metric_order);
 }
 #[path="bluetooth_ui_tests.rs"]
 mod bluetooth_ui_tests;

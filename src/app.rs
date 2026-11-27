@@ -2432,7 +2432,7 @@ impl App {
         self.performance.tick(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,&ctx);
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
-        if performance_bar {layout.add_performance(self.settings.performance_bar.width(self.settings.performance_metrics));}
+        if performance_bar {layout.add_performance(self.settings.performance_bar.width(self.settings.performance_metrics,&self.settings.performance_metric_order));}
         layout.reorder(&self.settings.resident_order);
         for (position,extra) in self.quota_balance_layout(&ctx){layout.balance_tail(position,extra);}
         let resident_day=if self.settings.resident_date==model::ResidentDate::Off {None}else{

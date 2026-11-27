@@ -8,12 +8,12 @@ mod windows;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Metric {
-    Cpu, Gpu, Ram, Vram, GpuTemp, Download, Upload, Read, Write,
+    Cpu, Gpu, Ram, Vram, GpuTemp, Download, Upload, Read, Write, CpuTemp,
 }
 
 impl Metric {
-    pub(crate) const ALL: [Self; 9] = [
-        Self::Cpu, Self::Gpu, Self::Ram, Self::Vram, Self::GpuTemp,
+    pub(crate) const ALL: [Self; 10] = [
+        Self::Cpu, Self::Gpu, Self::Ram, Self::Vram, Self::GpuTemp, Self::CpuTemp,
         Self::Download, Self::Upload, Self::Read, Self::Write,
     ];
     pub(crate) const RATE_PAIRS: [[Self; 2]; 2] = [
@@ -24,10 +24,13 @@ impl Metric {
         match self {
             Self::Cpu => "CPU", Self::Gpu => "GPU", Self::Ram => "内存", Self::Vram => "显存",
             Self::GpuTemp => "显卡温度", Self::Download => "下载", Self::Upload => "上传",
-            Self::Read => "磁盘读", Self::Write => "磁盘写",
+            Self::Read => "磁盘读", Self::Write => "磁盘写", Self::CpuTemp => "CPU 温度",
         }
     }
     pub(crate) fn bit(self) -> u16 { 1 << self as u16 }
+    pub(crate) fn ordered(order: &[Self]) -> impl Iterator<Item = Self> + '_ {
+        order.iter().copied().chain(Self::ALL.into_iter().filter(move |m| !order.contains(m)))
+    }
     pub(crate) fn rate_label(self) -> Option<&'static str> {
         match self {
             Self::Download => Some("↓"),
@@ -40,8 +43,22 @@ impl Metric {
     fn width(self) -> f32 {
         match self {
             Self::Cpu | Self::Gpu | Self::Ram => 52.,
-            Self::Vram | Self::GpuTemp => 68.,
+            Self::Vram | Self::GpuTemp | Self::CpuTemp => 68.,
             _ => BarStyle::RATE_WIDTH,
+        }
+    }
+}
+
+pub(crate) enum CustomColumn {
+    Values(Metric, Option<Metric>),
+    Rates([Option<Metric>; 2]),
+}
+
+impl CustomColumn {
+    pub(crate) fn width(&self) -> f32 {
+        match *self {
+            Self::Values(first, second) => second.map_or(first.width(), |m| first.width().max(m.width())),
+            Self::Rates(_) => BarStyle::RATE_WIDTH,
         }
     }
 }
@@ -58,28 +75,27 @@ pub enum BarStyle {
 }
 impl BarStyle {
     pub(crate) const RATE_WIDTH: f32 = 66.;
-    pub(crate) fn value_columns(mask: u16) -> impl Iterator<Item = (Metric, Option<Metric>, f32)> {
-        let mut metrics = Metric::ALL.into_iter().filter(move |m| mask & m.bit() != 0 && m.rate_label().is_none());
+    pub(crate) fn custom_columns(mask: u16, order: &[Metric]) -> impl Iterator<Item = CustomColumn> + '_ {
+        let mut metrics = Metric::ordered(order).filter(move |m| mask & m.bit() != 0).peekable();
         let stacked = mask.count_ones() > 3;
         std::iter::from_fn(move || {
             let first = metrics.next()?;
-            let second = if stacked { metrics.next() } else { None };
-            let width = second.map_or(first.width(), |m| first.width().max(m.width()));
-            Some((first, second, width))
+            if let Some(pair) = Metric::RATE_PAIRS.into_iter().find(|pair| pair.contains(&first)) {
+                let second = metrics.next_if(|m| pair.contains(m));
+                let rates = if second.is_none() && pair[1] == first { [None, Some(first)] } else { [Some(first), second] };
+                Some(CustomColumn::Rates(rates))
+            } else {
+                let second = if stacked { metrics.next_if(|m| m.rate_label().is_none()) } else { None };
+                Some(CustomColumn::Values(first, second))
+            }
         })
     }
-    pub(crate) fn rate_columns(mask: u16) -> impl Iterator<Item = [Option<Metric>; 2]> {
-        Metric::RATE_PAIRS.into_iter()
-            .map(move |pair| pair.map(|m| (mask & m.bit() != 0).then_some(m)))
-            .filter(|pair| pair.iter().any(Option::is_some))
-    }
     /// 侧边停靠时占的高度：和横条同样的内容竖着排。
-    pub(crate) fn side_height(self, mask: u16) -> f32 {
+    pub(crate) fn side_height(self, mask: u16, order: &[Metric]) -> f32 {
         match self {
-            Self::Custom => {
-                let values = Metric::ALL.into_iter().filter(|m| mask & m.bit() != 0 && m.rate_label().is_none()).count();
-                (values + Self::rate_columns(mask).count()) as f32 * 23.
-            }
+            Self::Custom => Self::custom_columns(mask, order)
+                .map(|column| if matches!(column, CustomColumn::Values(_, Some(_))) { 46. } else { 23. })
+                .sum(),
             Self::Gauges => 90.,
             Self::Dashboard => 158.,
             Self::Cores | Self::Pulse => 46.,
@@ -87,10 +103,9 @@ impl BarStyle {
         }
     }
     pub(crate) const ALL: [Self; 6] = [Self::Custom, Self::Gauges, Self::Cores, Self::Pulse, Self::Network, Self::Dashboard];
-    pub(crate) fn width(self, mask: u16) -> f32 {
+    pub(crate) fn width(self, mask: u16, order: &[Metric]) -> f32 {
         match self {
-            Self::Custom => Self::value_columns(mask).map(|(_, _, w)| w).sum::<f32>()
-                + Self::rate_columns(mask).count() as f32 * Self::RATE_WIDTH,
+            Self::Custom => Self::custom_columns(mask, order).map(|column| column.width()).sum(),
             Self::Gauges => 146.,
             Self::Pulse => 78.,
             Self::Cores => 104.,
@@ -125,7 +140,7 @@ impl BarStyle {
             Self::Pulse => "占用率与负载曲线",
             Self::Network => "下载与上传速度",
             Self::Dashboard => "负载、网速与磁盘",
-            Self::Custom => "勾选想看的指标",
+            Self::Custom => "自选指标和顺序",
             Self::Cores => "每个逻辑处理器一列灯",
         }
     }
@@ -198,6 +213,7 @@ pub(crate) struct Volume {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reading {
     pub cpu: Option<f32>,
+    pub cpu_temp: Option<f32>,
     pub gpu: Option<f32>,
     pub memory: Option<(u64, u64)>,
     pub gpu_name: String,
