@@ -303,16 +303,6 @@ impl Record {
         Duration::from_secs(u64::from(seconds))
     }
 
-    fn read_source(&self, grant: &SourceGrant, cancelled: &AtomicBool) -> std::io::Result<String> {
-        #[cfg(windows)]
-        if let SourceGrant::Https { url } = grant {
-            let network = self.network().ok_or_else(|| std::io::Error::other("缺少 HTTPS 网络配置"))?;
-            let id = &self.package.as_ref().unwrap().manifest.id;
-            return network.read(id, url, cancelled);
-        }
-        grant.read(cancelled)
-    }
-
     fn valid(&self, id: &str) -> bool {
         if !script_settings::valid_storage(&self.storage) {
             return false;
@@ -2055,12 +2045,14 @@ impl LocalPlugins {
                         source
                     }
                     #[cfg(windows)]
-                    Some(grant @ SourceGrant::Https { .. }) => {
-                        let source = fetch.read("", Instant::now(), interval, || r.read_source(grant, &worker_cancelled));
+                    Some(SourceGrant::Https { url }) => {
+                        let source = r.network().unwrap().read_single(
+                            &plugin_id, url, &worker_cancelled, &mut fetch, interval,
+                        );
                         let _ = send_fetch.send(fetch);
                         source
                     }
-                    Some(grant) => match r.read_source(grant, &worker_cancelled) {
+                    Some(grant) => match grant.read(&worker_cancelled) {
                         Ok(text) => SourceInput::Ready { text },
                         Err(_) => SourceInput::Offline,
                     },

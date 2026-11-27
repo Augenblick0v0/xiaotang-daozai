@@ -1,4 +1,4 @@
-//! 宿主在用户主动拖放后读入文本，并在用户确认后保存结果。
+//! 宿主在用户主动拖放后处理文件，并在用户确认后保存结果。
 use super::{devtools, fail, market, source_read, LocalPlugins, Package, Result, Values};
 use crate::{
     paint::{Card, H},
@@ -18,15 +18,34 @@ use std::{
     },
 };
 
+#[path = "plugin_image_drop.rs"]
+mod images;
+
 const FILES_MAX: usize = 8;
 const FILE_BYTES_MAX: usize = 128 * 1024;
 const BATCH_BYTES_MAX: usize = 512 * 1024;
 pub(crate) const BAR_HEIGHT: f32 = 29.0;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Spec {
     extensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Mode::is_text")]
+    mode: Mode,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    #[default]
+    Text,
+    Image,
+}
+
+impl Mode {
+    fn is_text(&self) -> bool {
+        *self == Self::Text
+    }
 }
 
 impl Spec {
@@ -39,6 +58,11 @@ impl Spec {
             return Err(fail(
                 "fileDrop.extensions 须声明 1 至 16 个不同的小写字母或数字扩展名，每个最多 10 位",
             ));
+        }
+        if self.mode == Mode::Image
+            && !self.extensions.iter().all(|extension| images::supports(extension))
+        {
+            return Err(fail("图片拖放仅支持 PNG、JPEG 和 WebP 扩展名"));
         }
         Ok(())
     }
@@ -54,6 +78,13 @@ impl Spec {
             "拖入 {} 文件",
             self.extensions.join("、").to_ascii_uppercase()
         )
+    }
+
+    fn limits(&self) -> &'static str {
+        match self.mode {
+            Mode::Text => "每次最多 8 个 UTF-8 文件，每个 128 KiB，合计 512 KiB。",
+            Mode::Image => images::LIMITS_TEXT,
+        }
     }
 }
 
@@ -110,7 +141,7 @@ impl Target {
                 && package.manifest.entry == self.entry
                 && package.source == self.script
                 && record.values == self.settings
-                && spec.extensions == self.spec.extensions
+                && *spec == self.spec
         })
     }
 }
@@ -157,7 +188,7 @@ impl<T> Drop for Worker<T> {
 struct PendingFile {
     source: PathBuf,
     extension: String,
-    text: String,
+    bytes: Arc<[u8]>,
 }
 
 #[derive(Clone)]
@@ -330,8 +361,9 @@ impl State {
         if !save && !discard {
             c.hit(43.0, y, 333.0, 22.0, ("plugin-file-drop", id))
                 .on_hover_text(format!(
-                    "{}。每次最多 8 个 UTF-8 文件，每个 128 KiB，合计 512 KiB。",
-                    spec.title()
+                    "{}。{}",
+                    spec.title(),
+                    spec.limits()
                 ));
         }
         if discard && button(&c, 333.0, y, 37.0, "取消", ("plugin-drop-discard", id)).clicked() {
@@ -413,12 +445,8 @@ impl Target {
         if !(1..=FILES_MAX).contains(&paths.len()) {
             return Err("请一次拖入 1 至 8 个本地文件".into());
         }
-        let mut bytes = 0;
-        let mut files = Vec::with_capacity(paths.len());
         for path in &paths {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
+            path.file_name().and_then(|name| name.to_str())
                 .ok_or("请拖入普通的本地文件")?;
             if !path
                 .extension()
@@ -430,6 +458,22 @@ impl Target {
                     self.spec.extensions.join("、").to_ascii_uppercase()
                 ));
             }
+        }
+        match self.spec.mode {
+            Mode::Text => self.process_text(&paths, cancelled),
+            Mode::Image => images::process(&self, &paths, cancelled),
+        }
+    }
+
+    fn process_text(
+        &self,
+        paths: &[PathBuf],
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<Vec<PendingFile>, String> {
+        let mut bytes = 0;
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap();
             let text = source_read::grant_file(path)?
                 .read(cancelled)
                 .map_err(|_| {
@@ -444,16 +488,24 @@ impl Target {
                 text,
             });
         }
+        let raw = self.run(&files, cancelled)?;
+        parse_results(&raw, paths)
+    }
+
+    fn run(
+        &self,
+        files: impl Serialize,
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<String, String> {
         source_read::check_cancelled(cancelled).map_err(|_| "文件处理已取消")?;
-        let raw = devtools::run_script(
+        devtools::run_script(
             self.script.as_bytes(),
             &self.entry,
             json!({ "files": files, "settings": self.settings }).to_string(),
             "JSON.stringify(fileDrop(__input))",
             &mut Vec::new(),
         )
-        .map_err(|_| "插件处理文件失败，请查看插件说明")?;
-        parse_results(&raw, &paths)
+        .map_err(|_| "插件处理文件失败，请查看插件说明".into())
     }
 }
 
@@ -492,7 +544,7 @@ fn parse_results(raw: &str, paths: &[PathBuf]) -> std::result::Result<Vec<Pendin
             Ok(PendingFile {
                 source: path.clone(),
                 extension,
-                text: file.text,
+                bytes: file.text.into_bytes().into(),
             })
         })
         .collect()
@@ -519,7 +571,7 @@ impl PendingFile {
             if path.symlink_metadata().is_ok() {
                 continue;
             }
-            match market::write_new(&path, self.text.as_bytes()) {
+            match market::write_new(&path, &self.bytes) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 result => return result,
             }
@@ -578,6 +630,7 @@ mod tests {
     fn file_drop_checks_extensions_and_output_slots() -> Result<()> {
         let spec = |extensions: &[&str]| Spec {
             extensions: extensions.iter().map(|value| (*value).into()).collect(),
+            mode: Mode::Text,
         };
         assert!(spec(&["xml", "srt", "csv"]).validate().is_ok());
         for extensions in [
@@ -637,7 +690,7 @@ mod tests {
                 if (Object.keys(item).sort().join(',') !== 'name,text' || item.name !== '字幕.srt') throw Error('invalid');
                 return {files: [{source: 0, text: item.text + '已修复'}]};
             }"#.into(),
-            settings: Values::new(), spec: Spec { extensions: vec!["srt".into()] },
+            settings: Values::new(), spec: Spec { extensions: vec!["srt".into()], mode: Mode::Text },
         };
         let pending = target.clone().process(vec![path.clone()], &cancelled)?;
         assert!(!result_path.exists());
@@ -645,7 +698,7 @@ mod tests {
         let delayed = PendingFile {
             source: unavailable.join("第二份.srt"),
             extension: "srt".into(),
-            text: "另一个结果".into(),
+            bytes: "另一个结果".as_bytes().into(),
         };
         let mut pending = pending;
         pending.push(delayed);
@@ -683,6 +736,83 @@ mod tests {
             .process(vec![path; FILES_MAX + 1], &cancelled)
             .is_err());
         fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_drop_converts_png_with_sample_and_saves_only_on_confirmation() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "daozai-image-drop-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir(&root)?;
+        let source = root.join("照片.PNG");
+        let saved = root.join("照片-岛仔.jpg");
+        image::RgbaImage::from_fn(128, 96, |x, _| {
+            if x < 64 {
+                image::Rgba([12, 48, 200, 0])
+            } else {
+                image::Rgba([235, 60, 20, 255])
+            }
+        })
+        .save_with_format(&source, image::ImageFormat::Png)?;
+        let original = fs::read(&source)?;
+
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("spike/examples/image-file-drop/plugin.json");
+        let package = Package::read(&manifest)?;
+        package.check_file_drop_entry()?;
+        let settings = package.settings_values(&Values::from([("longest-edge".into(), "64".into())]));
+        let target = Target {
+            id: package.manifest.id.clone(),
+            version: package.manifest.version.clone(),
+            entry: package.manifest.entry.clone(),
+            script: format!(r#"{}
+                const sampleFileDrop = fileDrop;
+                fileDrop = function(input) {{
+                    const item = input.files[0];
+                    if (Object.keys(item).sort().join(',') !== 'format,height,name,width' ||
+                        item.name !== '照片.PNG' || item.width !== 128 || item.height !== 96 || item.format !== 'png') {{
+                        throw Error('unexpected image metadata');
+                    }}
+                    return sampleFileDrop(input);
+                }};"#,
+                package.source,
+            ),
+            settings,
+            spec: package.manifest.file_drop.clone().unwrap(),
+        };
+        let wrong_extension = serde_json::from_str::<Spec>(r#"{"mode":"image","extensions":["txt"]}"#)?;
+        assert!(wrong_extension.validate().is_err());
+        let cancelled = AtomicBool::new(false);
+        let mut invalid = target.clone();
+        invalid.script = r#"function fileDrop() {
+            return {files: [{source: 0, format: 'png', quality: 82}]};
+        }"#.into();
+        assert!(invalid.process(vec![source.clone()], &cancelled).is_err());
+
+        let pending = target.clone().process(vec![source.clone()], &cancelled)?;
+        assert!(!saved.exists());
+        let batch = Batch {
+            pending,
+            saved: 0,
+            attempted: false,
+        }
+        .save(&cancelled);
+        assert_eq!(batch.saved, 1);
+        assert!(batch.pending.is_empty());
+        let actual = image::open(&saved)?.into_rgb8();
+        assert_eq!(actual.dimensions(), (64, 48));
+        assert!(actual.get_pixel(8, 20).0.iter().all(|value| *value > 245));
+        let [red, green, blue] = actual.get_pixel(56, 20).0;
+        assert!(red > 220 && green < 75 && blue < 40);
+        assert_eq!(fs::read(&source)?, original);
+        fs::write(&source, b"not a PNG")?;
+        assert!(target.process(vec![source.clone()], &cancelled).is_err());
+        fs::remove_file(&saved)?;
+        fs::remove_file(&source)?;
+        fs::remove_dir(&root)?;
         Ok(())
     }
 }

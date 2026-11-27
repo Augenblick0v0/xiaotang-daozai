@@ -45,6 +45,7 @@ function refresh({ settings, today }) {
 | 功能图标 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.icon`，入口 `icons.json` | 设置 → 外观 → 功能图标，替换设置侧栏及功能标题卡图标 |
 | 吉祥物表情 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.pet`，入口 `expressions.json` | 设置 → 外观 → 吉祥物表情，沿用原动作的触发时机与帧速 |
 | 画布字体 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.font`，入口 `fonts.json` | 在已安装插件中启用，画布文字按名称引用 |
+| 歌词配色 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.lyrics`，入口 `lyrics.json` | 设置 → 音乐 → 歌词 |
 | 底部快捷切换 · 已实现 | 声明 `runtime: "assets"`、`owner: "pages"` 和 `navigation.shortcuts`，在 `shortcuts.json` 配置选中配色 | 展开岛仔，点击底部图标直达已启用页面。设置归属「页面管理」 |
 | GPU 材质 · 已实现 | 清单用 `runtime: "material"`、`owner: "appearance"`、`appearance.material` 能力和 `screen.backdrop` 权限。WGSL 入口实现 `material()`，沿用[材质接口](gpu-material.md) | 「设置 → 外观 → 材质」，同一时间选用一个材质，需开启 Direct3D 12 兼容渲染 |
 
@@ -55,6 +56,8 @@ action 接收按钮 ID 和表单值，event 接收事件名和事件数据。两
 岛仔用一张能力表核对清单（[能力表](../../spike/capabilities.rs)）。每种能力写明需要的运行环境、落在哪里，以及能否和别的能力同时声明。`owner` 只决定插件设置放在哪个设置页，以及哪个模块关掉时整个插件暂停。脚本插件的归属可选 tasks、calendar、quota、status，并且至少要带上这个归属自己的输出：tasks 带 card，calendar 带 card 或 calendar.marker，quota 带 quota.source，status 带 status.page。材质、皮肤、图标、表情、快捷切换和无线设备兼容包各自独占一个包。外观资源包只声明一种能力，`permissions` 填 `{}`，`settings` 填 `[]`。
 
 外观资源包由 `plugin.json`、入口文件和 `cover.png` 组成，本地开发目录也可带说明文件。皮肤、图标和表情的集市 ZIP 上限为 832 KiB，字体包另有文件限制。各类入口使用 UTF-8 JSON。
+
+歌词配色包的 `lyrics.json` 写成 `{"active":"#FFC069","inactive":"#9EA8B5"}`，至少填写一个颜色。启用包后在「设置 → 音乐 → 歌词配色」选择，`active` 对应当前歌词，`inactive` 对应其余歌词。省略的颜色沿用内置值。
 
 - 画布字体包的 `fonts.json` 格式为 `{"fonts":[{"name":"站酷快乐体","file":"ZCOOLKuaiLe-Regular.ttf"}]}`。可列出 1 至 4 个名称和文件各不相同的字型，支持 TTF 与 OTF，单个最多 8 MiB，整包最多 16 MiB。包根目录须有 `LICENSE` 或 `OFL.txt`。启用后，画布文字可用 `font:"站酷快乐体"`，宿主以 `plugin:站酷快乐体` 注册。缺字、停用或卸载时沿用岛仔字体。 [站酷快乐体样例](../../spike/examples/font-zh/plugin.json) · [Google Fonts 字体许可](https://github.com/google/fonts/blob/main/ofl/zcoolkuaile/OFL.txt)
 
@@ -146,6 +149,25 @@ JS 卡片可用空权限，或申请一个本地只读数据源。材质插件�
 `network.sources` 按清单中的 key 向脚本提供 `sources`，例如 `sources.gold`。文件、本机 HTTP 和旧版单一 HTTPS 仍使用 `source`。每个来源未授权为 `{status:"unconfigured"}`，无法读取为 `{status:"offline"}`，读取成功为 `{status:"ready",text:"…"}`。校验和打包时传入 `unconfigured`。单个来源失败后独立退避，间隔依次为正常值的 1、2、4、8 倍，退避上限为 30 分钟，并遵守用户设置的正常间隔。成功一次后恢复正常周期。
 
 `timer` 按 `refreshSeconds` 调度。声明 `minRefreshSeconds` 后，所属插件设置页提供「刷新间隔」，可在该值至 86400 秒之间选择，未设置时使用 `refreshSeconds` 下限校正后的值。清单可选填 `attribution`，宿主在状态页和已安装详情显示来源与最近成功取数时间。
+
+`network.credential.exchange` 可把用户授权的 API 密钥换成短效令牌。以下是 WPS Agent API 的凭据声明。交换地址和数据源各自使用的域名都要列在 `network.hosts`。岛仔向交换地址发送固定 JSON POST，之后在只读 GET 中填入 `header` 和 `prefix`。令牌只在宿主内存中缓存，到续期时间后随下次读取换取。
+
+```json
+{
+  "label": "WPS API 密钥",
+  "header": "Authorization",
+  "prefix": "Bearer ",
+  "exchange": {
+    "url": "https://account.wps.cn/api/authorization/agent/v1/token",
+    "method": "POST",
+    "body": {"grant_type": "api_key", "api_key": "$raw"},
+    "token_path": "data.access_token",
+    "expires_in_path": "data.expires_in"
+  }
+}
+```
+
+`body` 使用 1 至 8 个字符串字段，其中一个值完整写为 `$raw`。`token_path` 和 `expires_in_path` 是不同的点分 JSON 字段，有效期为 1 至 604800 秒的整数。交换地址使用固定的 HTTPS 路径，授权窗会列出该地址。
 
 ```js
 function refresh({ source }) {
@@ -443,6 +465,8 @@ function refresh({settings}) {
 - **数字键切页**。独立状态页同时声明 `event`、`navigation.goto`、`events: ["keyboard.key"]` 和 `keyboardKeys: ["1","2"]`。用户点击插件页标题旁的「键盘切页」，岛仔获得焦点后才发送声明过的单个数字 `event:{name,id,at,key}`。收起、失焦、编辑输入、锁屏或按 Esc 时退出。事件可返回 `{goto:"music"}`，只跳到已开启的内置页面。页面键与 `navigation.shortcuts` 一致。
 - **拖放并另存**。Windows 独立状态页声明 `file.drop` 和 `fileDrop: {extensions:["xml","srt","csv"]}`。用户把文件放到展开的插件页，宿主将本次文本文件交给 `fileDrop({files,settings})`。每项为 `{name,text}`，不含文件路径。输入最多 8 项，单文件 128 KiB，合计 512 KiB，仅 UTF-8。返回 `{files:[{source:0,text,extension:"xml"}]}`，`source` 按输入从 0 编号。每个输入最多对应一个输出，省略 `extension` 沿用源扩展名。用户确认保存后，岛仔在源文件旁创建新文件，遇到重名自动加入序号。
 - **Codex 任务**。 Windows 独立状态页声明 `codex.tasks`，向用户申请本机任务状态。接入 Hook、读取快照和点击回到会话见 [Codex 任务插件](codex-tasks.md)。
+- **DeepSeek Harness**。通过本机通知来源接入，支持完成提醒、状态卡、审批和答题。[DeepSeek Harness 接入说明](deepseek-harness.md)
+- **图片拖放**。将 `fileDrop` 写为 `{mode:"image",extensions:["png","jpg","jpeg","webp"]}`。每项输入为 `{name,width,height,format}`。脚本可返回 `{files:[{source:0,format:"jpeg",maxSide:1600,quality:82}]}`，由岛仔等比缩小、转码并在用户确认后另存。可输出 `png`、`jpeg` 或无损 `webp`。`quality` 仅适用于 JPEG，范围 1 至 100，默认 82。输入支持最多 8 张静态图片，单张 8 MiB，最长边 8192 像素，每张最多 16,777,216 像素。单批输入和输出各最多 24 MiB。[图片压缩与转码样例](../../spike/examples/image-file-drop/plugin.json)
 
 声明 `notice` 后，三个脚本入口都可返回 `notice:{id, title, body?}`。ID 为 1 至 128 字，标题为 1 至 40 字，正文可省略，最多 120 字。每个插件同一 ID 只显示一次，60 秒内最多发出一条。提醒显示和正文遵循岛仔现有的通知开关。
 

@@ -14,10 +14,11 @@ pub(crate) enum Kind {
     Icon,
     Pet,
     Font,
+    Lyrics,
 }
 
 impl Kind {
-    const SELECTABLE: [Self; 3] = [Self::Skin, Self::Icon, Self::Pet];
+    const SELECTABLE: [Self; 4] = [Self::Skin, Self::Icon, Self::Pet, Self::Lyrics];
 
     pub(super) fn of(manifest: &Manifest) -> Option<Self> {
         if manifest.runtime != "assets" {
@@ -35,6 +36,7 @@ impl Kind {
             Self::Icon => "appearance.icon",
             Self::Pet => "appearance.pet",
             Self::Font => "appearance.font",
+            Self::Lyrics => "appearance.lyrics",
         }
     }
 
@@ -44,6 +46,7 @@ impl Kind {
             Self::Icon => "icons.json",
             Self::Pet => "expressions.json",
             Self::Font => "fonts.json",
+            Self::Lyrics => "lyrics.json",
         }
     }
 
@@ -53,6 +56,7 @@ impl Kind {
             Self::Icon => "功能图标",
             Self::Pet => "吉祥物表情",
             Self::Font => "画布字体",
+            Self::Lyrics => "歌词配色",
         }
     }
 
@@ -62,6 +66,7 @@ impl Kind {
             Self::Icon => 128 * 1024,
             Self::Pet => 768 * 1024,
             Self::Font => 4096,
+            Self::Lyrics => 1024,
         }
     }
 }
@@ -72,6 +77,7 @@ pub(super) enum Pack {
     Icon(BTreeMap<String, Icon>),
     Pet(Arc<crate::pet_expressions::ExpressionSheets>),
     Font(font_assets::Entry),
+    Lyrics(Option<egui::Color32>, Option<egui::Color32>),
 }
 
 impl Pack {
@@ -84,6 +90,25 @@ impl Pack {
             Kind::Icon => Self::Icon(parse_icons(source)?),
             Kind::Pet => Self::Pet(Arc::new(parse_expressions(source)?)),
             Kind::Font => Self::Font(font_assets::Entry::decode(source)?),
+            Kind::Lyrics => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Entry {
+                    #[serde(default, deserialize_with = "super::present_value")]
+                    active: Option<String>,
+                    #[serde(default, deserialize_with = "super::present_value")]
+                    inactive: Option<String>,
+                }
+                let Entry { active, inactive } = serde_json::from_str(source)?;
+                if active.is_none() && inactive.is_none() {
+                    return Err(fail("歌词配色至少需要当前句或其他歌词的颜色"));
+                }
+                let color = |value: &str| rgb(value).map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
+                Self::Lyrics(
+                    active.as_deref().map(color).transpose()?,
+                    inactive.as_deref().map(color).transpose()?,
+                )
+            }
         })
     }
 }
@@ -156,7 +181,7 @@ fn rgb(value: &str) -> Result<[u8; 3]> {
     let hex = value
         .strip_prefix('#')
         .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or_else(|| fail("皮肤颜色须为 #RRGGBB"))?;
+        .ok_or_else(|| fail("颜色须为 #RRGGBB"))?;
     let [_, red, green, blue] = u32::from_str_radix(hex, 16)?.to_be_bytes();
     Ok([red, green, blue])
 }
@@ -333,6 +358,8 @@ pub(super) struct Selection {
     skin: Option<String>,
     icon: Option<String>,
     pet: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lyrics: Option<String>,
 }
 
 impl Selection {
@@ -350,6 +377,7 @@ impl Selection {
             Kind::Skin => Some(&mut self.skin),
             Kind::Icon => Some(&mut self.icon),
             Kind::Pet => Some(&mut self.pet),
+            Kind::Lyrics => Some(&mut self.lyrics),
             Kind::Font => None,
         }
     }
@@ -404,6 +432,7 @@ impl LocalPlugins {
             Kind::Skin => &self.appearance.skin,
             Kind::Icon => &self.appearance.icon,
             Kind::Pet => &self.appearance.pet,
+            Kind::Lyrics => &self.appearance.lyrics,
             Kind::Font => return None,
         }
         .as_deref()?;
@@ -463,6 +492,13 @@ impl LocalPlugins {
         match self.active_appearance(Kind::Pet)? {
             Pack::Pet(sheets) => Some(sheets.clone()),
             _ => None,
+        }
+    }
+
+    pub(crate) fn appearance_lyrics(&self) -> (Option<egui::Color32>, Option<egui::Color32>) {
+        match self.active_appearance(Kind::Lyrics) {
+            Some(Pack::Lyrics(active, inactive)) => (*active, *inactive),
+            _ => (None, None),
         }
     }
 

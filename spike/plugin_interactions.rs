@@ -590,6 +590,7 @@ impl LocalPlugins {
                     markdown: notice.body.unwrap_or_default(),
                     title: Some(notice.title),
                     action_label: None,
+                    interaction: None,
                 }))
             })
             .collect()

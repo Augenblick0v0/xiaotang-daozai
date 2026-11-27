@@ -1,7 +1,7 @@
 use crate::app::{App, BAR_H, Cmd, Env};
 use crate::extras::{Alert, AlertSource};
 use crate::paint::{self, Card, H};
-use crate::plugin_notice::{Completion, Event, MAX_SOURCES};
+use crate::plugin_notice::{Answer, Completion, Decision, Event, Interaction, MAX_SOURCES};
 use crate::theme::{self, W, size};
 use eframe::egui::{self, Color32};
 use std::collections::VecDeque;
@@ -19,6 +19,8 @@ pub(crate) struct NoticeUi {
     status: Vec<Completion>,
     detail: Option<Completion>,
     opening: Vec<(String, String)>,
+    answers: Vec<Answer>,
+    submitted: bool,
 }
 
 impl NoticeUi {
@@ -75,6 +77,10 @@ impl NoticeUi {
         }
         if self.detail.as_ref().is_some_and(|card| card.source == source && card.id == previous.id) {
             self.detail = if same_action { next.clone() } else { None };
+            if !same_action {
+                self.answers.clear();
+                self.submitted = false;
+            }
         }
         if let Some(card) = next {
             self.status[index] = card;
@@ -129,7 +135,14 @@ impl App {
                         hide_content(card);
                     }
                 }
+                let offered = card.as_ref().is_some_and(|card| card.interaction.is_some())
+                    && !self.plugin_notice_ui.status.iter().any(|old| {
+                        card.as_ref().is_some_and(|next| old.source == next.source && old.id == next.id)
+                    });
                 self.plugin_notice_ui.change_status(&source, card);
+                if offered && self.plugin_notice_ui.detail.is_none() {
+                    self.reveal_unread();
+                }
             }
             Event::Opened { source, id, ok } => {
                 let previous = self.plugin_notice_ui.opening.len();
@@ -159,6 +172,8 @@ impl App {
         self.plugin_notice_ui.opening.retain(|(id, _)| id != source);
         if self.plugin_notice_ui.detail.as_ref().is_some_and(|notice| notice.source == source) {
             self.plugin_notice_ui.detail = None;
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
         }
         self.clear_plugin_notice_alerts(Some(source), None);
     }
@@ -187,6 +202,7 @@ impl App {
     }
 
     pub(crate) fn tick_plugin_notices(&mut self, ctx: &egui::Context, env: &Env) {
+        self.set_plugin_notice_screen_locked(env.screen_locked);
         if !self.settings.notifications {
             self.plugin_notice_ui = NoticeUi::default();
             self.clear_plugin_notice_alerts(None, None);
@@ -194,10 +210,14 @@ impl App {
         }
         if !self.settings.notification_preview || env.screen_locked {
             self.plugin_notice_ui.hide_content();
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
         }
         if self.plugin_notice_detail_open() && (env.screen_locked || env.fullscreen_hidden
             || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
             self.plugin_notice_ui.detail = None;
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
         }
     }
 
@@ -207,6 +227,8 @@ impl App {
                 self.mark_plugin_notice_read(source, id);
             }
             self.plugin_notice_ui.detail = Some(notice);
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
             self.reveal_unread();
         }
     }
@@ -317,6 +339,10 @@ impl App {
         c.centered_text(43.0, 27.0, &c.fit(&heading, size::TITLE, W::Semibold, 220.0), size::TITLE, W::Semibold, theme::WHITE, H::Left);
         let close = button(c, 364.0, 15.0, 42.0, "关闭", "plugin-detail-close");
         let open = notice.session.is_some() && button(c, 287.0, 15.0, 70.0, action_label(notice, status), "plugin-detail-open");
+        if self.settings.notification_preview && notice.interaction.is_some() && !close && !open {
+            self.draw_plugin_notice_interaction(c, cmds);
+            return;
+        }
         c.fill(15.0, 46.0, 389.0, 144.0, 9.0, theme::CARD);
         let rect = c.rect(27.0, 55.0, 365.0, 127.0);
         let body = if !self.settings.notification_preview {
@@ -335,9 +361,99 @@ impl App {
         });
         if close {
             self.plugin_notice_ui.detail = None;
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
         } else if open {
             let (source, id) = (notice.source.clone(), notice.id.clone());
             self.open_plugin_notice(&source, &id, cmds);
+        }
+    }
+
+    fn draw_plugin_notice_interaction(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let notice_ui = &mut self.plugin_notice_ui;
+        let notice = notice_ui.detail.as_ref().unwrap();
+        let offer = notice.interaction.as_ref().unwrap();
+        c.fill(15.0, 46.0, 389.0, 110.0, 9.0, theme::CARD);
+        let body = c.rect(27.0, 53.0, 365.0, 95.0);
+        let id = egui::Id::new(("plugin-notice-interaction", &notice.source, &notice.id));
+        let mut ui = egui::Ui::new(c.ui.ctx().clone(), id, egui::UiBuilder::new()
+            .max_rect(body).layer_id(c.painter.layer_id()).style(c.ui.style().clone()));
+        ui.set_clip_rect(body.intersect(c.painter.clip_rect()));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body.height()).show(&mut ui, |ui| {
+            ui.add_enabled_ui(c.live && !notice_ui.submitted, |ui| match offer {
+                Interaction::Approval { tool, cwd, operation, reason } => {
+                    ui.label(egui::RichText::new(tool).strong());
+                    if !reason.is_empty() { ui.label(reason); }
+                    if !cwd.is_empty() { ui.label(cwd); }
+                    if operation.is_empty() {
+                        ui.label("回客户端查看完整操作");
+                    } else {
+                        ui.add(egui::Label::new(operation).wrap());
+                    }
+                }
+                Interaction::Question { questions } => {
+                    if notice_ui.answers.is_empty() {
+                        notice_ui.answers = questions.iter().map(|q| Answer { id: q.id.clone(), ..Answer::default() }).collect();
+                    }
+                    for (index, (q, answer)) in questions.iter().zip(&mut notice_ui.answers).enumerate() {
+                        if index > 0 { ui.separator(); }
+                        ui.label(egui::RichText::new(&q.prompt).strong());
+                        if !q.detail.is_empty() { ui.label(&q.detail); }
+                        for option in &q.options {
+                            let selected = answer.selected.contains(&option.label);
+                            let row = ui.selectable_label(selected, &option.label).on_hover_text(&option.description);
+                            if row.clicked() {
+                                if selected {
+                                    answer.selected.retain(|value| value != &option.label);
+                                } else {
+                                    if !q.multiple {
+                                        answer.selected.clear();
+                                        answer.custom.clear();
+                                    }
+                                    answer.selected.push(option.label.clone());
+                                }
+                            }
+                        }
+                        let edit = ui.add(egui::TextEdit::singleline(&mut answer.custom).id_salt((&notice.source, &notice.id, &q.id))
+                            .hint_text("自填答案").char_limit(1000));
+                        if edit.clicked() || edit.gained_focus() { cmds.push(Cmd::Focus); }
+                        if edit.changed() && !q.multiple && !answer.custom.trim().is_empty() {
+                            answer.selected.clear();
+                        }
+                    }
+                }
+            });
+        });
+        if notice_ui.submitted {
+            c.centered_text(22.0, 181.0, "等待接入端接收", size::SMALL, W::Regular, theme::GRAY, H::Left);
+            return;
+        }
+        let decision = if button(c, 20.0, 164.0, 90.0, "交回客户端", "plugin-notice-return") {
+            Some(Decision::ReturnToClient)
+        } else {
+            match offer {
+                Interaction::Approval { .. } => {
+                    if button(c, 222.0, 164.0, 76.0, "拒绝", "plugin-notice-deny") {
+                        Some(Decision::Deny)
+                    } else if offer.accepts(&Decision::AllowOnce)
+                        && button(c, 305.0, 164.0, 90.0, "同意本次", "plugin-notice-allow") {
+                        Some(Decision::AllowOnce)
+                    } else {
+                        None
+                    }
+                }
+                Interaction::Question { .. } => {
+                    let decision = Decision::Answer { answers: notice_ui.answers.clone() };
+                    (offer.accepts(&decision) && button(c, 305.0, 164.0, 90.0, "发送答案", "plugin-notice-answer")).then_some(decision)
+                }
+            }
+        };
+        if let Some(decision) = decision {
+            let (source, id) = (notice.source.clone(), notice.id.clone());
+            self.plugin_notice_ui.submitted = self.submit_plugin_notice_decision(&source, &id, decision);
+            if !self.plugin_notice_ui.submitted {
+                self.messenger_unavailable("请求已失效，请回到会话");
+            }
         }
     }
 }
@@ -348,6 +464,7 @@ fn hide_content(notice: &mut Completion) {
     }
     notice.markdown.clear();
     notice.action_label = None;
+    notice.interaction = None;
 }
 
 fn notice_title(notice: &Completion, status: bool) -> &str {
@@ -423,6 +540,7 @@ mod tests {
             markdown: "# 私有回复".into(),
             title: None,
             action_label: None,
+            interaction: None,
         }
     }
 

@@ -287,6 +287,10 @@ impl App {
         let col=c.clipped(243.0,28.0,136.0,74.0);
         c.seg((233.0,32.0),(233.0,98.0),1.0,Color32::from_gray(35));
         if let Some(lyrics)=&self.ly.lyrics {
+            #[cfg(feature="sdk-js")]
+            let (active_ink,inactive_ink)=self.plugins.appearance_lyrics();
+            #[cfg(not(feature="sdk-js"))]
+            let (active_ink,inactive_ink)=(None,None);
             let current=if lyrics.synced {lyrics.index_at(self.lyric_position())}else{Some(0)};
             let target=current.unwrap_or(0);
             let id=egui::Id::new("music-lyrics-scroll");
@@ -300,7 +304,7 @@ impl App {
                 let distance=index as f32-position;
                 if distance.abs()>2.2 {continue;}
                 let active=current==Some(index);
-                let ink=if active {theme::WHITE}else{theme::GRAY};
+                let ink=if active {active_ink.unwrap_or(theme::WHITE)}else{inactive_ink.unwrap_or(theme::GRAY)};
                 let row=col.faded((1.0-distance.abs()*0.35).clamp(0.0,1.0));
                 let font=row.font(if active {12.0}else{10.0},if active {W::Semibold}else{W::Regular});
                 // 维语等从右往左的歌词：先按阅读顺序分行再逐行转换（#200）。
