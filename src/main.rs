@@ -112,7 +112,7 @@ struct Shell {
     quota_at: PollClock,
 }
 
-const MODULE_OFF:&str="该功能已在「页面管理」中关闭";
+fn module_off() -> &'static str { daozai::tr!("该功能已在「页面管理」中关闭", "This feature is disabled in Pages") }
 
 impl Shell {
     /// 按模块开关启停后台服务：关闭的模块不保留任何线程，重新开启时从头对齐配置。
@@ -143,7 +143,7 @@ impl Shell {
         for unread in self.messengers.exited(&self.app.pending_messengers){
             messenger::windows::trace(format!("清除已退出的{}提醒 账号 {}",unread.source.name(),unread.pid));
             if self.tray_opening.as_ref().is_some_and(|(target,_)|*target==unread) || self.opening_messenger.is_some_and(|(target,_)|target==unread){
-                self.app.messenger_unavailable(format!("{} 账号已退出",unread.source.name()));
+                self.app.messenger_unavailable(daozai::tr!("{} 账号已退出", "{} has closed";unread.source.name()));
             }
             self.app.discard_unread(unread);
             ctx.request_repaint();
@@ -168,7 +168,7 @@ impl Shell {
                     window.take_capture_exclusion_error()
                 })
             }),
-            None => desired.then(|| "当前窗口无法应用截图和录屏隐藏。".into()),
+            None => desired.then(|| daozai::tr!("当前窗口无法应用截图和录屏隐藏。", "This window could not be excluded from screenshots and recordings.").into()),
         };
         let applied = desired && error.is_none();
         if was_enabled != applied {
@@ -178,7 +178,7 @@ impl Shell {
         let failed = error.is_some();
         if failed {
             if was_enabled && !app.settings_open {
-                app.say("截图和录屏隐藏未生效");
+                app.say(daozai::tr!("截图和录屏隐藏未生效", "Could not exclude Daozai from screen capture"));
             }
             app.capture_exclusion_error = error;
         }
@@ -287,7 +287,7 @@ impl Shell {
         #[cfg(windows)]
         app.start_plugin_notices(&cc.egui_ctx);
         #[cfg(windows)]
-        let incoming=if app.settings.read_notifications {match daozai::system::connect_with_settings(cc.egui_ctx.clone(),&app.settings){Ok(rx)=>Some(rx),Err(e)=>{app.listener_status=format!("Windows 无法读取通知：{}",e.code());None}}}else{None};
+        let incoming=if app.settings.read_notifications {match daozai::system::connect_with_settings(cc.egui_ctx.clone(),&app.settings){Ok(rx)=>Some(rx),Err(e)=>{app.listener_status=daozai::tr!("Windows 无法读取通知：{}", "Could not read Windows notifications: {}";e.code());None}}}else{None};
         // 音频、网络与输入法查询由后台完成，避免首帧等待系统服务。
         diagnostics::startup("创建后台采样与窗口");
         let initial_input=None;
@@ -318,7 +318,7 @@ impl Shell {
             }
             app.alert("材质加载失败", error, 0, false);
         } else if daozai::material::falling_back() {
-            app.say("材质加载失败，已恢复普通绘制");
+            app.say(daozai::tr!("材质加载失败，已恢复普通绘制", "Material failed to load. Standard rendering restored."));
         } else {
             #[cfg(feature = "sdk-js")]
             if !material_debug
@@ -326,7 +326,7 @@ impl Shell {
                 && app.material_spec().is_some()
                 && native.as_ref().and_then(daozai::native::Window::material_window).is_none()
             {
-                let error = "无法使用 Direct3D 12 透明交换链，已恢复普通绘制";
+                let error = daozai::tr!("无法使用 Direct3D 12 透明交换链，已恢复普通绘制", "Direct3D 12 transparency is unavailable. Standard rendering restored.");
                 daozai::material::Runtime::report_failure(error);
                 persist_material_failure(&mut app);
                 app.alert("材质加载失败", error, 0, false);
@@ -432,18 +432,18 @@ impl Shell {
                 Event::OpenCalendar=>self.app.open_calendar(None),
                 Event::TogglePet => {
                     self.app.set_pet(!self.app.settings.pet);
-                    self.app.say(if self.app.settings.pet { "吉祥物已打开" } else { "吉祥物已关闭" });
+                    self.app.say(if self.app.settings.pet { daozai::tr!("吉祥物已打开", "Mascot enabled") } else { daozai::tr!("吉祥物已关闭", "Mascot disabled") });
                 }
                 Event::ToggleMinimal => {
                     self.app.set_minimal(!self.app.settings.minimal);
-                    self.app.say(if self.app.settings.minimal { "极简刘海已打开" } else { "极简刘海已关闭" });
+                    self.app.say(if self.app.settings.minimal { daozai::tr!("极简刘海已打开", "Minimal notch enabled") } else { daozai::tr!("极简刘海已关闭", "Minimal notch disabled") });
                 }
                 Event::ToggleAutostart => {
                     let want = !self.autostart;
                     match tray::set_autostart(want) {
                         Ok(()) => {
                             self.autostart = want;
-                            self.app.say(if want { "已设为开机启动" } else { "已取消开机启动" });
+                            self.app.say(if want { daozai::tr!("已设为开机启动", "Starts with Windows") } else { daozai::tr!("已取消开机启动", "Launch at startup disabled") });
                         }
                         Err(e) => self.app.say(e),
                     }
@@ -469,7 +469,7 @@ impl Shell {
         if let Some((source,rx))=&self.music_volume_rx {
             if let Ok(success)=rx.try_recv() {
                 if !success && self.media.lock().is_ok_and(|media|media.source==*source) {
-                    self.app.say("音乐应用音量暂不可调，请稍后重试");
+                    self.app.say(daozai::tr!("音乐应用音量暂不可调，请稍后重试", "Music app volume is unavailable. Try again shortly."));
                 }
                 self.music_volume_rx=None;
             }
@@ -478,8 +478,8 @@ impl Shell {
         // 电量变化很慢，每 5 秒读一次就够
         if self.sys.2.ready(Duration::from_secs(5)) {
             let (b, c) = read_power();
-            if self.app.settings.show_battery && self.sys.0.is_some() && self.sys.1!=c && self.app.settings.system_hud {self.app.alert(if c {"电源已连接"}else{"已切换电池供电"},b.map(|v|format!("当前电量 {v}%")).unwrap_or_else(||"桌面电源状态已更新".into()),5,false);}
-            if self.app.settings.show_battery && b.is_some_and(|v|v<=20) && !c && self.sys.0.is_some_and(|v|v>20) {self.app.alert("电量偏低",format!("剩余 {}% · 请连接电源",b.unwrap()),5,true);}
+            if self.app.settings.show_battery && self.sys.0.is_some() && self.sys.1!=c && self.app.settings.system_hud {self.app.alert(if c {"电源已连接"}else{"已切换电池供电"},b.map(|v|daozai::tr!("当前电量 {v}%", "Battery {v}%";)).unwrap_or_else(||daozai::tr!("桌面电源状态已更新", "Power status changed").into()),5,false);}
+            if self.app.settings.show_battery && b.is_some_and(|v|v<=20) && !c && self.sys.0.is_some_and(|v|v>20) {self.app.alert("电量偏低",daozai::tr!("剩余 {}% · 请连接电源", "{}% left · Connect to power";b.unwrap()),5,true);}
             self.sys = (b, c, PollClock::now());
         }
         let ppp = ctx.pixels_per_point();
@@ -607,7 +607,7 @@ impl eframe::App for Shell {
         if music_on && guarded && !self.guard_notified {
             // 资源保护熔断：停止音乐会话轮询（含封面、网易云日志）与歌词查询，保住用户电脑，重启后恢复。
             self.guard_notified=true;self.app.opts.fetch_lyrics=false;
-            self.app.alert("岛仔已暂停音乐功能","检测到资源占用异常，已暂停读取音乐信息和歌词。重启岛仔即可恢复；诊断记录在数据目录的 diagnostics 文件夹。",0,false);
+            self.app.alert("岛仔已暂停音乐功能",daozai::tr!("检测到资源占用异常，已暂停读取音乐信息和歌词。重启岛仔即可恢复；诊断记录在数据目录的 diagnostics 文件夹。", "High resource usage detected. Restart Daozai to resume music and lyrics. Details are in the diagnostics folder."),0,false);
         }
         self.media_enabled.store(music_on && !guarded,std::sync::atomic::Ordering::Relaxed);
         if !music_on {
@@ -819,7 +819,7 @@ impl eframe::App for Shell {
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected)=>{
                         messenger::windows::trace(format!("唤起 {} 账号 {}：唤起线程异常结束，未返回结果",unread.source.name(),unread.pid));
-                        self.tray_opening=None;self.app.messenger_unavailable(format!("{} 暂时无法响应，请重试",unread.source.name()));
+                        self.tray_opening=None;self.app.messenger_unavailable(daozai::tr!("{} 暂时无法响应，请重试", "{} is unavailable. Try again.";unread.source.name()));
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty)=>{}
                 }
@@ -830,7 +830,7 @@ impl eframe::App for Shell {
                     self.opening_messenger=None;
                     if !self.confirm_messenger_open(unread){
                         messenger::windows::trace(format!("唤起 {} 账号 {}：等待原窗口到前台超时（前台是 {}）",unread.source.name(),unread.pid,messenger::windows::describe_foreground()));
-                        self.app.messenger_unavailable(format!("{}尚未切到前台，可点图标重试",unread.source.name()));
+                        self.app.messenger_unavailable(daozai::tr!("{}尚未切到前台，可点图标重试", "{} did not come to the foreground. Click the icon to retry.";unread.source.name()));
                     }
                 }
             }
@@ -1053,13 +1053,13 @@ impl eframe::App for Shell {
                     if !self.app.module_on(app::MUSIC_PAGE) {continue;}
                     self.media_fast_until=Some(Instant::now()+Duration::from_secs(3));self.media_enabled.set_interval(smtc::POLL_FAST);
                     let source=self.media.lock().map(|media|media.source.clone()).unwrap_or_default();
-                    let message=if source.eq_ignore_ascii_case("cloudmusic.exe"){"网易云暂未适配进度跳转，请在客户端调整"}
-                        else if source.eq_ignore_ascii_case("bodian_pc.exe"){"波点音乐暂未适配进度跳转，请在客户端调整"}
-                        else if source.eq_ignore_ascii_case("kwmusic.exe"){"酷我音乐暂未适配进度跳转，请在客户端调整"}
-                        else{"播放器未完成跳转，请打开客户端后重试"};
+                    let message=if source.eq_ignore_ascii_case("cloudmusic.exe"){daozai::tr!("网易云暂未适配进度跳转，请在客户端调整", "Seek in the NetEase Cloud Music app")}
+                        else if source.eq_ignore_ascii_case("bodian_pc.exe"){daozai::tr!("波点音乐暂未适配进度跳转，请在客户端调整", "Seek in the BoDian Music app")}
+                        else if source.eq_ignore_ascii_case("kwmusic.exe"){daozai::tr!("酷我音乐暂未适配进度跳转，请在客户端调整", "Seek in the Kuwo Music app")}
+                        else{daozai::tr!("播放器未完成跳转，请打开客户端后重试", "Could not seek. Open your music app and try again.")};
                     if self.media_control.is_none(){self.media_control=smtc::ControlWorker::start(ctx.clone());}
                     match self.media_control.as_ref().ok_or(()).and_then(|worker|worker.submit(t,source)){
-                        Ok(Some(rx))=>self.seek_rx=Some((message,rx)),Ok(None)=>{},Err(())=>self.app.say("播放器正在响应，请稍后重试"),
+                        Ok(Some(rx))=>self.seek_rx=Some((message,rx)),Ok(None)=>{},Err(())=>self.app.say(daozai::tr!("播放器正在响应，请稍后重试", "The music app is busy. Try again shortly.")),
                     }
                 }
                 Cmd::MusicVolume(command,source)=>{
@@ -1068,7 +1068,7 @@ impl eframe::App for Shell {
                     if self.media_control.is_none(){self.media_control=smtc::ControlWorker::start(ctx.clone());}
                     match self.media_control.as_ref().ok_or(()).and_then(|worker|worker.submit(command,source.clone())){
                         Ok(Some(rx))=>self.music_volume_rx=Some((source,rx)),
-                        _=>self.app.say("音乐应用音量暂不可调，请稍后重试"),
+                        _=>self.app.say(daozai::tr!("音乐应用音量暂不可调，请稍后重试", "Music app volume is unavailable. Try again shortly.")),
                     }
                 }
                 #[cfg(windows)]
@@ -1106,16 +1106,16 @@ impl eframe::App for Shell {
                         self.app.save_window_before_exit();
                         #[cfg(windows)] if let Some(tray)=&self.tray {tray.exit_process();}
                         std::process::exit(0);
-                    }else{self.app.say("无法重新启动岛仔，请从托盘退出后手动打开");}
+                    }else{self.app.say(daozai::tr!("无法重新启动岛仔，请从托盘退出后手动打开", "Could not restart Daozai. Quit from the tray and reopen it."));}
                 }
                 Cmd::Open(p) => {if let Err(e)=open_path(&p){self.app.say(e);}},
                 Cmd::OpenUrl(url)=>{
                     if let Some(url)=daozai::mail::web_url(&url) {
-                        if open_path(std::path::Path::new(&url)).is_err(){self.app.say("无法打开默认浏览器，请检查 Windows 默认应用设置");}
+                        if open_path(std::path::Path::new(&url)).is_err(){self.app.say(daozai::tr!("无法打开默认浏览器，请检查 Windows 默认应用设置", "Could not open the browser. Check the Windows default apps."));}
                     }
                 },
                 Cmd::CalendarImport=>{
-                    #[cfg(windows)] match daozai::system::pick_files_for("选择要导入的日历文件（.ics）",true){
+                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择要导入的日历文件（.ics）", "Choose calendar files to import (.ics)"),true){
                         Ok(files)=>if !files.is_empty(){
                             let read:Vec<(String,String)>=files.iter().map(|path|{
                                 let name=path.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1124,26 +1124,26 @@ impl eframe::App for Shell {
                             }).collect();
                             let note=self.app.import_ics(&read);self.app.say(note);
                         },
-                        Err(e)=>self.app.say(format!("无法选择文件：{}",e.code())),
+                        Err(e)=>self.app.say(daozai::tr!("无法选择文件：{}", "Could not select files: {}";e.code())),
                     }
                 },
                 Cmd::AddFiles=>{
-                    #[cfg(windows)] match daozai::system::pick_files(){Ok(files)=>if !files.is_empty(){self.app.on_drop(files);self.app.show_page(3);},Err(e)=>self.app.say(format!("无法选择文件：{}",e.code()))}
+                    #[cfg(windows)] match daozai::system::pick_files(){Ok(files)=>if !files.is_empty(){self.app.on_drop(files);self.app.show_page(3);},Err(e)=>self.app.say(daozai::tr!("无法选择文件：{}", "Could not select files: {}";e.code()))}
                 },
                 Cmd::DragFile(p)=>{
-                    #[cfg(windows)] if let Err(e)=daozai::system::drag_file(&p){self.app.say(format!("无法拖出文件：{}",e.code()));}
+                    #[cfg(windows)] if let Err(e)=daozai::system::drag_file(&p){self.app.say(daozai::tr!("无法拖出文件：{}", "Could not drag out the file: {}";e.code()));}
                     ctx.input_mut(|i| i.pointer=Default::default());
                 },
-                Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status="已断开，不再读取 Windows 通知".into();}},
+                Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status=daozai::tr!("已断开，不再读取 Windows 通知", "Disconnected from Windows notifications").into();}},
                 Cmd::Reveal(p)=>{let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));},
                 Cmd::QuotaChooseFile=>{
-                    #[cfg(windows)] match daozai::system::pick_files_for("选择 AI 账号的登录 JSON 文件",false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say("无法选择登录文件")}
+                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择 AI 账号的登录 JSON 文件", "Choose the AI account sign-in JSON file"),false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say(daozai::tr!("无法选择登录文件", "Could not select the sign-in file"))}
                 },
                 Cmd::QuotaRefresh=>{
                     if self.quota_at.ready(Duration::from_secs(15)) {
                         let (active,config)=(self.app.quota_active(),self.app.quota_config());let accounts:Vec<_>=config.accounts.iter().filter(|a|active && a.enabled).cloned().collect();
                         if self.quota.refresh(accounts.clone()){self.app.quota_pending(&accounts);self.quota_at=PollClock::now();}
-                    }else{self.app.say("请稍后再刷新");}
+                    }else{self.app.say(daozai::tr!("请稍后再刷新", "Try refreshing again shortly"));}
                 },
                 Cmd::QuotaConnected=>{self.quota_sig=None;},
                 Cmd::ToggleAutostart=>{
@@ -1157,15 +1157,17 @@ impl eframe::App for Shell {
                     #[cfg(windows)] daozai::system::toggle_mute();
                     self.volume_quiet=PollClock::now();
                 },
-                Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say("已复制");},
+                Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say(daozai::tr!("已复制", "Copied"));},
                 Cmd::Notify(title,body,sound)=>{
                     #[cfg(windows)] {
                         if sound==app::NotificationSound::Health {daozai::tray::play_health_sound();}
-                        if let Some(tray)=&self.tray {tray.notify(&title,&body,sound==app::NotificationSound::System);}
+                        if let Some(tray)=&self.tray {
+                            tray.notify(App::notification_title(&title),App::notification_body(&title,&body).as_ref(),sound==app::NotificationSound::System);
+                        }
                     }
                 },
                 cmd @ (Cmd::RequestNotifications|Cmd::RequestQqNotifications)=>{
-                    #[cfg(windows)] {self.app.settings.qq_only=matches!(cmd,Cmd::RequestQqNotifications);self.app.settings.read_notifications=true;self.app.settings.save();self.incoming=None;match daozai::system::connect_with_settings(ctx.clone(),&self.app.settings){Ok(rx)=>{self.incoming=Some(rx);self.app.listener_status="正在请求 Windows 通知权限…".into();},Err(e)=>self.app.listener_status=format!("Windows 未允许读取通知：{}。需要相应的系统权限或应用身份。",e.code())}}
+                    #[cfg(windows)] {self.app.settings.qq_only=matches!(cmd,Cmd::RequestQqNotifications);self.app.settings.read_notifications=true;self.app.settings.save();self.incoming=None;match daozai::system::connect_with_settings(ctx.clone(),&self.app.settings){Ok(rx)=>{self.incoming=Some(rx);self.app.listener_status=daozai::tr!("正在请求 Windows 通知权限…", "Requesting access to Windows notifications…").into();},Err(e)=>self.app.listener_status=daozai::tr!("Windows 未允许读取通知：{}。需要相应的系统权限或应用身份。", "Windows denied access to notifications: {}. Check permissions and app identity.";e.code())}}
                 },
                 // 模块关闭时设置项已置灰；万一仍有命令到达，只提示，不为它临时启动服务。
                 Cmd::MailSync=>if let Some(mail)=&self.mail {
@@ -1174,10 +1176,10 @@ impl eframe::App for Shell {
                     mail.sync(&accounts,self.app.settings.mail_interval);
                     self.mail_sig=Some((enabled,self.app.settings.mail_interval,self.app.mail_accounts().to_vec()));
                 },
-                Cmd::MailTest(account,password)=>match &self.mail {Some(mail)=>mail.test(account,password),None=>self.app.say(MODULE_OFF)},
-                Cmd::MailManage(request)=>match &self.mail {Some(mail)=>mail.manage(request),None=>self.app.say(MODULE_OFF)},
-                Cmd::CalendarTest(cfg,password)=>match &self.cal {Some(cal)=>cal.test(cfg,password),None=>self.app.say(MODULE_OFF)},
-                Cmd::CalendarSync=>match &self.cal {Some(cal)=>cal.sync_now(),None=>self.app.say(MODULE_OFF)},
+                Cmd::MailTest(account,password)=>match &self.mail {Some(mail)=>mail.test(account,password),None=>self.app.say(module_off())},
+                Cmd::MailManage(request)=>match &self.mail {Some(mail)=>mail.manage(request),None=>self.app.say(module_off())},
+                Cmd::CalendarTest(cfg,password)=>match &self.cal {Some(cal)=>cal.test(cfg,password),None=>self.app.say(module_off())},
+                Cmd::CalendarSync=>match &self.cal {Some(cal)=>cal.sync_now(),None=>self.app.say(module_off())},
                 Cmd::CalendarMonth(month)=>if let Some(cal)=&self.cal {cal.view_month(month);},
                 Cmd::CalendarForget=>{
                     if let Err(error)=daozai::calendar::forget_config(){self.app.say(&error);continue;}
@@ -1374,10 +1376,18 @@ fn local_now() -> (String, String, String) {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     let st = unsafe { GetLocalTime() };
     let wd = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    let weekday = (st.wDayOfWeek as usize).min(6);
+    let date = if daozai::locale::is_english() {
+        let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        format!("{}, {} {}", days[weekday], months[st.wMonth.clamp(1,12) as usize-1], st.wDay)
+    } else {
+        format!("{}月{}日 {}", st.wMonth, st.wDay, wd[weekday])
+    };
     (
         format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond),
         format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay),
-        format!("{}月{}日 {}", st.wMonth, st.wDay, wd[(st.wDayOfWeek as usize).min(6)]),
+        date,
     )
 }
 
@@ -1385,7 +1395,7 @@ fn local_now() -> (String, String, String) {
 fn local_now() -> (String, String, String) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
-    (format!("{h:02}:{m:02}:{s:02}"), "1970-01-01".into(), "1月1日 周四".into())
+    (format!("{h:02}:{m:02}:{s:02}"), "1970-01-01".into(), daozai::tr!("1月1日 周四", "Thu, Jan 1").into())
 }
 
 #[cfg(windows)]
@@ -1442,7 +1452,7 @@ fn open_path_result(p:&std::path::Path,result:windows::core::Result<()>,choose:i
     };
     match result{
         Err(error) if error.code()==windows::core::HRESULT::from_win32(ERROR_CANCELLED.0)=>Ok(()),
-        other=>other.map_err(|_|"无法打开，请检查文件位置和默认应用".into()),
+        other=>other.map_err(|_|daozai::tr!("无法打开，请检查文件位置和默认应用", "Could not open. Check the file location and default apps.").into()),
     }
 }
 
@@ -1496,19 +1506,20 @@ mod open_path_tests {
 fn main() -> std::process::ExitCode {
     #[cfg(any(feature="sdk-js",feature="sdk-wasm"))]
     if let Some(code)=daozai::sdk_spike::command(){return code;}
+    daozai::locale::set(daozai::model::Settings::load().language);
     diagnostics::install();
     // 收集诊断：在单实例检查、创建窗口和初始化显卡之前处理，岛仔启动即崩溃、卡死时也能用。
     #[cfg(windows)]
     if daozai::diagnostics_tool::requested(std::env::args()) {
         return match daozai::diagnostics_tool::run(&daozai::model::config_dir()) {
             Ok(_) => std::process::ExitCode::SUCCESS,
-            Err(error) => {diagnostics::report("诊断收集未完成。", &error); std::process::ExitCode::FAILURE}
+            Err(error) => {diagnostics::report(daozai::tr!("诊断收集未完成。", "Could not finish collecting diagnostics."), &error); std::process::ExitCode::FAILURE}
         };
     }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            diagnostics::report("岛仔启动或运行失败。", &error.to_string());
+            diagnostics::report(daozai::tr!("岛仔启动或运行失败。", "Daozai could not start or encountered an error."), &error.to_string());
             std::process::ExitCode::FAILURE
         }
     }
@@ -1537,7 +1548,7 @@ fn request_material_restart(app: &mut App, ctx: &egui::Context, fallback: bool) 
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         true
     } else {
-        app.say("无法重新启动岛仔，请从托盘退出后手动打开");
+        app.say(daozai::tr!("无法重新启动岛仔，请从托盘退出后手动打开", "Could not restart Daozai. Quit from the tray and reopen it."));
         ctx.request_repaint();
         false
     }

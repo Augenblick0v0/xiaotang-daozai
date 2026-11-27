@@ -85,6 +85,7 @@ fn pill_shadow(painter:&egui::Painter,rect:Rect,radius:f32,strength:f32){
     }
 }
 pub(crate) const PAGE_NAMES: [&str; 11] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统性能", "无线设备"];
+const PAGE_NAMES_ENGLISH: [&str; PAGE_NAMES.len()] = ["Music", "Focus", "Health", "Shelf", "Tasks", "Mail", "AI Usage", "Calendar", "Weather", "Performance", "Wireless"];
 pub(crate) const PAGE_SHORTCUT_KEYS: [&str; PAGE_NAMES.len()] = [
     "music", "focus", "health", "shelf", "tasks", "mail", "quota", "calendar", "weather",
     "performance", "wireless",
@@ -500,8 +501,8 @@ pub(crate) enum Phase {
 impl Phase {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Phase::Focus => "专注时间",
-            Phase::Rest => "休息",
+            Phase::Focus => crate::tr!("专注时间", "Focus time"),
+            Phase::Rest => crate::tr!("休息", "Break"),
         }
     }
 }
@@ -1052,6 +1053,7 @@ impl App {
             s.visuals.selection.bg_fill = theme::alpha_blue(0.45);
         });
         let settings = model::Settings::load();
+        crate::locale::set(settings.language);
         let clipboard_on = settings.clipboard_history;
         let (bw, bh) = if settings.minimal { (BAR_W_MIN, BAR_H_MIN) } else { (BAR_W, BAR_H) };
         let focus_seconds=settings.focus_minutes as f32*60.0;
@@ -1182,7 +1184,7 @@ impl App {
             #[cfg(feature="sdk-js")]
             settings_plugin:None,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
-            listener_status: "尚未连接".into(),
+            listener_status: crate::tr!("尚未连接", "Not connected").into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             #[cfg(windows)]
             plugin_notice_ui: Default::default(),
@@ -1253,7 +1255,7 @@ impl App {
     }
 
     pub(crate) fn code_copied(&mut self, _code:&str) {
-        self.say("验证码已复制");
+        self.say(crate::tr!("验证码已复制", "Code copied"));
         self.toast_below = true;
     }
 
@@ -1363,7 +1365,7 @@ impl App {
             }
             mail::Event::Test { account, ok, note } => {
                 self.mail.testing = None;
-                let detail = if ok { "连接成功".to_string() } else { note };
+                let detail = if ok { crate::tr!("连接成功", "Connected").to_string() } else { note };
                 let detail = if detail.chars().count() > 120 {
                     format!("{}…", detail.chars().take(120).collect::<String>())
                 } else {
@@ -1371,9 +1373,9 @@ impl App {
                 };
                 self.mail.note = format!("{account}：{detail}");
                 self.say(if ok {
-                    format!("{account} 连接成功")
+                    crate::tr!("{account} 连接成功", "Connected to {account}";)
                 } else {
-                    format!("{account} 连接失败")
+                    crate::tr!("{account} 连接失败", "Could not connect to {account}";)
                 });
             }
         }
@@ -1399,7 +1401,7 @@ impl App {
                     return;
                 }
                 let Some(cfg) = config else {
-                    self.calendar.note = "服务器没有返回日历地址".into();
+                    self.calendar.note = crate::tr!("服务器没有返回日历地址", "The server did not return a calendar URL").into();
                     self.calendar.note_error = true;
                     return;
                 };
@@ -1408,7 +1410,7 @@ impl App {
                     self.calendar.note_error = true;
                     return;
                 }
-                self.calendar.note = if message.is_empty(){format!("已连接 · 未来 24 小时 {count} 个日程")}else{format!("已连接 · {message}")};
+                self.calendar.note = if message.is_empty(){crate::tr!("已连接 · 未来 24 小时 {count} 个日程", "Connected · Events in the next 24 hours: {count}";)}else{crate::tr!("已连接 · {message}", "Connected · {message}";)};
                 self.calendar.note_error = false;
                 self.calendar.warning = message.clone();
                 if self.calendar.config.as_ref()!=Some(&cfg) {
@@ -1954,11 +1956,12 @@ impl App {
             })
     }
 
-    fn navigation_page_name(&self, page: usize) -> &str {
-        if let Some(name)=PAGE_NAMES.get(page) {return name;}
+    pub(crate) fn navigation_page_name(&self, page: usize) -> &str {
+        let names = if crate::locale::is_english() { &PAGE_NAMES_ENGLISH } else { &PAGE_NAMES };
+        if let Some(name)=names.get(page) {return name;}
         #[cfg(feature="sdk-js")]
         if let Some((_,name))=self.status_pages.get(page-PAGE_NAMES.len()) {return name;}
-        "页面管理"
+        crate::tr!("页面管理", "Pages")
     }
 
     fn page_settings_tab(&self, page: usize) -> usize {
@@ -2166,8 +2169,8 @@ impl App {
         let title=lyrics.is_none();
         let text=if let Some((_,line))=current {line}
             else if let Some(lyrics)=lyrics {
-                if lyrics.index_at(self.lyric_position()).is_none() {"前奏"}
-                else {"间奏"}
+                if lyrics.index_at(self.lyric_position()).is_none() {crate::tr!("前奏", "Intro")}
+                else {crate::tr!("间奏", "Interlude")}
             } else {self.media.title.trim()};
         let ink=if current.is_some()||title{theme::WHITE}else{theme::GRAY};
         let layout=|text:String| {
@@ -2775,7 +2778,7 @@ impl App {
                     paint::bell(&c.scaled(18.0,15.0,0.85),18.0,15.0,theme::WHITE,paint::bell_swing(self.t-a.at));
                     c.circle(22.0,10.5,2.0,Color32::from_rgb(255,72,72));
                 }else{crate::extras::notice_badge(&c,18.0,15.0,&a);}
-                let button=crate::quota_ui::bar_tooltip(c.hit(0.0,0.0,36.0,BAR_H,"notice-badge"),format!("{}\n{}",a.title,a.body));
+                let button=crate::quota_ui::bar_tooltip(c.hit(0.0,0.0,36.0,BAR_H,"notice-badge"),format!("{}\n{}",a.display_title(),a.display_body()));
                 if interactive {top_bar_notice=Some(button.interact_rect);}
                 if button.clicked(){if let Some(kind)=a.health(){self.confirm_health_reminder(kind);}else{self.notice_details=!self.notice_details;}}
             }else if let Some(at)=self.notification_bell(){
@@ -3194,9 +3197,9 @@ impl App {
                 inner.circle(x+10.0,cy+8.5,6.0,Color32::from_gray(238));
                 inner.centered_text(x+10.0,cy+8.5,&tag,8.5,W::Bold,Color32::from_gray(28),H::Center);
             }
-            let name=if u.unidentified(){format!("{} · 账号未确认",u.source.name())}
-                else{match self.unread_tag(i){Some(n)=>format!("{} · 账号 {n}",u.source.name()),None=>u.source.name().to_string()}};
-            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i)).on_hover_text(format!("查看{name}"));
+            let name=if u.unidentified(){crate::tr!("{} · 账号未确认", "{} · Account unconfirmed";u.source.name())}
+                else{match self.unread_tag(i){Some(n)=>crate::tr!("{} · 账号 {n}", "{} · Account {n}";u.source.name()),None=>u.source.name().to_string()}};
+            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i)).on_hover_text(crate::tr!("查看{name}", "Open {name}";));
             if button.clicked(){cmds.push(Cmd::ViewMessenger(u));}
         }
         let health=self.health_badges();
@@ -3208,7 +3211,7 @@ impl App {
             if cy< -slot || cy>height+slot {continue;}
             kind.icon(&inner,x,cy,0.8);
             inner.circle(x+10.0,cy-9.0,2.6,Color32::from_rgb(255,59,48));
-            let button=crate::quota_ui::bar_tooltip(inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,kind.id().to_string()),format!("{} · 点击确认，重新计时",kind.label()));
+            let button=crate::quota_ui::bar_tooltip(inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,kind.id().to_string()),crate::tr!("{} · 点击确认，重新计时", "{} · Click to acknowledge and reset";kind.label()));
             if button.clicked(){self.confirm_health_reminder(kind);}
         }
         if max_scroll>0.0 {
@@ -3242,10 +3245,10 @@ impl App {
         let (w,h)=if horizontal {(messenger_length,BAR_H)}else{(32.0,messenger_length)};
         if count==1 {
             let u=self.pending_messengers[0];
-            let button=c.hit(0.0,0.0,w,h,u.source.name()).on_hover_text(format!("查看{}",u.source.name()));
+            let button=c.hit(0.0,0.0,w,h,u.source.name()).on_hover_text(crate::tr!("查看{}", "Open {}";u.source.name()));
             if button.clicked(){cmds.push(Cmd::ViewMessenger(u));}
         }else if count>1 {
-            let button=c.hit(0.0,0.0,w,h,"messenger-stack").on_hover_text(format!("{count} 条未读 · 展开挑选"));
+            let button=c.hit(0.0,0.0,w,h,"messenger-stack").on_hover_text(crate::tr!("{count} 条未读 · 展开挑选", "Unread: {count} · Expand to choose";));
             if button.clicked(){self.reveal_unread();}
         }
         #[cfg(windows)]
@@ -3256,7 +3259,7 @@ impl App {
             let start=if k==0{0.0}else{(if horizontal{x}else{y})-step/2.0};
             let end=if k+1==icons{length}else{(if horizontal{x}else{y})+step/2.0};
             let button=if horizontal{c.hit(start,0.0,end-start,BAR_H,kind.id().to_string())}else{c.hit(0.0,start,32.0,end-start,kind.id().to_string())};
-            if crate::quota_ui::bar_tooltip(button,format!("{} · 点击确认，重新计时",kind.label())).clicked(){self.confirm_health_reminder(kind);}
+            if crate::quota_ui::bar_tooltip(button,crate::tr!("{} · 点击确认，重新计时", "{} · Click to acknowledge and reset";kind.label())).clicked(){self.confirm_health_reminder(kind);}
         }
     }
     /// 展开面板，让旁边的未读胶囊露出来。
@@ -3874,7 +3877,7 @@ impl App {
                 let left=(hd-12.0).max(140.0).max(left);let right=(hc+clock_w*fit+12.0).min(303.0).min(right);
                 if right>left {
                     // Windows 没有「抓手」光标，Grab 会变成四向箭头；保持普通箭头，改用岛体内的把手提示。
-                    let response=base.hit_drag(left,4.0,right-left,26.0,"island-position").on_hover_text("按住拖动位置");
+                    let response=base.hit_drag(left,4.0,right-left,26.0,"island-position").on_hover_text(crate::tr!("按住拖动位置", "Drag to move"));
                     let (_,press)=base.hover_t(&response);
                     // 展开时保留淡把手；悬停后加亮，按下立即反馈。
                     let dwell=(if response.hovered() {self.t-*self.grip_hover_since.get_or_insert(self.t)}else{self.grip_hover_since=None;0.0}) as f32;
@@ -3906,7 +3909,7 @@ impl App {
             let y=lerp(15.0,18.0,m);
             paint::playback_bars(base,x,y,self.t,self.media.playing,theme::WHITE);
             if self.open && reveal>0.6 && base.hit(x-13.0,y-14.0,26.0,28.0,"header-music")
-                .on_hover_text("返回音乐播放页")
+                .on_hover_text(crate::tr!("返回音乐播放页", "Back to Music"))
                 .on_hover_cursor(egui::CursorIcon::PointingHand).clicked(){self.show_page(0);}
         }
         let compact_alpha=1.0-smoothstep(0.0,0.22,p);
@@ -4019,7 +4022,7 @@ impl App {
         let button=button.faded(alpha);
         let button=if visible && alpha>0.8 {button}else{button.ghost()};
         let response=button.hit(354.0,5.0,25.0,26.0,"hold-open")
-            .on_hover_text(if self.hold_open {"取消保持展开"}else{"保持展开"})
+            .on_hover_text(if self.hold_open {crate::tr!("取消保持展开", "Unpin open")}else{crate::tr!("保持展开", "Keep open")})
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
             self.hold_open=!self.hold_open;
@@ -4038,7 +4041,7 @@ impl App {
     fn panel_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) -> bool {
         let settings_card=if self.side() {c.edge_control(380.0,4.0,28.0,28.0)} else {Some(c.clone())};
         if let Some(c)=settings_card {
-            let settings=c.hit(380.0,4.0,28.0,28.0,"page-settings").on_hover_text(format!("打开{}设置窗口",self.navigation_page_name(self.page)));
+            let settings=c.hit(380.0,4.0,28.0,28.0,"page-settings").on_hover_text(crate::tr!("打开{}设置窗口", "Open {} settings";self.navigation_page_name(self.page)));
             let (hover,press)=c.hover_t(&settings);
             #[cfg(all(windows, feature = "sdk-material"))]
             if !self.glassy() || self.glass_controls_ready() {
@@ -4059,9 +4062,9 @@ impl App {
         if self.subpage==Some(self.page) {
             c.text(15.0,25.0,"‹",19.0,W::Bold,theme::WHITE,H::Left);
             // 健康提醒设置沿用主页的标题 + 喝水/久坐切换，切到哪边就设置哪边。
-            if self.page==2 && self.health_time {c.text(31.0,25.0,"提醒时段",size::TITLE,W::Bold,theme::WHITE,H::Left);}
+            if self.page==2 && self.health_time {c.text(31.0,25.0,crate::tr!("提醒时段", "Reminder hours"),size::TITLE,W::Bold,theme::WHITE,H::Left);}
             else if self.page==2 {let sv=self.sit_view_t.pos.clamp(0.0,1.0);self.health_tabs(c,31.0,sv);}
-            else {c.text(37.0,25.0,"专注设置",size::TITLE,W::Bold,theme::WHITE,H::Left);}
+            else {c.text(37.0,25.0,crate::tr!("专注设置", "Focus settings"),size::TITLE,W::Bold,theme::WHITE,H::Left);}
             // 「提醒时段」二级页的返回先回到健康提醒设置，再退出设置。
             if c.hit(9.0,7.0,28.0,23.0,"subpage-back").clicked(){
                 if self.page==2 && self.health_time {self.health_time=false;} else {self.subpage=None;self.settings_editing=false;}
@@ -4109,21 +4112,21 @@ impl App {
         }
         let (a, b, col) = match page {
             0 | CALENDAR_PAGE => return,
-            1 => ("番茄", "专注", theme::RED_TOP),
+            1 => (crate::tr!("番茄", "Pomodoro"), crate::tr!("专注", ""), theme::RED_TOP),
             // 健康页的标题由页面自己画（「健康提醒」+ 喝水/久坐分段切换）。
             2 => return,
             // 置物架的标题就是「置物架 | 剪贴板」分栏，由页面自己画。
             3 => return,
-            4 => ("待办", "清单", theme::GREEN),
-            5 => ("邮箱", "", theme::CYAN),
-            6 => ("AI", "额度", theme::SOFT_GREEN),
-            8 if self.weather.solar_open => ("日出", "日落", theme::YELLOW),
-            PERFORMANCE_PAGE => ("系统", "性能", crate::performance_ui::CPU_COLOR),
-            8 => ("当地", "天气", theme::CYAN),
+            4 => (crate::tr!("待办", "Tasks"), crate::tr!("清单", ""), theme::GREEN),
+            5 => (crate::tr!("邮箱", "Mail"), "", theme::CYAN),
+            6 => (crate::tr!("AI", "AI "), crate::tr!("额度", "Usage"), theme::SOFT_GREEN),
+            8 if self.weather.solar_open => (crate::tr!("日出", "Sunrise "), crate::tr!("日落", "& Sunset"), theme::YELLOW),
+            PERFORMANCE_PAGE => (crate::tr!("系统", "Performance"), crate::tr!("性能", ""), crate::performance_ui::CPU_COLOR),
+            8 => (crate::tr!("当地", "Local "), crate::tr!("天气", "Weather"), theme::CYAN),
             // 详情页的标题带返回箭头，由页面自己画。
             BLUETOOTH_PAGE if self.wireless_focus.is_some() && self.wireless_devices.len()>1 => return,
-            BLUETOOTH_PAGE => ("无线", "设备", theme::CYAN),
-            _ => ("岛仔", "设置", theme::WHITE),
+            BLUETOOTH_PAGE => (crate::tr!("无线", "Wireless "), crate::tr!("设备", "Devices"), theme::CYAN),
+            _ => (crate::tr!("岛仔", "Daozai "), crate::tr!("设置", "Settings"), theme::WHITE),
         };
         let wa = c.text(15.0, base, a, size::TITLE, W::Bold, theme::WHITE, H::Left);
         if !b.is_empty() {
@@ -4369,7 +4372,11 @@ impl App {
                 self.pomo.phase = next;
                 self.pomo.reset_remaining(self.phase_secs(next));
                 self.pomo.running = false;
-                self.alert("专注计时", format!("该{}了", next.label()), 1, true);
+                let reminder = match next {
+                    Phase::Focus => crate::tr!("该专注时间了", "Time to focus"),
+                    Phase::Rest => crate::tr!("该休息了", "Time for a break"),
+                };
+                self.alert("专注计时", reminder, 1, true);
             }
         }
         self.ring_shown.target = (self.pomo.remaining / self.phase_secs(self.pomo.phase)).clamp(0.0, 1.0);
@@ -4378,12 +4385,12 @@ impl App {
         self.todo_pop.step(dt);
 
         if self.module_on(WATER_PAGE) && self.water.remind && !self.health_pending[HealthReminder::Water as usize] && self.water.percent() < 100.0 && self.remind_window(env) && self.t - self.last_reminder >= self.settings.water_minutes as f64 * 60.0 {
-            self.alert("喝水时间到了", format!("休息一下，喝 {} ml 水吧", self.settings.serving_ml), 2, true);
+            self.alert("喝水时间到了", crate::tr!("休息一下，喝 {} ml 水吧", "Take a break and drink {} mL of water"; self.settings.serving_ml), 2, true);
         }
         // 专注阶段不打断，等专注结束（通常正好进入休息）再提醒。
         let focusing = self.pomo.running && self.pomo.phase == Phase::Focus;
         if self.module_on(WATER_PAGE) && self.settings.sit_remind && !self.health_pending[HealthReminder::Sit as usize] && !focusing && self.remind_window(env) && self.t >= self.sit_due() {
-            self.alert(SIT_TITLE, "起来走走，休息一下", 2, true);
+            self.alert(SIT_TITLE, crate::tr!("起来走走，休息一下", "Get up and take a short walk"), 2, true);
         }
         let now = format!("{} {}", env.today, env.clock.get(..5).unwrap_or("00:00"));
         let todo_on=self.module_on(TODO_PAGE);
@@ -4426,7 +4433,7 @@ impl App {
             let left = m.start - now_ts;
             let key = calendar::dedupe_key(m);
             if !m.all_day && left <= lead && left > -60 && !self.mail.fired.contains(&key) && seen.insert(key.clone()) {
-                let source=provider.map(|provider|provider.label()).unwrap_or("日历");
+                let source=provider.map(calendar::Provider::chinese_label).unwrap_or("日历");
                 picks.push((key, m.clone(), source.to_string(), CALENDAR_PAGE));
             }
         }
@@ -4658,13 +4665,13 @@ impl App {
             }else{failed+=1;}
         }
         let message=if added==0 && failed==0 {
-            if duplicate==1{"该文件已在置物架中".into()}else{"这些文件已在置物架中".into()}
-        }else if added==0 && duplicate==0 {"文件不存在或无法访问".into()}
+            if duplicate==1{crate::tr!("该文件已在置物架中", "This file is already on the shelf").into()}else{crate::tr!("这些文件已在置物架中", "These files are already on the shelf").into()}
+        }else if added==0 && duplicate==0 {crate::tr!("文件不存在或无法访问", "File missing or inaccessible").into()}
         else {
             let mut parts=Vec::new();
-            if added>0{parts.push(format!("已添加 {added} 个文件"));}
-            if duplicate>0{parts.push(format!("{duplicate} 个已存在"));}
-            if failed>0{parts.push(format!("{failed} 个无法添加"));}
+            if added>0{parts.push(crate::tr!("已添加 {added} 个文件", "Files added: {added}";));}
+            if duplicate>0{parts.push(crate::tr!("{duplicate} 个已存在", "Already on shelf: {duplicate}";));}
+            if failed>0{parts.push(crate::tr!("{failed} 个无法添加", "Could not add: {failed}";));}
             parts.join("，")
         };
         self.say(message);
@@ -4684,7 +4691,7 @@ impl App {
             .margin(egui::Margin::ZERO)
             .text_color(theme::WHITE)
             .font(theme::font(size::BODY, W::Regular))
-            .hint_text(egui::RichText::new("要做点什么？回车保存").color(theme::DIM).font(theme::font(size::BODY, W::Regular)))
+            .hint_text(egui::RichText::new(crate::tr!("要做点什么？回车保存", "Add a task and press Enter")).color(theme::DIM).font(theme::font(size::BODY, W::Regular)))
             .desired_width(rect.width());
         let resp = ui.put(rect, te);
         let first_focus=!self.todo_input_focused;

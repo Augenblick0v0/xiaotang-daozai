@@ -1,5 +1,83 @@
 use super::*;
 
+#[test]
+fn interface_language_switches_and_survives_restart() {
+    use crate::locale::Language;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    let path = crate::model::config_dir().join("settings.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "pet=0\n").unwrap();
+    assert_eq!(crate::model::Settings::load().language, Language::Chinese);
+    std::fs::write(&path, "language=unknown\n").unwrap();
+    assert_eq!(crate::model::Settings::load().language, Language::Chinese);
+
+    h.app.alert("待办到时间了", "阅读邮件", crate::app::TODO_PAGE, false);
+    let reminder = h.app.history.front().unwrap().clone();
+    let external = crate::extras::Alert {
+        source: crate::extras::AlertSource::External("test.app".into()),
+        ..reminder.clone()
+    };
+    assert_eq!(reminder.display_title(), "待办到时间了");
+    h.app.open_settings();
+    h.ctx.set_embed_viewports(false);
+    let output = std::sync::Arc::new(Mutex::new(None));
+    let capture = output.clone();
+    let events = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let input = events.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let id = viewport.ids.this;
+        let raw = egui::RawInput {
+            viewport_id: id,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 450.0))),
+            viewports: std::iter::once((id, egui::ViewportInfo::default())).collect(),
+            events: std::mem::take(&mut *input.lock().unwrap()),
+            ..Default::default()
+        };
+        *capture.lock().unwrap() = Some(ctx.run(raw, |ctx| (viewport.viewport_ui_cb)(ctx)));
+    });
+    let frame = |h: &mut H| {
+        let _ = h.ctx.run(Default::default(), |ctx| h.app.settings_ui(ctx, false));
+        output.lock().unwrap().take().unwrap()
+    };
+    let label = |frame: &egui::FullOutput, text: &str| {
+        frame.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == text
+                && shape.clip_rect.contains_rect(t.visual_bounding_rect()) => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+    };
+    let _ = frame(&mut h);
+    let chinese = frame(&mut h);
+    assert!(label(&chinese, "界面语言").is_some());
+    let click = |h: &mut H, pos| {
+        for pressed in [true, false] {
+            *events.lock().unwrap() = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+            ];
+            let _ = frame(h);
+        }
+        frame(h)
+    };
+    let english = click(&mut h, label(&chinese, "English").unwrap());
+    assert!(label(&english, "Language").is_some());
+    assert!(label(&english, "General").is_some());
+    assert_eq!(h.app.navigation_page_name(crate::app::MUSIC_PAGE), "Music");
+    assert_eq!(reminder.display_title(), "Task Due");
+    assert_eq!(reminder.display_body(), "阅读邮件");
+    assert_eq!(external.display_title(), "待办到时间了");
+    assert_eq!(external.display_body(), "阅读邮件");
+    assert_eq!(crate::model::Settings::load().language, Language::English);
+    let restarted = App::new(&egui::Context::default(), Options { fetch_lyrics: false, pet_idle: 1e9 });
+    assert_eq!(restarted.navigation_page_name(crate::app::MUSIC_PAGE), "Music");
+
+    let chinese = click(&mut h, label(&english, "简体中文").unwrap());
+    assert!(label(&chinese, "界面语言").is_some());
+    assert_eq!(reminder.display_title(), "待办到时间了");
+    assert_eq!(crate::model::Settings::load().language, Language::Chinese);
+}
+
 /// 旧版「新邮件提醒」关着的用户：升级后邮箱模块关闭，内部开关恢复为开，不会突然开始收信。
 #[test]
 fn merged_mail_switch_migrates_old_off_to_module_off(){

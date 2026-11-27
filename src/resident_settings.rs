@@ -11,9 +11,9 @@ impl crate::app::App {
         let default=if self.settings.show_battery {DEFAULT_ORDER.to_vec()}else{vec![QUOTA,PET,CLOCK,WEATHER,BATTERY,MUSIC,FOCUS,PERFORMANCE]};
         let mut order=if valid_order(&self.settings.resident_order){self.settings.resident_order.clone()}else{default.clone()};
         ui.horizontal(|ui|{
-            ui.label(RichText::new("拖动岛上的图标").color(ui.visuals().text_color()));
+            ui.label(RichText::new(crate::tr!("拖动岛上的图标", "Reorder island icons")).color(ui.visuals().text_color()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                if ui.small_button("恢复默认").clicked(){self.settings.resident_order.clear();order=default;}
+                if ui.small_button(crate::tr!("恢复默认", "Reset")).clicked(){self.settings.resident_order.clear();order=default;}
             });
         });
         ui.add_space(12.0);
@@ -60,8 +60,8 @@ impl crate::app::App {
         let dragged=egui::DragAndDrop::payload::<usize>(ui.ctx());
         let mut movement=None;
         let label=|slot|match slot{
-            CLOCK if day.is_some()=>if clock.is_some(){"时间和日期"}else{"日期"},
-            CLOCK=>"时间",BATTERY=>"电量",WEATHER=>"天气",QUOTA=>"AI 额度",MUSIC=>"音乐",FOCUS=>"专注",PERFORMANCE=>"系统性能",_=>"吉祥物"};
+            CLOCK if day.is_some()=>if clock.is_some(){crate::tr!("时间和日期", "Time and date")}else{crate::tr!("日期", "Date")},
+            CLOCK=>crate::tr!("时间", "Time"),BATTERY=>crate::tr!("电量", "Battery"),WEATHER=>crate::tr!("天气", "Weather"),QUOTA=>crate::tr!("AI 额度", "AI usage"),MUSIC=>crate::tr!("音乐", "Music"),FOCUS=>crate::tr!("专注", "Focus"),PERFORMANCE=>crate::tr!("系统性能", "System performance"),_=>crate::tr!("吉祥物", "Mascot")};
         for (index,&slot) in order.iter().enumerate(){
             let x=cx+layout.x[slot].unwrap();
             let width=match slot{CLOCK=>layout.widths[CLOCK],BATTERY=>20.0,WEATHER=>layout.widths[WEATHER],PET=>32.0,MUSIC=>14.0,FOCUS=>crate::focus_bar::WIDTH,PERFORMANCE=>layout.widths[PERFORMANCE],_=>{
@@ -110,9 +110,9 @@ impl crate::app::App {
         if let Some((slot,index))=movement{
             if let Some(from)=order.iter().position(|value|*value==slot){order.remove(from);order.insert(index,slot);self.settings.resident_order=order;}
         }
-        ui.painter().text(Pos2::new(stage.center().x,stage.bottom()-22.0),egui::Align2::CENTER_CENTER,"按住图标左右拖动",theme::font(11.0,W::Regular),Color32::from_gray(160));
+        ui.painter().text(Pos2::new(stage.center().x,stage.bottom()-22.0),egui::Align2::CENTER_CENTER,crate::tr!("按住图标左右拖动", "Drag icons left or right"),theme::font(11.0,W::Regular),Color32::from_gray(160));
         ui.add_space(8.0);
-        ui.label(RichText::new("灰色图标为暂未显示的组件；位置会保留。").size(11.0).color(ui.visuals().weak_text_color()));
+        ui.label(RichText::new(crate::tr!("灰色图标为暂未显示的组件；位置会保留。", "Hidden items appear gray and retain their position.")).size(11.0).color(ui.visuals().weak_text_color()));
         #[cfg(feature="sdk-js")]
         self.plugins.pinned_order_settings(ui);
     }

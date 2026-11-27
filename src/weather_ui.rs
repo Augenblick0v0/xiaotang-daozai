@@ -399,7 +399,7 @@ fn paint_sun_times(c: &Card, snapshot: &weather::Snapshot, now: i64, t: f32, sli
     // 顶部：返回胶囊 + 地点。
     c.fill(34.0, 37.0, 76.0, 19.0, 9.5, Color32::from_white_alpha(14));
     c.path(&[(46.0, 42.5), (42.5, 46.5), (46.0, 50.5)], 1.4, theme::GRAY);
-    c.text(51.0, 50.5, "返回天气", 10.0, W::Regular, theme::GRAY, H::Left);
+    c.text(51.0, 50.5, crate::tr!("返回天气", "Back to weather"), 10.0, W::Regular, theme::GRAY, H::Left);
     let place = c.fit(&snapshot.place, 10.0, W::Regular, 150.0);
     let place_w = c.text(384.0, 50.5, &place, 10.0, W::Regular, theme::GRAY, H::Right);
     location_glyph(c, 384.0 - place_w - 7.0, 46.0, theme::GRAY, Color32::BLACK);
@@ -408,28 +408,28 @@ fn paint_sun_times(c: &Card, snapshot: &weather::Snapshot, now: i64, t: f32, sli
     let mut target = None;
     if let Some(times) = today {
         if now < times.sunset {
-            let (title, event, label, index) = if now < times.sunrise { ("距离日出", times.sunrise, rise, 0) } else { ("距离日落", times.sunset, set, 2) };
+            let (title, event, label, index) = if now < times.sunrise { (crate::tr!("距离日出", "Until sunrise"), times.sunrise, rise, 0) } else { (crate::tr!("距离日落", "Until sunset"), times.sunset, set, 2) };
             let minutes = ((event - now).max(0) + 59) / 60;
             c.text(40.0, 78.0, title, 10.5, W::Regular, theme::GRAY, H::Left);
             c.text(39.0, 111.0, &format!("{:02}:{:02}", minutes / 60, minutes % 60), 30.0, W::Bold, theme::WHITE, H::Left);
-            c.text(40.0, 124.0, "小时 : 分钟", 9.5, W::Regular, theme::DIM, H::Left);
-            let text = format!("{} {label}", if index == 0 { "日出" } else { "日落" });
+            c.text(40.0, 124.0, crate::tr!("小时 : 分钟", "Hours : minutes"), 9.5, W::Regular, theme::DIM, H::Left);
+            let text = format!("{} {label}", if index == 0 { crate::tr!("日出", "Sunrise") } else { crate::tr!("日落", "Sunset") });
             let w = c.text_w(&text, 10.5, W::Semibold);
             c.fill(36.0, 133.0, w + 16.0, 19.0, 9.5, paint::alpha(SUN, 0.16));
             c.text(44.0, 147.0, &text, 10.5, W::Semibold, SUN, H::Left);
             target = Some(index);
         } else {
-            c.text(40.0, 78.0, "今日已日落", 10.5, W::Regular, theme::GRAY, H::Left);
+            c.text(40.0, 78.0, crate::tr!("今日已日落", "Sun has set"), 10.5, W::Regular, theme::GRAY, H::Left);
             c.text(39.0, 111.0, set, 30.0, W::Bold, theme::WHITE, H::Left);
-            c.text(40.0, 128.0, "白昼已经结束", 10.0, W::Regular, theme::DIM, H::Left);
+            c.text(40.0, 128.0, crate::tr!("白昼已经结束", "Daylight has ended"), 10.0, W::Regular, theme::DIM, H::Left);
         }
         if let Some(progress) = progress {
-            c.text(40.0, 168.0, &format!("日照已过 {:.0}%", progress * 100.0), 9.5, W::Regular, theme::DIM, H::Left);
+            c.text(40.0, 168.0, &crate::tr!("日照已过 {:.0}%", "{:.0}% of daylight elapsed"; progress * 100.0), 9.5, W::Regular, theme::DIM, H::Left);
         }
     } else {
-        c.text(40.0, 78.0, "日出时间", 10.5, W::Regular, theme::GRAY, H::Left);
+        c.text(40.0, 78.0, crate::tr!("日出时间", "Sunrise time"), 10.5, W::Regular, theme::GRAY, H::Left);
         c.text(39.0, 111.0, rise, 30.0, W::Bold, theme::WHITE, H::Left);
-        c.text(40.0, 132.0, "日照进度待更新", 9.5, W::Regular, WARN, H::Left);
+        c.text(40.0, 132.0, crate::tr!("日照进度待更新", "Waiting for daylight data"), 9.5, W::Regular, WARN, H::Left);
     }
 
     // 右侧：天空弧线。白昼按时间线性映射到半个正弦拱。
@@ -458,7 +458,7 @@ fn paint_sun_times(c: &Card, snapshot: &weather::Snapshot, now: i64, t: f32, sli
     c.seg((x0 - 10.0, horizon), (x1 + 10.0, horizon), 0.8, Color32::from_white_alpha(36));
 
     let midpoint = times.map(|times| times.clock(times.midpoint())).unwrap_or_else(|| "--:--".into());
-    for (index, (pos, label, time)) in [(0.0, "日出", rise), (0.5, "白昼中点", midpoint.as_str()), (1.0, "日落", set)].into_iter().enumerate() {
+    for (index, (pos, label, time)) in [(0.0, crate::tr!("日出", "Sunrise"), rise), (0.5, crate::tr!("白昼中点", "Solar noon"), midpoint.as_str()), (1.0, crate::tr!("日落", "Sunset"), set)].into_iter().enumerate() {
         let (x, y) = point(pos);
         let next = target == Some(index);
         if index != 1 { c.circle(x, y, 2.6, if next { SUN } else { theme::GRAY }); }
@@ -507,8 +507,8 @@ fn paint_sun_times(c: &Card, snapshot: &weather::Snapshot, now: i64, t: f32, sli
         let day = (times.sunset - times.sunrise).max(0) / 60;
         let span = (times.day_end - times.day_start).max(1);
         let night = (span / 60 - day).max(0);
-        c.text(40.0, 186.0, &format!("白昼 {}小时{:02}分", day / 60, day % 60), 10.0, W::Regular, theme::GRAY, H::Left);
-        c.text(384.0, 186.0, &format!("夜晚 {}小时{:02}分", night / 60, night % 60), 10.0, W::Regular, theme::DIM, H::Right);
+        c.text(40.0, 186.0, &crate::tr!("白昼 {}小时{:02}分", "Daylight {}h {:02}m"; day / 60, day % 60), 10.0, W::Regular, theme::GRAY, H::Left);
+        c.text(384.0, 186.0, &crate::tr!("夜晚 {}小时{:02}分", "Night {}h {:02}m"; night / 60, night % 60), 10.0, W::Regular, theme::DIM, H::Right);
         let (bx, bw, by, bh) = (40.0, 344.0, 192.0, 7.0);
         let frac = |at: i64| ((at - times.day_start) as f32 / span as f32).clamp(0.0, 1.0);
         c.fill(bx, by, bw, bh, bh / 2.0, Color32::from_rgb(38, 50, 92));
@@ -529,7 +529,7 @@ fn paint_sun_times(c: &Card, snapshot: &weather::Snapshot, now: i64, t: f32, sli
             let x = bx + bw * frac(now) * ease_out(slide);
             c.circle(x, by + bh / 2.0, 5.2, Color32::BLACK);
             c.circle(x, by + bh / 2.0, 3.6, theme::WHITE);
-            c.text(x.clamp(bx + 44.0, bx + bw - 48.0), 211.0, &format!("现在 {}", times.clock(now)), 8.5, W::Semibold, theme::WHITE, H::Center);
+            c.text(x.clamp(bx + 44.0, bx + bw - 48.0), 211.0, &crate::tr!("现在 {}", "Now {}"; times.clock(now)), 8.5, W::Semibold, theme::WHITE, H::Center);
         }
     }
 }
@@ -554,16 +554,16 @@ fn paint_forecast(c: &Card, snapshot: &weather::Snapshot, t: f32, lift: f32, pre
 
     let (tx, tw) = ([212.0, 300.0], 84.0);
     let dash = "—".to_string();
-    stat_tile(c, tx[0], 38.0, tw, "体感", &snapshot.feels.map(|v| format!("{v:.0}°")).unwrap_or(dash.clone()), |c, x, y| thermo_glyph(c, x, y, WARN));
-    stat_tile(c, tx[1], 38.0, tw, "湿度", &snapshot.humidity.map(|v| format!("{v}%")).unwrap_or(dash.clone()), |c, x, y| paint::droplet(c, x, y, 11.0, RAIN));
-    stat_tile(c, tx[0], 77.0, tw, "风速", &snapshot.wind.map(|v| format!("{v:.0} km/h")).unwrap_or(dash), |c, x, y| wind_glyph(c, x, y, theme::CYAN));
+    stat_tile(c, tx[0], 38.0, tw, crate::tr!("体感", "Feels like"), &snapshot.feels.map(|v| format!("{v:.0}°")).unwrap_or(dash.clone()), |c, x, y| thermo_glyph(c, x, y, WARN));
+    stat_tile(c, tx[1], 38.0, tw, crate::tr!("湿度", "Humidity"), &snapshot.humidity.map(|v| format!("{v}%")).unwrap_or(dash.clone()), |c, x, y| paint::droplet(c, x, y, 11.0, RAIN));
+    stat_tile(c, tx[0], 77.0, tw, crate::tr!("风速", "Wind"), &snapshot.wind.map(|v| format!("{v:.0} km/h")).unwrap_or(dash), |c, x, y| wind_glyph(c, x, y, theme::CYAN));
     // 第四张是日照入口：暖色底，箭头轻轻摆动提示可点；悬停时小太阳从地平线升起，按下时卡片微缩。
     let entry = c.scaled(tx[1] + tw / 2.0, 94.0, 1.0 - 0.05 * press);
     let c = &entry;
     c.fill(tx[1], 77.0, tw, 34.0, 9.0, paint::alpha(SUN, 0.13 + 0.07 * lift));
     sunrise_glyph(c, tx[1] + 14.0, 77.0 + 16.0, lift, SUN);
-    c.text(tx[1] + 27.0, 77.0 + 14.5, &format!("日出 {}", snapshot.sunrise.as_deref().unwrap_or("--:--")), 9.5, W::Regular, theme::GRAY, H::Left);
-    c.text(tx[1] + 27.0, 77.0 + 28.0, &format!("日落 {}", snapshot.sunset.as_deref().unwrap_or("--:--")), 9.5, W::Semibold, theme::WHITE, H::Left);
+    c.text(tx[1] + 27.0, 77.0 + 14.5, &crate::tr!("日出 {}", "Sunrise {}"; snapshot.sunrise.as_deref().unwrap_or("--:--")), 9.5, W::Regular, theme::GRAY, H::Left);
+    c.text(tx[1] + 27.0, 77.0 + 28.0, &crate::tr!("日落 {}", "Sunset {}"; snapshot.sunset.as_deref().unwrap_or("--:--")), 9.5, W::Semibold, theme::WHITE, H::Left);
     let nudge = (t * 3.0).sin() * 1.2;
     c.path(&[(tx[1] + tw - 9.0 + nudge, 90.0), (tx[1] + tw - 6.0 + nudge, 94.0), (tx[1] + tw - 9.0 + nudge, 98.0)], 1.3, paint::alpha(SUN, 0.9));
 
@@ -578,7 +578,7 @@ fn paint_forecast(c: &Card, snapshot: &weather::Snapshot, t: f32, lift: f32, pre
         let x = col(index);
         if index == 0 { c.fill(x - 24.0, 125.0, 48.0, 94.0, 9.0, Color32::from_white_alpha(9)); }
         let Some(day) = days.get(index) else { c.text(x, 172.0, "—", 12.0, W::Regular, theme::DIM, H::Center); continue; };
-        c.text(x, 135.0, &day.label, 9.5, if index == 0 { W::Semibold } else { W::Regular }, if index == 0 { theme::WHITE } else { theme::GRAY }, H::Center);
+        c.text(x, 135.0, day.display_label(), 9.5, if index == 0 { W::Semibold } else { W::Regular }, if index == 0 { theme::WHITE } else { theme::GRAY }, H::Center);
         let date = day.date.get(5..10).map(|date| date.replace('-', "/")).unwrap_or_else(|| "--/--".into());
         c.text(x, 146.0, &date, 8.5, W::Regular, theme::DIM, H::Center);
         icon(c, x, 159.0, 17.0, weather::kind(day.code, true));
@@ -666,7 +666,7 @@ impl App {
                 if let Some(sun)=&snapshot.sun_times {snapshot.day=now>=sun.sunrise&&now<sun.sunset;}
             }
             self.weather.loading=self.weather_source.runtime.loading();
-            self.weather.error=self.weather_source.runtime.error.map(|e|e.text().to_string()).or_else(||if self.weather_source.client.is_none(){Some("尚未配置和风凭据，请到天气设置填写并测试。".into())}else if self.weather_source.config.location.is_none(){Some("请先选择和风城市，和风暂不支持自动定位。".into())}else{None});
+            self.weather.error=self.weather_source.runtime.error.map(|e|e.text().to_string()).or_else(||if self.weather_source.client.is_none(){Some(crate::tr!("尚未配置和风凭据，请到天气设置填写并测试。", "Enter and test your QWeather credentials in Weather settings.").into())}else if self.weather_source.config.location.is_none(){Some(crate::tr!("请先选择和风城市，和风暂不支持自动定位。", "Choose a QWeather city manually. Auto-detect is unavailable.").into())}else{None});
             return;
         }
         self.weather.poll(&self.settings.weather_city,enabled);
@@ -721,11 +721,11 @@ impl App {
         use crate::extras::{settings_control_row,settings_hint};
         let popup=egui::Id::new("weather-city-options");
         let mut enter=false;
-        let response=settings_control_row(ui,"城市名称",80.0,|ui|{
+        let response=settings_control_row(ui,crate::tr!("城市名称", "City name"),80.0,|ui|{
             ui.horizontal(|ui|{
                 let input=ui.add_sized([ui.available_width()-38.0,32.0],egui::TextEdit::singleline(&mut self.weather.city_input)
-                    .id_salt("weather-city-input").vertical_align(egui::Align::Center).margin(egui::vec2(10.0,7.0)).hint_text("输入城市名称搜索"));
-                let arrow=ui.add_sized([30.0,32.0],egui::Button::new("").corner_radius(7.0)).on_hover_text("选择具体地区");
+                    .id_salt("weather-city-input").vertical_align(egui::Align::Center).margin(egui::vec2(10.0,7.0)).hint_text(crate::tr!("输入城市名称搜索", "Search by city name")));
+                let arrow=ui.add_sized([30.0,32.0],egui::Button::new("").corner_radius(7.0)).on_hover_text(crate::tr!("选择具体地区", "Choose an area"));
                 let center=arrow.rect.center();ui.painter().add(egui::Shape::line(vec![center+egui::vec2(-4.0,-2.0),center+egui::vec2(0.0,2.0),center+egui::vec2(4.0,-2.0)],egui::Stroke::new(1.5,ui.visuals().text_color())));
                 if input.changed() || input.clicked() {ui.memory_mut(|m|m.open_popup(popup));}
                 if arrow.clicked() {ui.memory_mut(|m|m.toggle_popup(popup));}
@@ -743,12 +743,12 @@ impl App {
             ui.spacing_mut().item_spacing.y=2.0;
             let weak=ui.visuals().weak_text_color();
             let note=|ui:&mut egui::Ui,text:&str|{ui.add_space(6.0);ui.label(egui::RichText::new(text).size(12.0).color(weak));ui.add_space(6.0);};
-            if self.weather.city_input.trim().chars().count()<2 {note(ui,"输入至少两个字，搜索城市或地区");}
+            if self.weather.city_input.trim().chars().count()<2 {note(ui,crate::tr!("输入至少两个字，搜索城市或地区", "Type at least two characters to search for a city or area"));}
             else if let Some(error)=self.weather.cities.error.clone() {
                 note(ui,&error);
-                if ui.button("重新搜索").clicked(){self.weather.cities.retry();}
-            }else if self.weather.cities.pending(){ui.add_space(6.0);ui.horizontal(|ui|{ui.spinner();ui.label(egui::RichText::new("正在搜索城市…").size(12.0).color(weak));});ui.add_space(6.0);}
-            else if self.weather.cities.results.is_empty(){note(ui,"未找到城市，试试去掉「市」「县」或用英文名");}
+                if ui.button(crate::tr!("重新搜索", "Search again")).clicked(){self.weather.cities.retry();}
+            }else if self.weather.cities.pending(){ui.add_space(6.0);ui.horizontal(|ui|{ui.spinner();ui.label(egui::RichText::new(crate::tr!("正在搜索城市…", "Searching for cities…")).size(12.0).color(weak));});ui.add_space(6.0);}
+            else if self.weather.cities.results.is_empty(){note(ui,crate::tr!("未找到城市，试试去掉「市」「县」或用英文名", "No cities found. Try a shorter name or the English name."));}
             else {
                 egui::ScrollArea::vertical().max_height(232.0).show(ui,|ui|{
                     for position in &self.weather.cities.results {
@@ -762,8 +762,8 @@ impl App {
             self.weather.city_input=position.label.clone();self.weather.selected_city=Some(position);
             ui.memory_mut(|m|m.close_popup());
         }
-        if let Some(position)=self.weather.picked_city(){settings_hint(ui,&format!("已选择：{} · {}",position.label,position.region));}
-        else {settings_hint(ui,"输入中英文城市名，从下拉列表选择具体地区，再点「添加」。");}
+        if let Some(position)=self.weather.picked_city(){settings_hint(ui,&crate::tr!("已选择：{} · {}", "Selected: {} · {}";position.label,position.region));}
+        else {settings_hint(ui,crate::tr!("输入中英文城市名，从下拉列表选择具体地区，再点「添加」。", "Enter a city name in Chinese or English, choose an area, then click Add."));}
         enter && self.weather.picked_city().is_some()
     }
 
@@ -779,7 +779,7 @@ impl App {
                 (97.0,103.0,w+27.0,18.0)
             }
             None=>{
-                let label=if self.weather_source.displayed==crate::weather_source_ui::Provider::Qweather {self.weather_source.config.location.as_ref().map(|l|l.position.label.clone()).unwrap_or_else(||"选择和风城市".into())}else if self.settings.weather_city.trim().is_empty() {"自动定位".to_string()} else {self.settings.weather_city.clone()};
+                let label=if self.weather_source.displayed==crate::weather_source_ui::Provider::Qweather {self.weather_source.config.location.as_ref().map(|l|l.position.label.clone()).unwrap_or_else(||crate::tr!("选择和风城市", "Choose a QWeather city").into())}else if self.settings.weather_city.trim().is_empty() {crate::tr!("自动定位", "Auto-detect").to_string()} else {self.settings.weather_city.clone()};
                 let label=c.fit(&label,10.5,W::Regular,140.0);
                 let w=c.text_w(&label,10.5,W::Regular)+24.0;
                 let x=209.5-w/2.0;
@@ -798,8 +798,8 @@ impl App {
         let mut pick=None;
         // 背景层：点面板外任何地方都收起。
         if c.live && self.weather.picker_open && c.hit(0.0,0.0,419.0,WEATHER_H,"weather-picker-backdrop").clicked() {pick=Some(Pick::Close);}
-        let mut rows:Vec<(Option<weather::Position>,String,String)>=vec![(None,"自动定位".into(),
-            self.weather.cached_for("",None).map(|s|s.place.clone()).unwrap_or_else(||"按网络出口".into()))];
+        let mut rows:Vec<(Option<weather::Position>,String,String)>=vec![(None,crate::tr!("自动定位", "Auto-detect").into(),
+            self.weather.cached_for("",None).map(|s|s.place.clone()).unwrap_or_else(||crate::tr!("按网络出口", "By network location").into()))];
         let qweather=self.weather_source.displayed==crate::weather_source_ui::Provider::Qweather;
         if qweather {
             rows.clear();for l in &self.weather_source.config.saved {let p=&l.position;rows.push((Some(p.clone()),p.label.clone(),p.region.clone()));}
@@ -843,7 +843,7 @@ impl App {
         if hover>0.0 {p.fill(x+4.0,my+2.0,w-8.0,row-2.0,7.0,Color32::from_white_alpha((hover*10.0) as u8));}
         let full=if qweather{self.weather_source.config.saved.len()}else{self.settings.weather_saved.len()}>=weather::MAX_CITIES;
         p.text(x+18.0,my+19.0,"＋",11.0,W::Semibold,theme::GRAY,H::Center);
-        p.text(x+32.0,my+19.0,if full{"管理城市"}else{"添加或管理城市"},11.0,W::Regular,theme::GRAY,H::Left);
+        p.text(x+32.0,my+19.0,if full{crate::tr!("管理城市", "Manage cities")}else{crate::tr!("添加或管理城市", "Add or manage cities")},11.0,W::Regular,theme::GRAY,H::Left);
         if manage.clicked() {pick=Some(Pick::Manage);}
         if c.live && self.weather.picker_open && c.ui.input(|i|i.key_pressed(egui::Key::Escape)) {pick=Some(Pick::Close);}
         match pick {
@@ -877,7 +877,7 @@ impl App {
         let Some(snapshot) = self.weather_pill().cloned() else { return };
         self.paint_pill_weather(c, x, layout, &snapshot);
         let width = layout.widths[crate::bar_layout::WEATHER];
-        let tip = format!("{} · {}\n更新于 {} · {}", snapshot.place, snapshot.description(), weather::clock(snapshot.at),self.weather_source.displayed.name());
+        let tip = crate::tr!("{} · {}\n更新于 {} · {}", "{} · {}\nUpdated {} · {}"; snapshot.place, snapshot.description(), weather::clock(snapshot.at),self.weather_source.displayed.name());
         // 用 bar_tooltip：常驻胶囊上的提示不能用 on_hover_text，悬浮层会盖住指针、抢走点击。
         if crate::quota_ui::bar_tooltip(c.hit(x - width / 2.0, 1.0, width, 28.0, "weather-pill"), tip).clicked() {
             self.weather.solar_open=false;
@@ -888,7 +888,7 @@ impl App {
     pub(crate) fn draw_side_weather(&mut self,c:&Card,cx:f32,cy:f32) {
         let Some(snapshot)=self.weather_pill() else{return;};
         self.paint_side_weather(c,cx,cy,snapshot);
-        let tip=format!("{} · {}\n更新于 {} · {}",snapshot.place,snapshot.description(),weather::clock(snapshot.at),self.weather_source.displayed.name());
+        let tip=crate::tr!("{} · {}\n更新于 {} · {}", "{} · {}\nUpdated {} · {}";snapshot.place,snapshot.description(),weather::clock(snapshot.at),self.weather_source.displayed.name());
         let response=crate::quota_ui::bar_tooltip(c.hit(cx-17.0,cy-19.0,34.0,38.0,"weather-side"),tip);
         if response.clicked(){self.weather.solar_open=false;self.show_page(WEATHER_PAGE);}
     }
@@ -926,7 +926,7 @@ impl App {
         // 面板最后注册，命中优先级最高。
         let snapshot=self.weather.snapshot.clone();
         let (x,y,w,h)=self.weather_place_trigger(c,snapshot.as_ref());
-        let place=c.hit(x,y,w,h,"weather-place").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("切换城市");
+        let place=c.hit(x,y,w,h,"weather-place").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::tr!("切换城市", "Switch city"));
         let (hover,_)=c.hover_t(&place);
         if hover>0.0 {c.fill(x,y,w,h,h/2.0,Color32::from_white_alpha((hover*14.0) as u8));}
         if place.clicked() {self.weather.picker_open=!self.weather.picker_open;}
@@ -939,8 +939,8 @@ impl App {
     fn page_weather_body(&mut self, c: &Card, header: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         let loading = self.weather.loading;
         let ready=self.weather_can_refresh();
-        header.text(326.0, 23.0, if loading { "更新中" } else if ready { "刷新" } else { "稍后刷新" }, 10.5, W::Regular, if ready { theme::GRAY } else { theme::DIM }, H::Center);
-        if header.hit(304.0, 8.0, 44.0, 21.0, "weather-refresh").on_hover_text("重新获取天气；自动模式会重新定位。请求间隔至少 30 秒，失败后至少 2 分钟").clicked() && ready {
+        header.text(326.0, 23.0, if loading { crate::tr!("更新中", "Updating") } else if ready { crate::tr!("刷新", "Refresh") } else { crate::tr!("稍后刷新", "Try later") }, 10.5, W::Regular, if ready { theme::GRAY } else { theme::DIM }, H::Center);
+        if header.hit(304.0, 8.0, 44.0, 21.0, "weather-refresh").on_hover_text(crate::tr!("重新获取天气；自动模式会重新定位。请求间隔至少 30 秒，失败后至少 2 分钟", "Refresh weather and recheck your location in Auto mode. Wait 30 seconds between requests, or two minutes after an error.")).clicked() && ready {
             self.weather_refresh();
         }
         let footer=WEATHER_H-4.0;
@@ -949,27 +949,27 @@ impl App {
         let source_w=c.text(404.0,footer,source_label,10.0,W::Regular,theme::GRAY,H::Right);
         if source==crate::weather_source_ui::Provider::Qweather {
             let forecast_at=self.weather_source.runtime.stamps().1;
-            let label=if forecast_at>0{format!("预报 {}",weather::clock(forecast_at))}else{"预报未取得".into()};
+            let label=if forecast_at>0{crate::tr!("预报 {}", "Forecast {}";weather::clock(forecast_at))}else{crate::tr!("预报未取得", "Forecast unavailable").into()};
             c.text(120.0,footer,&label,8.5,W::Regular,if forecast_at==0||chrono::Utc::now().timestamp()-forecast_at>crate::qweather::DAILY_INTERVAL{WARN}else{theme::DIM},H::Left);
-            c.hit(116.0,footer-11.0,100.0,15.0,"qweather-forecast-stamp").on_hover_text(format!("预报上次获取：{}",crate::weather_source_ui::updated_at(forecast_at)));
+            c.hit(116.0,footer-11.0,100.0,15.0,"qweather-forecast-stamp").on_hover_text(crate::tr!("预报上次获取：{}", "Last forecast update: {}";crate::weather_source_ui::updated_at(forecast_at)));
             let sources=self.weather.snapshot.as_ref().map(|s|s.attributions.join("\n")).unwrap_or_default();
-            c.text(24.0,footer,"数据归因 ⓘ",9.5,W::Regular,theme::GRAY,H::Left);
-            if c.hit(20.0,footer-12.0,86.0,16.0,"qweather-attributions").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("天气服务由和风天气驱动\n{sources}\n降水概率：日夜较高值")).clicked(){
+            c.text(24.0,footer,crate::tr!("数据归因 ⓘ", "Credits ⓘ"),9.5,W::Regular,theme::GRAY,H::Left);
+            if c.hit(20.0,footer-12.0,86.0,16.0,"qweather-attributions").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::tr!("天气服务由和风天气驱动\n{sources}\n降水概率：日夜较高值", "Weather powered by QWeather\n{sources}\nChance of precipitation: higher of day and night";)).clicked(){
                 let link=self.weather.snapshot.as_ref().and_then(|s|s.attributions.iter().find(|s|url::Url::parse(s).is_ok_and(|u|u.scheme()=="https"))).map(String::as_str).unwrap_or("https://dev.qweather.com/docs/terms/attribution/");
                 cmds.push(Cmd::OpenUrl(link.into()));
             }
         }
-        if c.hit(404.0-source_w,footer-11.0,source_w,15.0,"weather-source").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("天气数据来自{}，点击打开官网",source_label)).clicked() {
+        if c.hit(404.0-source_w,footer-11.0,source_w,15.0,"weather-source").on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::tr!("天气数据来自{}，点击打开官网", "Weather data by {}. Click to open the website.";source_label)).clicked() {
             cmds.push(Cmd::OpenUrl(source.url().into()));
         }
 
         let Some(snapshot) = self.weather.snapshot.clone() else {
             let (title, detail) = if loading {
-                ("正在获取当地天气…", "首次定位需要几秒钟".to_string())
+                (crate::tr!("正在获取当地天气…", "Fetching local weather…"), crate::tr!("首次定位需要几秒钟", "Finding your location may take a few seconds").to_string())
             } else if let Some(error) = &self.weather.error {
-                ("天气暂时取不到", error.clone())
+                (crate::tr!("天气暂时取不到", "Weather is currently unavailable"), error.clone())
             } else {
-                ("还没有天气数据", "点右上「刷新」重试".to_string())
+                (crate::tr!("还没有天气数据", "No weather data yet"), crate::tr!("点右上「刷新」重试", "Click Refresh to try again").to_string())
             };
             c.text(209.5, 104.0, title, 13.0, W::Semibold, theme::WHITE, H::Center);
             c.text(209.5, 124.0, &c.fit(&detail, 10.5, W::Regular, 320.0), 10.5, W::Regular, theme::GRAY, H::Center);
@@ -981,11 +981,11 @@ impl App {
         let stamp = weather::clock(snapshot.at);
         let stale = offline || age > 3600;
         let stamp_x=394.0-source_w;
-        let stamp_label=if source==crate::weather_source_ui::Provider::Qweather{format!("实况 {stamp}")}else{stamp.clone()};
+        let stamp_label=if source==crate::weather_source_ui::Provider::Qweather{crate::tr!("实况 {stamp}", "Current {stamp}";)}else{stamp.clone()};
         c.text(stamp_x, footer, &stamp_label, 8.5, W::Regular, if stale { WARN } else { theme::DIM }, H::Right);
-        c.hit(stamp_x-32.0, footer-9.0, 32.0, 13.0, "weather-stamp").on_hover_text(format!(
-            "上次更新 {}{}",if source==crate::weather_source_ui::Provider::Qweather{crate::weather_source_ui::updated_at(snapshot.at)}else{stamp.clone()},
-            if offline { "，当前显示的是缓存" } else { "" }
+        c.hit(stamp_x-32.0, footer-9.0, 32.0, 13.0, "weather-stamp").on_hover_text(crate::tr!(
+            "上次更新 {}{}", "Last updated {}{}"; if source==crate::weather_source_ui::Provider::Qweather{crate::weather_source_ui::updated_at(snapshot.at)}else{stamp.clone()},
+            if offline { crate::tr!("，当前显示的是缓存", " · showing cached data") } else { "" }
         ));
 
         let response=c.hit(36.0,34.0,347.0,WEATHER_H-48.0,"weather-view").on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1048,9 +1048,9 @@ impl App {
         let faint = Color32::from_white_alpha(160);
         let Some(snapshot) = snapshot else {
             icon_at(&c, width - 74.0, 68.0, 70.0, Kind::Cloud, Some(t));
-            c.text(22.0, 40.0, "天气", 15.0, W::Semibold, theme::WHITE, H::Left);
-            c.text(22.0, 84.0, if self.weather.loading { "正在获取天气…" } else { "尚无天气数据" }, 22.0, W::Bold, theme::WHITE, H::Left);
-            c.text(22.0, 108.0, "选择定位方式并应用位置后，这里会显示当前天气。", 11.5, W::Regular, soft, H::Left);
+            c.text(22.0, 40.0, crate::tr!("天气", "Weather"), 15.0, W::Semibold, theme::WHITE, H::Left);
+            c.text(22.0, 84.0, if self.weather.loading { crate::tr!("正在获取天气…", "Fetching weather…") } else { crate::tr!("尚无天气数据", "No weather data yet") }, 22.0, W::Bold, theme::WHITE, H::Left);
+            c.text(22.0, 108.0, crate::tr!("选择定位方式并应用位置后，这里会显示当前天气。", "Choose and apply a location to see current weather here."), 11.5, W::Regular, soft, H::Left);
             return;
         };
         let kind = kind.unwrap_or(Kind::Cloud);
@@ -1065,16 +1065,16 @@ impl App {
         let temp_w = paint_temp(&c, 22.0, 88.0, &pill_temp_text(&snapshot), 46.0, W::Bold, theme::WHITE, H::Left) + 4.0;
         c.text(28.0 + temp_w, 70.0, snapshot.description(), 14.0, W::Semibold, theme::WHITE, H::Left);
         if let (Some(high), Some(low)) = (snapshot.high, snapshot.low) {
-            c.text(28.0 + temp_w, 89.0, &format!("最高 {high:.0}°  最低 {low:.0}°"), 11.5, W::Regular, soft, H::Left);
+            c.text(28.0 + temp_w, 89.0, &crate::tr!("最高 {high:.0}°  最低 {low:.0}°", "High {high:.0}°  Low {low:.0}°";), 11.5, W::Regular, soft, H::Left);
         }
 
         // 底部一行：体感 / 湿度 / 风速 / 日出日落，以半透明分隔条隔开。
         let mut x = 24.0;
         let stats = [
-            snapshot.feels.map(|v| format!("体感 {v:.0}°")),
-            snapshot.humidity.map(|v| format!("湿度 {v}%")),
-            snapshot.wind.map(|v| format!("风速 {v:.0} km/h")),
-            snapshot.sunrise.as_ref().zip(snapshot.sunset.as_ref()).map(|(a, b)| format!("日出 {a} · 日落 {b}")),
+            snapshot.feels.map(|v| crate::tr!("体感 {v:.0}°", "Feels like {v:.0}°";)),
+            snapshot.humidity.map(|v| crate::tr!("湿度 {v}%", "Humidity {v}%";)),
+            snapshot.wind.map(|v| crate::tr!("风速 {v:.0} km/h", "Wind {v:.0} km/h";)),
+            snapshot.sunrise.as_ref().zip(snapshot.sunset.as_ref()).map(|(a, b)| crate::tr!("日出 {a} · 日落 {b}", "Sunrise {a} · Sunset {b}";)),
         ];
         let limit = width - 150.0;
         c.fill(12.0, 108.0, width - 24.0, 32.0, 10.0, Color32::from_black_alpha(46));
@@ -1089,12 +1089,12 @@ impl App {
         let ready = self.weather_can_refresh();
         let (bx, by) = (width - 32.0, 124.0);
         let button = ui.interact(c.rect(bx - 13.0, by - 13.0, 26.0, 26.0), ui.id().with("weather-hero-refresh"), if ready { egui::Sense::click() } else { egui::Sense::hover() })
-            .on_hover_text(if ready { "刷新天气；自动模式会重新定位" } else { "刚刚刷新过，请稍后再试" });
+            .on_hover_text(if ready { crate::tr!("刷新天气；自动模式会重新定位", "Refresh weather and recheck your location in Auto mode") } else { crate::tr!("刚刚刷新过，请稍后再试", "Just refreshed. Try again shortly.") });
         let hover = ctx.animate_bool_with_time(button.id, ready && button.hovered(), 0.12);
         c.circle(bx, by, 13.0, Color32::from_white_alpha((34.0 + 40.0 * hover) as u8));
         let spin = if self.weather.loading { ctx.request_repaint(); ctx.input(|i| i.time) as f32 * 6.0 } else { 0.0 };
         paint::reset(&c.scaled(bx, by, 0.95), bx, by, spin, if ready || self.weather.loading { theme::WHITE } else { faint });
-        c.text(bx - 20.0, 128.5, &format!("更新于 {}", weather::clock(snapshot.at)), 11.0, W::Regular, faint, H::Right);
+        c.text(bx - 20.0, 128.5, &crate::tr!("更新于 {}", "Updated {}"; weather::clock(snapshot.at)), 11.0, W::Regular, faint, H::Right);
         if button.clicked() { self.weather_refresh(); }
     }
 
@@ -1112,16 +1112,16 @@ impl App {
             self.weather_settings_hero(ui);
             ui.add_space(5.0);
             ui.horizontal_wrapped(|ui|{
-                ui.label(egui::RichText::new("天气数据来自").size(11.5).color(ui.visuals().weak_text_color()));
+                ui.label(egui::RichText::new(crate::tr!("天气数据来自", "Weather data by")).size(11.5).color(ui.visuals().weak_text_color()));
                 let source=self.weather_source.displayed;ui.hyperlink_to(source.name(),source.url());
-                ui.label(egui::RichText::new("· 离线时保留上次天气，温度转灰提示").size(11.5).color(ui.visuals().weak_text_color()));
+                ui.label(egui::RichText::new(crate::tr!("· 离线时保留上次天气，温度转灰提示", "· Offline: keeps the last reading and dims the temperature")).size(11.5).color(ui.visuals().weak_text_color()));
             });
             ui.add_space(8.0);
         }
         let selected_before=self.weather_source.selected;
         self.weather_source_settings(ui);
         // 本帧刚切换来源：上面已画的天气属于旧来源，丢弃这一帧重画，避免草稿里闪现默认源数据。
-        if self.weather_source.selected!=selected_before && applied {ui.ctx().request_discard("天气来源已切换");}
+        if self.weather_source.selected!=selected_before && applied {ui.ctx().request_discard(crate::tr!("天气来源已切换", "Weather source switched"));}
         ui.add_space(12.0);
         if self.weather_source.selected==crate::weather_source_ui::Provider::Qweather {
             self.qweather_city_settings(ui);return;
@@ -1136,7 +1136,7 @@ impl App {
                 });
         }
 
-        settings_label(ui,"城市");
+        settings_label(ui,crate::tr!("城市", "Cities"));
         settings_card(ui,|ui|{
             ui.spacing_mut().item_spacing.y=4.0;
             let current=self.settings.weather_position.clone();
@@ -1147,7 +1147,7 @@ impl App {
                 let city=position.as_ref().map(|p|p.label.as_str()).unwrap_or("");
                 let cached=self.weather.cached_for(city,position.as_ref()).cloned();
                 let (title,detail)=match &position {
-                    None=>("自动定位".to_string(),cached.as_ref().map(|s|format!("按网络出口识别 · 当前为 {}",s.place)).unwrap_or_else(||"按网络出口识别所在城市；使用代理时可能是代理所在地".into())),
+                    None=>(crate::tr!("自动定位", "Auto-detect").to_string(),cached.as_ref().map(|s|crate::tr!("按网络出口识别 · 当前为 {}", "Based on your network · Currently {}";s.place)).unwrap_or_else(||crate::tr!("按网络出口识别所在城市；使用代理时可能是代理所在地", "Detect the city from your network. If you use a proxy, its location may appear instead.").into())),
                     Some(p)=>(p.label.clone(),p.region.clone()),
                 };
                 let (click,remove)=city_row(ui,position==current,position.is_some(),&title,&detail,cached.as_ref(),accent);
@@ -1157,14 +1157,14 @@ impl App {
             if let Some(position)=removed {self.remove_weather_city(&position);}
             else if let Some(position)=chosen {self.switch_weather_city(position);}
             ui.add_space(4.0);
-            settings_hint(ui,&format!("最多保存 {} 个城市。点上方列表或岛上天气页的地点就能切换；只有当前城市会在后台定时更新。",weather::MAX_CITIES));
+            settings_hint(ui,&crate::tr!("最多保存 {} 个城市。点上方列表或岛上天气页的地点就能切换；只有当前城市会在后台定时更新。", "Save up to {} cities. Switch from this list or the island weather page. Only the active city updates in the background.";weather::MAX_CITIES));
         });
 
-        settings_label(ui,"添加城市");
+        settings_label(ui,crate::tr!("添加城市", "Add a city"));
         settings_card(ui,|ui|{
             let full=self.settings.weather_saved.len()>=weather::MAX_CITIES;
             if full {
-                settings_hint(ui,&format!("已保存 {} 个城市，删除一个后再添加。",weather::MAX_CITIES));
+                settings_hint(ui,&crate::tr!("已保存 {} 个城市，删除一个后再添加。", "{} cities saved. Remove one to add another.";weather::MAX_CITIES));
                 return;
             }
             let mut add=self.weather_city_picker(ui);
@@ -1173,27 +1173,27 @@ impl App {
             let ready=picked.is_some() && !exists;
             ui.add_space(2.0);
             ui.horizontal(|ui|{
-                let text=egui::RichText::new("添加").size(13.0)
+                let text=egui::RichText::new(crate::tr!("添加", "Add")).size(13.0)
                     .color(if ready{Color32::WHITE}else{color(&ctx,Color32::from_gray(150),Color32::from_gray(120))});
                 let button=egui::Button::new(text).fill(if ready{accent}else{color(&ctx,Color32::from_rgb(52,52,56),Color32::from_rgb(232,235,240))})
                     .stroke(egui::Stroke::NONE).corner_radius(8.0);
                 add|=ui.add_enabled_ui(ready,|ui|ui.add_sized([88.0,32.0],button)).inner.clicked();
-                let status=if exists {"这个城市已经在列表里"} else if picked.is_none() {"先从下拉列表确认具体地区"} else {""};
+                let status=if exists {crate::tr!("这个城市已经在列表里", "This city is already in the list")} else if picked.is_none() {crate::tr!("先从下拉列表确认具体地区", "Choose an area from the list first")} else {""};
                 if !status.is_empty(){ui.label(egui::RichText::new(status).size(11.5).color(ui.visuals().weak_text_color()));}
             });
             if add && ready {self.add_weather_city();}
         });
 
-        settings_label(ui,"更新与数据");
+        settings_label(ui,crate::tr!("更新与数据", "Updates and data"));
         settings_card(ui,|ui|{
-            info_row(ui,"自动更新",|ui|{ui.label(egui::RichText::new(if self.weather_source.displayed==crate::weather_source_ui::Provider::Qweather{"实况约 60 分钟 · 预报约 6 小时"}else{"每 15 分钟"}).size(12.5).color(ui.visuals().weak_text_color()));});
+            info_row(ui,crate::tr!("自动更新", "Auto-update"),|ui|{ui.label(egui::RichText::new(if self.weather_source.displayed==crate::weather_source_ui::Provider::Qweather{crate::tr!("实况约 60 分钟 · 预报约 6 小时", "Current conditions every ~60 min · Forecast every ~6 hr")}else{crate::tr!("每 15 分钟", "Every 15 min")}).size(12.5).color(ui.visuals().weak_text_color()));});
             ui.separator();
-            info_row(ui,"离线时",|ui|{ui.label(egui::RichText::new("保留上次天气，温度转灰提示").size(12.5).color(ui.visuals().weak_text_color()));});
+            info_row(ui,crate::tr!("离线时", "When offline"),|ui|{ui.label(egui::RichText::new(crate::tr!("保留上次天气，温度转灰提示", "Keep the last reading and dim the temperature")).size(12.5).color(ui.visuals().weak_text_color()));});
             ui.separator();
-            info_row(ui,"数据来源",|ui|{
+            info_row(ui,crate::tr!("数据来源", "Data source"),|ui|{
                 let source=self.weather_source.displayed;
                 if source==crate::weather_source_ui::Provider::OpenMeteo{ui.hyperlink_to("CC BY 4.0","https://creativecommons.org/licenses/by/4.0/");}
-                else{ui.hyperlink_to("来源说明","https://dev.qweather.com/docs/terms/attribution/");}
+                else{ui.hyperlink_to(crate::tr!("来源说明", "Source details"),"https://dev.qweather.com/docs/terms/attribution/");}
                 ui.label(egui::RichText::new("·").color(ui.visuals().weak_text_color()));
                 ui.hyperlink_to(source.name(),source.url());
             });
@@ -1218,7 +1218,7 @@ pub(crate) fn city_row(ui: &mut egui::Ui, selected: bool, removable: bool, title
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::click());
     let remove_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 18.0, rect.center().y), egui::vec2(26.0, 26.0));
     let remove = if removable {
-        Some(ui.interact(remove_rect, response.id.with("remove"), egui::Sense::click()).on_hover_text("删除这个城市"))
+        Some(ui.interact(remove_rect, response.id.with("remove"), egui::Sense::click()).on_hover_text(crate::tr!("删除这个城市", "Remove this city")))
     } else { None };
     let row_hover = response.hovered() && !remove.as_ref().is_some_and(|r| r.hovered());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1287,7 +1287,7 @@ pub(crate) fn city_option(ui: &mut egui::Ui, position: &weather::Position, chose
     let canvas = Card::new(ui, rect.min, rect);
     location_glyph(&canvas, 18.0, 22.5, if chosen { accent } else { weak }, color(&ctx, Color32::from_rgb(40, 40, 44), Color32::WHITE));
     let right = rect.right() - 12.0;
-    let tag = if chosen { Some(("✓", accent)) } else if saved { Some(("已添加", weak)) } else { None };
+    let tag = if chosen { Some(("✓", accent)) } else if saved { Some((crate::tr!("已添加", "Added"), weak)) } else { None };
     let tag_w = tag.map(|(t, c)| painter.text(egui::pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, t, egui::FontId::proportional(12.0), c).width()).unwrap_or(0.0);
     let clip = egui::Rect::from_min_max(rect.min + egui::vec2(32.0, 0.0), egui::pos2(right - tag_w - 8.0, rect.bottom()));
     let text_painter = painter.with_clip_rect(clip.intersect(painter.clip_rect()));

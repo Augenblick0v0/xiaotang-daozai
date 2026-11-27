@@ -47,6 +47,7 @@ pub mod clipboard;
 pub mod side_dock;
 mod task_picker;
 pub mod model;
+pub mod locale;
 pub mod renderer;
 #[cfg(all(windows, feature = "sdk-material"))]
 pub mod material;

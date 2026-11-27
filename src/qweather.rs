@@ -13,7 +13,7 @@ pub(crate) const DAILY_INTERVAL:i64=21600;
 #[derive(Clone,Copy,Default,PartialEq,Eq,Serialize,Deserialize)]
 pub(crate) enum Provider {#[default] OpenMeteo,Qweather}
 impl Provider {
-    pub fn name(self)->&'static str {match self {Self::OpenMeteo=>"Open-Meteo",Self::Qweather=>"和风天气"}}
+    pub fn name(self)->&'static str {match self {Self::OpenMeteo=>"Open-Meteo",Self::Qweather=>crate::tr!("和风天气", "QWeather")}}
     pub fn url(self)->&'static str {match self {Self::OpenMeteo=>"https://open-meteo.com/",Self::Qweather=>"https://www.qweather.com/"}}
 }
 
@@ -33,22 +33,22 @@ impl Config {
 pub(crate) enum Error {Invalid,Auth,Rate,Limit,Network,Response,Storage,Disabled}
 impl Error {
     pub fn text(self)->&'static str {match self {
-        Self::Invalid=>"请填写有效的官方 API Host 和 API Key。",Self::Auth=>"凭据被拒绝，请检查 Host、Key 和两类 API 权限。",
-        Self::Rate=>"和风请求过于频繁，已暂停自动重试，请稍后手动刷新。",Self::Limit=>"本机本月已达 5,000 次上限，已停止和风请求；可切回 Open-Meteo。",
-        Self::Network=>"无法连接和风天气，请检查网络后重试。",Self::Response=>"和风返回的数据无效或暂不可用。",Self::Storage=>"无法安全保存配置或请求计数，已停止请求。",Self::Disabled=>"天气模块已关闭，请先在页面模块中开启。",
+        Self::Invalid=>crate::tr!("请填写有效的官方 API Host 和 API Key。", "Enter a valid QWeather API host and key."),Self::Auth=>crate::tr!("凭据被拒绝，请检查 Host、Key 和两类 API 权限。", "Credentials rejected. Check the host, key, and both API permissions."),
+        Self::Rate=>crate::tr!("和风请求过于频繁，已暂停自动重试，请稍后手动刷新。", "QWeather rate limit reached. Auto-retry is paused. Refresh manually later."),Self::Limit=>crate::tr!("本机本月已达 5,000 次上限，已停止和风请求；可切回 Open-Meteo。", "This device has reached the monthly limit of 5,000 requests. Switch to Open-Meteo to continue."),
+        Self::Network=>crate::tr!("无法连接和风天气，请检查网络后重试。", "Unable to reach QWeather. Check your connection and try again."),Self::Response=>crate::tr!("和风返回的数据无效或暂不可用。", "QWeather returned invalid data or is temporarily unavailable."),Self::Storage=>crate::tr!("无法安全保存配置或请求计数，已停止请求。", "Could not save settings or the request count securely. Requests have stopped."),Self::Disabled=>crate::tr!("天气模块已关闭，请先在页面模块中开启。", "Enable Weather in Modules to continue."),
     }}
     fn pauses(self)->bool {matches!(self,Self::Auth|Self::Rate|Self::Limit|Self::Storage)}
 }
 
 pub(crate) fn normalize_host(input:&str)->Result<String,&'static str> {
     let input=input.trim().to_ascii_lowercase();
-    if input.is_empty(){return Err("请填写控制台分配的 API Host。");}
+    if input.is_empty(){return Err(crate::tr!("请填写控制台分配的 API Host。", "Enter the API host assigned in the console."));}
     let host=input.strip_prefix("https://").unwrap_or(&input).to_string();
     if host.len()>253 || !host.ends_with(".qweatherapi.com") || !host.split('.').all(|label|{
         !label.is_empty() && label.len()<=63 && label.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
             && label.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
             && label.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-')
-    }) {return Err("请填写官方 qweatherapi.com 专属域名，不含路径、端口或其他参数。");}
+    }) {return Err(crate::tr!("请填写官方 qweatherapi.com 专属域名，不含路径、端口或其他参数。", "Enter your assigned qweatherapi.com domain without a path, port, or other parameters."));}
     Ok(host)
 }
 
