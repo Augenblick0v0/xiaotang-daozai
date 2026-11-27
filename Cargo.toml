@@ -143,6 +143,7 @@ keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 egui-wgpu = { version = "0.31", default-features = false, features = ["surface-test"] }
+pollster = "0.4"
 
 [profile.release]
 opt-level = 3
