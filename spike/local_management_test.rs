@@ -162,6 +162,89 @@ fn script_settings_controls_save_values_in_the_owner_page() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn saving_notes_rotation_again_clears_only_the_manual_island_override() -> Result<()> {
+    const ID: &str = "daozai.notes";
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-notes-rotation-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let mut host = LocalPlugins::open(dir.clone());
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json");
+    host.install(&sample)?;
+    let mut record = host.records["example.payday"].clone();
+    let package = record.package.as_mut().unwrap();
+    package.manifest.id = ID.into();
+    package.manifest.name = "便签本".into();
+    package.manifest.owner = "status".into();
+    package.manifest.capabilities = vec![
+        "status.page".into(), "settings".into(), "storage".into(), "island.pinned".into(),
+    ];
+    package.manifest.settings = serde_json::from_value(json!([{
+        "key":"pin_mode", "label":"常驻便签", "type":"choice", "default":"latest",
+        "choices":[
+            {"value":"specified","label":"指定一张"},
+            {"value":"latest","label":"最新一张"},
+            {"value":"rotate","label":"置顶轮播"}
+        ]
+    }]))?;
+    package.source = r#"
+        function refresh({settings, storage}) {
+            const note = storage.pin_override === settings.pin_mode
+                ? storage.notes.find(note => note.id === storage.pin_id)
+                : storage.notes.find(note => note.pinned);
+            return {pinned: {text: note.text}, storage};
+        }
+    "#.into();
+    package.manifest.validate()?;
+    record.values = package.settings_values(&Values::new());
+    record.values.insert("pin_mode".into(), "rotate".into());
+    let expected = json!({
+        "notes":[
+            {"id":"n-1","text":"轮播中的便签","pinned":1},
+            {"id":"n-2","text":"手动常驻的便签","pinned":null}
+        ],
+        "current":"n-2","pin_id":"n-2","next_id":3,"search":"手动"
+    });
+    record.storage = expected.clone();
+    record.storage["pin_override"] = json!("rotate");
+    host.put(ID, record)?;
+    host.enable(ID, true)?;
+    host.set_pinned(ID, true)?;
+
+    let caption = |host: &mut LocalPlugins| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            host.tick(false, false, "2026-11-28");
+            if let Some(display) = host.pinned_displays(false).0.into_iter().next() {
+                return display.caption();
+            }
+            assert!(Instant::now() < deadline, "等待便签常驻超时：{:?}", host.errors.get(ID));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    assert_eq!(caption(&mut host), "手动常驻的便签");
+
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    click(&ctx, "保存设置", |ui| host.standalone_settings(ui, ID));
+    assert_eq!(host.records[ID].values["pin_mode"], "rotate");
+    assert_eq!(host.records[ID].storage, expected);
+    assert_eq!(caption(&mut host), "轮播中的便签");
+
+    drop(host);
+    let mut host = LocalPlugins::open(dir.clone());
+    assert_eq!(host.records[ID].values["pin_mode"], "rotate");
+    assert_eq!(host.records[ID].storage, expected);
+    assert_eq!(caption(&mut host), "轮播中的便签");
+    drop(host);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn storage_limit_error_is_visible_in_local_plugin_details() -> Result<()> {
