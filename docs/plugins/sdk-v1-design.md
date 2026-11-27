@@ -427,7 +427,7 @@ function refresh({settings}) {
 
 > 阅读我的 PR、使用场景和岛仔 SDK。列出可复用的业务逻辑和已有测试。选择一个设置归属，把定时、按钮和事件写进清单。用 refresh、action 或 event 接收输入并返回结果。生成最小包和模拟数据，标清哪些能在当前宿主试装、哪些需要新接口。验证启停、重启和卸载恢复。保留原作者与素材许可。
 
-#### 状态页交互、专注事件和提醒
+#### 状态页交互、宿主事件和提醒
 
 在清单中同时声明 `action` 和 `status.page`。`status.actions` 最多 3 个按钮，每个按钮填写 `{id, label}`，标签 1 至 6 字。`status.fields` 最多 3 个输入框，每个填写 `{key, label, value?, max, multiline?}`，标签 1 至 28 字，`max` 为 1 至 200 的整数，`value` 是可选初始值。每组的 ID 或键须唯一，由小写英文字母开头，最多 40 个字符，可用小写英文字母、数字、下划线和连字符。自定义布局用 `actions`、`fields` 选择控件位置，默认布局将控件放在读数下方。
 
@@ -438,6 +438,11 @@ function refresh({settings}) {
 点击脚本动作时，岛仔在后台调用 `action({settings, storage, today, source?, action:{id, form}})`。`form` 是字段键到文字的映射，未填的字段为 `""`。按钮和列表项只在生成它们的状态结果仍有效时接受点击。状态刷新、停用插件、修改设置或关闭所属模块都会使对应的旧结果失效。
 
 清单声明 `event` 并列出 `"events":["focus.finished"]`。每次专注计时结束只投递一次。同一个插件已有调用时，事件按顺序等候。插件停用或所属模块关闭期间的事件不补发。全局函数 `event(input)` 收到与 `refresh` 相同的通用字段及 `event:{name, id, at, minutes}`，`at` 为 Unix 秒，`minutes` 为本轮配置的专注分钟数。
+
+- **设备占用**。Windows 独立状态页可把 `device.use` 加入 `events`。用户在所属设置页打开「设备占用」后，收到 `event:{name,id,at,kind,devices}`。`kind` 可为 `snapshot`、`changed` 或 `unavailable`。`devices` 是 `{camera:[应用名],microphone:[应用名]}`，每次包含当前所有占用项。Windows 记录不可用时 `devices` 为 `null`。宿主提供 Windows 实际记录的当前用户活动，密集变更合并为最新快照。
+- **数字键切页**。独立状态页同时声明 `event`、`navigation.goto`、`events: ["keyboard.key"]` 和 `keyboardKeys: ["1","2"]`。用户点击插件页标题旁的「键盘切页」，岛仔获得焦点后才发送声明过的单个数字 `event:{name,id,at,key}`。收起、失焦、编辑输入、锁屏或按 Esc 时退出。事件可返回 `{goto:"music"}`，只跳到已开启的内置页面。页面键与 `navigation.shortcuts` 一致。
+- **拖放并另存**。Windows 独立状态页声明 `file.drop` 和 `fileDrop: {extensions:["xml","srt","csv"]}`。用户把文件放到展开的插件页，宿主将本次文本文件交给 `fileDrop({files,settings})`。每项为 `{name,text}`，不含文件路径。输入最多 8 项，单文件 128 KiB，合计 512 KiB，仅 UTF-8。返回 `{files:[{source:0,text,extension:"xml"}]}`，`source` 按输入从 0 编号。每个输入最多对应一个输出，省略 `extension` 沿用源扩展名。用户确认保存后，岛仔在源文件旁创建新文件，遇到重名自动加入序号。
+- **Codex 任务**。 Windows 独立状态页声明 `codex.tasks`，向用户申请本机任务状态。接入 Hook、读取快照和点击回到会话见 [Codex 任务插件](codex-tasks.md)。
 
 声明 `notice` 后，三个脚本入口都可返回 `notice:{id, title, body?}`。ID 为 1 至 128 字，标题为 1 至 40 字，正文可省略，最多 120 字。每个插件同一 ID 只显示一次，60 秒内最多发出一条。提醒显示和正文遵循岛仔现有的通知开关。
 

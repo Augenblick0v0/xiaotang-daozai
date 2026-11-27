@@ -1,0 +1,17 @@
+{
+  "id": "example.text-file-drop",
+  "name": "文本整理",
+  "author": "岛仔",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": ["status.page", "file.drop"],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": [],
+  "fileDrop": {"extensions": ["xml", "srt", "vtt", "csv", "tsv", "txt"]},
+  "statusLayout": {"components": [{"type": "state"}, {"type": "text"}]}
+}

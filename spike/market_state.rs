@@ -399,6 +399,8 @@ impl LocalPlugins {
                 storage: Value::Null,
                 material_granted: false,
                 source_grant: None,
+                device_use_granted: false,
+                codex_tasks_granted: false,
                 source_refresh_seconds: None,
                 market_revoked: false,
                 status_page_disabled: false,
@@ -595,6 +597,8 @@ fn prepare_record(mut record: Record, package: Package) -> Result<Record> {
         )?;
     }
     record.values = values;
+    record.device_use_granted &= package.manifest.declares_device_use();
+    record.codex_tasks_granted &= package.manifest.has_capability("codex.tasks");
     record.package = Some(package);
     Ok(record)
 }

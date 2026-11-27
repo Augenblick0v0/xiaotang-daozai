@@ -1494,6 +1494,11 @@ mod open_path_tests {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(all(windows, feature = "sdk-js"))]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--codex-task-hook") {
+        daozai::sdk_spike::codex_tasks::run_hook();
+        return std::process::ExitCode::SUCCESS;
+    }
     #[cfg(any(feature="sdk-js",feature="sdk-wasm"))]
     if let Some(code)=daozai::sdk_spike::command(){return code;}
     diagnostics::install();

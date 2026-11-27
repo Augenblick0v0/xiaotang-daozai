@@ -711,3 +711,43 @@ fn plugin_status_long_card_scrolls_without_changing_island_page() {
     assert_eq!(h.app.page(), page);
     assert!(bottom_visible(&h), "滚动后应显示卡片底部的标签");
 }
+
+
+#[test]
+fn plugin_keyboard_can_route_only_after_explicit_activation_and_stops_on_escape() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let id = "example.keyboard-pages";
+    h.app.plugins.install(&std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("spike/examples/keyboard-pages/plugin.json")).unwrap();
+    h.app.plugins.enable(id, true).unwrap();
+    h.app.set_page_visible(crate::app::FOCUS_PAGE, true);
+    h.app.set_page_visible(crate::app::CALENDAR_PAGE, true);
+    h.app.show_status_page(id);
+    let shortcut = H::local(325.0, 18.0);
+    h.hover(shortcut, 0.8);
+    let key = |key| egui::Event::Key {
+        key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+    };
+    let plugin = h.app.page();
+    h.frame(vec![key(egui::Key::Num2)]);
+    for _ in 0..5 { h.frame(vec![]); }
+    assert_eq!(h.app.page(), plugin);
+    h.frame(vec![egui::Event::Key {
+        key: egui::Key::Num2, physical_key: None, pressed: false, repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    h.click(shortcut);
+    assert!(h.cmds.iter().any(|command| matches!(command, crate::app::Cmd::Focus)));
+    h.frame(vec![key(egui::Key::Num2)]);
+    let until = Instant::now() + Duration::from_secs(2);
+    while h.app.page() == plugin && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(8));
+        h.frame(vec![]);
+    }
+    assert_eq!(h.app.page(), crate::app::FOCUS_PAGE);
+    h.frame(vec![key(egui::Key::Escape)]);
+    h.frame(vec![key(egui::Key::Num3)]);
+    for _ in 0..12 { h.frame(vec![]); }
+    assert_eq!(h.app.page(), crate::app::FOCUS_PAGE);
+}

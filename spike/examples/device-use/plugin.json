@@ -1,0 +1,20 @@
+{
+  "id": "example.device-use",
+  "name": "设备占用",
+  "author": "岛仔",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": ["status.page", "island.pinned", "event"],
+  "events": ["device.use"],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": [],
+  "statusLayout": {
+    "components": [{"type": "state"}, {"type": "list"}],
+    "style": {"density": "compact"}
+  }
+}

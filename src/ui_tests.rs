@@ -2020,6 +2020,64 @@ fn shelf_quick_drop_in_the_capture_zone_shows_the_added_file(){
     assert!(!h.app.open && !h.app.settings_open,"关闭置物架后应忽略拖入");
 }
 
+#[cfg(all(windows, feature="sdk-js"))]
+#[test]
+fn plugin_file_drop_runs_only_on_the_open_target_and_saves_on_confirmation() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let directory = crate::model::config_dir().join("plugin-file-drop");
+    std::fs::create_dir_all(&directory).unwrap();
+    let manifest = directory.join("plugin.json");
+    std::fs::write(&manifest, r#"{
+        "id":"test.xml-fix", "name":"XML 修复", "author":"测试", "version":"1.0.0", "api":1,
+        "runtime":"js", "entry":"main.js", "cover":"cover.png", "owner":"status",
+        "capabilities":["status.page", "file.drop"], "dataVersion":1, "permissions":{}, "settings":[],
+        "fileDrop":{"extensions":["xml"]}
+    }"#).unwrap();
+    std::fs::write(directory.join("main.js"), r#"
+        function refresh() { return {status: {state: 'idle', label: '拖入时间线'}}; }
+        function fileDrop({files}) { return {files: [{source: 0, text: files[0].text.replace('old', 'fixed')}]}; }
+    "#).unwrap();
+    std::fs::write(directory.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
+    let original = directory.join("时间线.xml");
+    let result = directory.join("时间线-岛仔.xml");
+    std::fs::write(&original, "<old />").unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable("test.xml-fix", true).unwrap();
+    h.app.settings.visible_pages[3] = false;
+    h.app.settings.pet = false;
+    h.app.show_status_page("test.xml-fix");
+    h.hover(Pos2::new(WIN_W / 2.0, 48.0), 1.0);
+    assert!(h.app.open && h.app.is_plugin_status_page());
+    assert!(h.file_drop_zone.unwrap().height() > 96.0);
+
+    h.hovered_files.push(egui::HoveredFile { path: Some(original.clone()), ..Default::default() });
+    h.frame(vec![]);
+    assert!(h.app.is_plugin_status_page() && !h.app.drag_hot);
+    h.hovered_files.clear();
+    h.dropped_files.push(egui::DroppedFile { path: Some(original.clone()), ..Default::default() });
+
+    let mut save_button = None;
+    for _ in 0..120 {
+        h.frame(vec![]);
+        save_button = h.shapes.iter().find_map(|shape| {
+            let egui::Shape::Text(text) = &shape.shape else { return None };
+            (text.galley.text() == "保存结果").then(|| text.pos + text.galley.size() / 2.0)
+        });
+        if save_button.is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(h.app.shelf.items.is_empty() && !result.exists());
+    h.click(save_button.expect("文件处理完成后应有保存入口"));
+    for _ in 0..120 {
+        h.frame(vec![]);
+        if result.exists() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), "<old />");
+    assert_eq!(std::fs::read_to_string(&result).unwrap(), "<fixed />");
+}
+
 #[test]
 fn settings_opening_restores_focus_once_without_becoming_topmost() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());

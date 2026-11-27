@@ -778,6 +778,8 @@ pub struct App {
     #[cfg(feature="sdk-js")]
     plugin_form_focused: bool,
     #[cfg(feature="sdk-js")]
+    plugin_keyboard: Option<crate::sdk_spike::local::plugin_keyboard::Session>,
+    #[cfg(feature="sdk-js")]
     pub(crate) pinned_displays: Vec<crate::sdk_spike::local::PinnedDisplay>,
     #[cfg(feature="sdk-js")]
     pinned_horizontal_width: f32,
@@ -851,6 +853,8 @@ pub struct App {
     wheel_page_at: f64,
 
     // 拖入
+    #[cfg(all(windows, feature="sdk-js"))]
+    plugin_file_drop: crate::sdk_spike::local::plugin_file_drop::State,
     pub(crate) drag_hot: bool,
     drag_departing: bool,
     pub(crate) drag_a: f32,
@@ -1044,6 +1048,8 @@ impl App {
             #[cfg(feature="sdk-js")]
             plugin_form_focused: false,
             #[cfg(feature="sdk-js")]
+            plugin_keyboard: None,
+            #[cfg(feature="sdk-js")]
             pinned_displays: Vec::new(),
             #[cfg(feature="sdk-js")]
             pinned_horizontal_width: WIN_W,
@@ -1098,6 +1104,8 @@ impl App {
             content_scroll: None,
             wheel_at: -1.0,
             wheel_page_at: -1.0,
+            #[cfg(all(windows, feature="sdk-js"))]
+            plugin_file_drop: Default::default(),
             drag_hot: false,
             drag_departing: false,
             drag_a: 0.0,
@@ -2265,9 +2273,11 @@ impl App {
                     crate::plugin_status_ui::STATUS_PAGE_H, |(id,_)|self.plugins.status_height(id),
                 );
                 #[cfg(windows)]
-                if page.is_some_and(|(id,_)|self.plugins.source_attribution(id).is_some()) {
-                    return height+crate::plugin_status_ui::ATTRIBUTION_HEIGHT;
-                }
+                let height = height + page.map_or(0.0, |(id, _)| {
+                    let attribution = if self.plugins.source_attribution(id).is_some() { crate::plugin_status_ui::ATTRIBUTION_HEIGHT } else { 0.0 };
+                    let file_drop = if self.plugins.file_drop_spec(id).is_some() { crate::sdk_spike::local::plugin_file_drop::BAR_HEIGHT } else { 0.0 };
+                    attribution + file_drop
+                });
                 return height;
             }
             if self.page==TODO_PAGE && self.plugins.has_card(){return PH+46.0;}
@@ -2437,10 +2447,27 @@ impl App {
         // ---------- 输入：拖放 ----------
         let (hovering_files, dropped) = ctx.input(|i| {
             (
-                self.settings.visible_pages[3] && !i.raw.hovered_files.is_empty(),
+                !i.raw.hovered_files.is_empty(),
                 i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
             )
         });
+        #[cfg(all(windows, feature="sdk-js"))]
+        let (plugin_drop_hovered, dropped) = {
+            self.plugin_file_drop.poll(&self.plugins);
+            let target = self.active_file_drop(env).filter(|_| {
+                env.cursor.is_some_and(|cursor| self.file_drop_panel(win).contains(cursor))
+            });
+            if let Some(id) = target.filter(|_| !dropped.is_empty()).map(str::to_owned) {
+                ctx.input_mut(|input| input.raw.dropped_files.clear());
+                if let Err(error) = self.plugin_file_drop.start(&self.plugins, &id, dropped, &ctx) {
+                    self.messenger_unavailable(error);
+                }
+                (hovering_files, Vec::new())
+            } else { (hovering_files && target.is_some(), dropped) }
+        };
+        #[cfg(not(all(windows, feature="sdk-js")))]
+        let plugin_drop_hovered = false;
+        let hovering_files = self.settings.visible_pages[3] && hovering_files && !plugin_drop_hovered;
         if !dropped.is_empty() && self.settings.visible_pages[3] {
             self.on_drop(dropped);
             self.show_page(3);
@@ -2504,6 +2531,8 @@ impl App {
             });
             self.plugin_form_focused=false;
         }
+        #[cfg(feature="sdk-js")]
+        self.handle_plugin_keyboard(&ctx, env, plugin_notice_detail);
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.is_editing() {
             if self.calendar.draft.as_mut().is_none_or(|draft|draft.picker.take().is_none()) {
                 self.cancel_edit();
@@ -2580,7 +2609,9 @@ impl App {
         }
         let hover_wants_open = (page_hover || self.open && opening_area_hovered) && !self.hover_lock
             && (self.compact_notices() || self.notice.is_none() || self.open);
-        let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || volume_dragging || (self.is_editing() && self.open);
+        let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || volume_dragging || (self.is_editing() && self.open);
+        #[cfg(feature="sdk-js")]
+        let want = want || self.plugin_keyboard.is_some() && self.open;
         let was_open = self.open;
         self.morph(want, inside, env.t, dt);
         // 长条收窄后仍认原来的悬停位置，实际点击和滚轮继续按展开面板命中。
@@ -2960,6 +2991,14 @@ impl App {
             || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
             || self.position_drag.is_some() || self.drag_glide.is_some() || self.drag_hot
             || self.hover_since.is_some() && !self.open || self.leave_since.is_some() || page_transition;
+        let editing = self.is_editing();
+        #[cfg(feature="sdk-js")]
+        let editing = editing || self.plugin_keyboard.is_some() && self.open;
+        let shelf_drop_zone = || self.settings.visible_pages[3].then(||rel(if side {self.island_rect(win,PW,self.expanded_height()).translate(offset)} else {orient(Rect::from_min_size(Pos2::new(cx-PW/2.0,top),Vec2::new(PW,96.0)))}));
+        #[cfg(all(windows, feature="sdk-js"))]
+        let file_drop_zone = self.active_file_drop(env).map(|_| rel(panel.intersect(win))).or_else(shelf_drop_zone);
+        #[cfg(not(all(windows, feature="sdk-js")))]
+        let file_drop_zone = shelf_drop_zone();
         FrameOut {
             geometry_transitioning,
             region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
@@ -2974,9 +3013,9 @@ impl App {
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
             notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
-            file_drop_zone:self.settings.visible_pages[3].then(||rel(if side {self.island_rect(win,PW,self.expanded_height()).translate(offset)} else {orient(Rect::from_min_size(Pos2::new(cx-PW/2.0,top),Vec2::new(PW,96.0)))})),
+            file_drop_zone,
             expanded: self.open,
-            editing: self.is_editing(),
+            editing,
             animating,
             page_transition,
             water_view_transition,
@@ -2984,6 +3023,25 @@ impl App {
             repaint_after,
             cmds,
         }
+    }
+
+    #[cfg(all(windows, feature="sdk-js"))]
+    fn active_file_drop(&self, env: &Env) -> Option<&str> {
+        if !self.open || self.reveal <= 0.95 || self.drag_hot || self.drag_departing || self.is_editing()
+            || self.position_drag.is_some() || self.drag_glide.is_some()
+            || self.plugin_notice_detail_open() || env.screen_locked || env.fullscreen_hidden
+            || self.page_from != self.page && self.page_e() < PAGE_TURN_DURATION
+        {
+            return None;
+        }
+        let (id, _) = self.status_pages.get(self.page.checked_sub(PAGE_NAMES.len())?)?;
+        self.plugins.file_drop_spec(id).map(|_| id.as_str())
+    }
+
+    #[cfg(all(windows, feature="sdk-js"))]
+    fn file_drop_panel(&self, win: Rect) -> Rect {
+        let panel = self.island_rect(win, self.w.pos, self.h.pos);
+        panel.translate(self.bar_parts(win, panel).0).intersect(win)
     }
 
     fn hit_rect(&self, cx: f32, top: f32, p: f32) -> Rect {
@@ -4020,6 +4078,8 @@ impl App {
             }
             self.page_settings(c);self.nav(c);return false;
         }
+        #[cfg(feature="sdk-js")]
+        self.draw_plugin_keyboard(c, env, cmds);
         let e = self.page_e();
         let in_tx = e < PAGE_TURN_DURATION && self.page_from != self.page;
         if in_tx {
@@ -4046,6 +4106,68 @@ impl App {
         self.nav(c);
         if self.page==0 && c.live {self.draw_music_volume(c,cmds);}
         in_tx
+    }
+
+    #[cfg(feature="sdk-js")]
+    fn draw_plugin_keyboard(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
+        use crate::sdk_spike::local::plugin_keyboard::Session;
+        if !self.open || env.screen_locked || env.fullscreen_hidden || self.is_editing() {
+            return;
+        }
+        let Some((id, _)) = self.page.checked_sub(PAGE_NAMES.len()).and_then(|index| self.status_pages.get(index)) else { return; };
+        let Some(keys) = self.plugins.keyboard_keys(id) else { return; };
+        let Some(button) = c.edge_control(302.0, 5.0, 46.0, 25.0) else { return; };
+        let active = self.plugin_keyboard.as_ref().is_some_and(|session| session.plugin == *id);
+        let label = if active { "退出按键" } else { "键盘切页" };
+        let response = button.hit(302.0, 5.0, 46.0, 25.0, "plugin-keyboard")
+            .on_hover_text(if active { "按 Esc 或点击退出".into() } else { format!("启用后可按 {} 切页", keys.join("、")) })
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if active || response.hovered() {
+            button.fill(302.0, 6.0, 46.0, 23.0, 5.0, Color32::from_white_alpha(27));
+        }
+        button.text(325.0, 21.0, label, 10.0, W::Semibold, theme::WHITE, H::Center);
+        if response.clicked() {
+            if active {
+                self.plugin_keyboard = None;
+            } else {
+                self.plugin_keyboard = Some(Session::new(id.clone()));
+                cmds.push(Cmd::Focus);
+                c.ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    #[cfg(feature="sdk-js")]
+    fn handle_plugin_keyboard(&mut self, ctx: &egui::Context, env: &Env, notice_detail: bool) {
+        let jump = self.plugins.take_keyboard_jump();
+        if !self.open || env.screen_locked || env.fullscreen_hidden || notice_detail || self.is_editing()
+            || ctx.viewport(|viewport| viewport.ime_owns_keys)
+        {
+            self.plugin_keyboard = None;
+            return;
+        }
+        let Some(session) = self.plugin_keyboard.as_mut() else { return; };
+        let focused = ctx.input(|input| input.focused);
+        if !session.valid(focused) || self.plugins.keyboard_keys(&session.plugin).is_none()
+            || focused && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.plugin_keyboard = None;
+            return;
+        }
+        if focused {
+            let key = ctx.input(|input| input.events.iter().rev()
+                .find_map(crate::sdk_spike::local::plugin_keyboard::digit));
+            if let Some(key) = key {
+                session.send(&mut self.plugins, key);
+            }
+        }
+        let page = jump.and_then(|(token, page)| (focused && session.accept(&token)).then_some(page));
+        if session.pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        if let Some(page) = page.filter(|&page| self.module_on(page)) {
+            self.show_page(page);
+        }
     }
 
     fn page_title(&self, page: usize, c: &Card) {
@@ -4232,6 +4354,17 @@ impl App {
             if let Some((label,url,time))=self.plugins.source_attribution(id) {
                 let top=self.plugins.status_height(id);
                 crate::plugin_status_ui::draw_attribution(c,id,top,label,url,time);
+            }
+            #[cfg(windows)]
+            if self.plugins.file_drop_spec(id).is_some() {
+                let mut top = self.plugins.status_height(id);
+                if self.plugins.source_attribution(id).is_some() { top += crate::plugin_status_ui::ATTRIBUTION_HEIGHT; }
+                let hovering = self.active_file_drop(env) == Some(id.as_str())
+                    && env.cursor.is_some_and(|cursor| c.painter.clip_rect().contains(cursor))
+                    && c.ui.input(|input| !input.raw.hovered_files.is_empty());
+                let nav_space = if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H + 24.0 } else { 31.0 };
+                let footer = c.to_local(c.painter.clip_rect().max).y - nav_space;
+                self.plugin_file_drop.draw(&page_card, &self.plugins, id, (top - 4.0).min(footer), hovering);
             }
             if c.live {
                 self.plugin_form_focused=interaction.focused;
