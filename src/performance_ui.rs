@@ -1514,10 +1514,24 @@ impl App {
                 paint_metric_chip(painter, ui.visuals().dark_mode, rect, metric, on, enabled && response.hovered());
             }
         }
-        crate::extras::settings_hint(ui, if self.settings.performance_visible_metrics() == 0 {
+        let hint = if self.settings.performance_visible_metrics() == 0 {
             "勾选指标后显示在岛上。"
         } else {
             "拖动调整顺序，预览显示已勾选的指标。"
+        };
+        let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let reordered = order.as_slice() != Metric::ALL.as_slice();
+            if ui.add_enabled(reordered, egui::Button::new("恢复默认顺序").small()).clicked() {
+                self.settings.performance_metric_order.clear();
+                order.clear();
+                order.extend(Metric::ALL);
+                ctx.request_repaint();
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                crate::extras::settings_hint(ui, hint);
+            });
         });
         order
     }

@@ -11881,6 +11881,29 @@ fn performance_custom_chips_reorder_and_preview_during_drag() {
     assert_eq!(loaded.performance_metrics & Metric::CpuTemp.bit(),Metric::CpuTemp.bit());
     assert_eq!(loaded.performance_metrics,h.app.settings.performance_metrics);
     assert_eq!(loaded.performance_metric_order,h.app.settings.performance_metric_order);
+
+    draw(&mut h,vec![egui::Event::PointerMoved(switch),button(switch,true)]);
+    let positions=draw(&mut h,vec![button(switch,false)]);
+    let gpu=center(&positions,Metric::Gpu);
+    draw(&mut h,vec![egui::Event::PointerMoved(gpu),button(gpu,true)]);
+    draw(&mut h,vec![button(gpu,false)]);
+    let preview_y=|h:&H,metric|label(h,metric,true).unwrap().y;
+    assert!(preview_y(&h,Metric::Gpu)<preview_y(&h,Metric::Cpu));
+    let reset=h.shapes.iter().find_map(|s|match &s.shape {
+        egui::Shape::Text(t) if t.galley.text()=="恢复默认顺序"=>Some(t.visual_bounding_rect().center()),
+        _=>None,
+    }).expect("自由搭配提供恢复默认顺序按钮");
+    draw(&mut h,vec![egui::Event::PointerMoved(reset),button(reset,true)]);
+    draw(&mut h,vec![button(reset,false)]);
+    assert!(h.app.settings.performance_metric_order.is_empty());
+    assert!(preview_y(&h,Metric::Cpu)<preview_y(&h,Metric::Gpu),"恢复后同一帧刷新预览顺序");
+    let positions=draw(&mut h,vec![]);
+    assert_eq!((center(&positions,Metric::Cpu),center(&positions,Metric::Gpu)),(to,from));
+    h.app.settings.save();
+    let loaded=crate::model::Settings::load();
+    assert!(loaded.performance_metric_order.is_empty());
+    assert_eq!(loaded.performance_metrics,mask | Metric::CpuTemp.bit());
+    assert!(loaded.performance_temperature);
 }
 
 #[test]
