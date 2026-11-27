@@ -50,17 +50,12 @@ impl Metric {
     }
 }
 
-pub(crate) enum CustomColumn {
-    Values(Metric, Option<Metric>),
-    Rates([Option<Metric>; 2]),
-}
+pub(crate) struct CustomColumn(pub Metric, pub Option<Metric>);
 
 impl CustomColumn {
     pub(crate) fn width(&self) -> f32 {
-        match *self {
-            Self::Values(first, second) => second.map_or(first.width(), |m| first.width().max(m.width())),
-            Self::Rates(_) => BarStyle::RATE_WIDTH,
-        }
+        let first = self.0.width();
+        self.1.map_or(first, |m| first.max(m.width()))
     }
 }
 
@@ -77,26 +72,27 @@ pub enum BarStyle {
 impl BarStyle {
     pub(crate) const RATE_WIDTH: f32 = 66.;
     pub(crate) fn custom_columns(mask: u16, order: &[Metric]) -> impl Iterator<Item = CustomColumn> + '_ {
+        Self::group_custom_metrics(mask, order, mask.count_ones() > 3)
+    }
+    pub(crate) fn custom_side_rows(mask: u16, order: &[Metric]) -> impl Iterator<Item = CustomColumn> + '_ {
+        Self::group_custom_metrics(mask, order, false)
+    }
+    fn group_custom_metrics(mask: u16, order: &[Metric], pair_all: bool) -> impl Iterator<Item = CustomColumn> + '_ {
         let mut metrics = Metric::ordered(order).filter(move |m| mask & m.bit() != 0).peekable();
-        let stacked = mask.count_ones() > 3;
         std::iter::from_fn(move || {
             let first = metrics.next()?;
-            if let Some(pair) = Metric::RATE_PAIRS.into_iter().find(|pair| pair.contains(&first)) {
-                let second = metrics.next_if(|m| pair.contains(m));
-                let rates = if second.is_none() && pair[1] == first { [None, Some(first)] } else { [Some(first), second] };
-                Some(CustomColumn::Rates(rates))
+            let second = if pair_all {
+                metrics.next()
             } else {
-                let second = if stacked { metrics.next_if(|m| m.rate_label().is_none()) } else { None };
-                Some(CustomColumn::Values(first, second))
-            }
+                metrics.next_if(|m| Metric::RATE_PAIRS.iter().any(|pair| pair.contains(&first) && pair.contains(m)))
+            };
+            Some(CustomColumn(first, second))
         })
     }
-    /// 侧边停靠时占的高度：和横条同样的内容竖着排。
+    /// 侧边停靠时，同组且相邻的速率合用一格，其余指标各占一格。
     pub(crate) fn side_height(self, mask: u16, order: &[Metric]) -> f32 {
         match self {
-            Self::Custom => Self::custom_columns(mask, order)
-                .map(|column| if matches!(column, CustomColumn::Values(_, Some(_))) { 46. } else { 23. })
-                .sum(),
+            Self::Custom => Self::custom_side_rows(mask, order).count() as f32 * 23.,
             Self::Gauges => 90.,
             Self::Dashboard => 158.,
             Self::Cores | Self::Pulse => 46.,
