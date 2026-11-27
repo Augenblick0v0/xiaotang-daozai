@@ -1,6 +1,14 @@
 //! 本地开发包的安装、状态及卡片执行。每次操作原子保存一个插件的快照。
 #[path = "plugin_interactions.rs"]
 mod interactions;
+#[cfg(windows)]
+#[path = "device_use.rs"]
+mod device_use;
+#[cfg(windows)]
+#[path = "plugin_file_drop.rs"]
+pub(crate) mod plugin_file_drop;
+#[path = "plugin_keyboard.rs"]
+pub(crate) mod plugin_keyboard;
 #[path = "appearance_assets.rs"]
 pub(crate) mod appearance_assets;
 #[path = "canvas_images.rs"]
@@ -194,7 +202,12 @@ struct Manifest {
         deserialize_with = "present_value",
         skip_serializing_if = "Option::is_none"
     )]
-    events: Option<[EventName; 1]>,
+    events: Option<Vec<EventName>>,
+    #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
+    keyboard_keys: Option<Vec<String>>,
+    #[cfg(windows)]
+    #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
+    file_drop: Option<plugin_file_drop::Spec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     data: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -241,6 +254,12 @@ struct Record {
     material_granted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_grant: Option<SourceGrant>,
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "is_false")]
+    device_use_granted: bool,
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "is_false")]
+    codex_tasks_granted: bool,
     #[cfg(windows)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_refresh_seconds: Option<u32>,
@@ -384,6 +403,18 @@ struct Output {
     storage: Value,
     #[serde(default)]
     next_refresh_at: Option<i64>,
+    #[serde(default)]
+    goto: Option<String>,
+    #[cfg(windows)]
+    #[serde(rename = "openCodexTask")]
+    open_codex_task: Option<CodexTaskRequest>,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodexTaskRequest {
+    id: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -574,8 +605,35 @@ impl Manifest {
         }) {
             return Err(fail("titleAccent 必须是状态页插件名称的一段末尾文字"));
         }
-        if m.has_capability("event") != m.events.is_some() {
-            return Err(fail("声明 event 时须在 events 中订阅一次 focus.finished"));
+        if m.has_capability("event") != m.events.is_some()
+            || m.events.as_ref().is_some_and(|events| {
+                events.is_empty() || events.iter().enumerate().any(|(i, event)| events[..i].contains(event))
+            })
+        {
+            return Err(fail("声明 event 时须在 events 中订阅至少一个事件，每种事件只能声明一次"));
+        }
+        if m.events.as_ref().is_some_and(|events| events.contains(&EventName::DeviceUse))
+            && (!cfg!(windows) || m.owner != "status")
+        {
+            return Err(fail("device.use 需要 Windows 独立状态页"));
+        }
+        let keyboard_event = m.events.as_ref().is_some_and(|events| events.contains(&EventName::KeyboardKey));
+        if keyboard_event != m.keyboard_keys.is_some() || keyboard_event != m.has_capability("navigation.goto")
+            || m.keyboard_keys.as_deref().is_some_and(|keys| m.owner != "status" || !plugin_keyboard::valid_keys(keys))
+        {
+            return Err(fail("键盘切页仅适用于状态页，须同时声明 keyboard.key、navigation.goto 和不重复的数字键"));
+        }
+        if (m.has_capability("codex.tasks") || m.has_capability("file.drop")) && (!cfg!(windows) || m.owner != "status") {
+            return Err(fail("Codex 任务与文件拖放需要 Windows 独立状态页"));
+        }
+        #[cfg(windows)]
+        {
+            if m.has_capability("file.drop") != m.file_drop.is_some() {
+                return Err(fail("file.drop 能力须同时声明 fileDrop.extensions"));
+            }
+            if let Some(spec) = &m.file_drop {
+                spec.validate()?;
+            }
         }
         if (!m.data.is_empty() || m.timezones) && m.runtime != "js"
             || !package_data::valid_names(&m.data)
@@ -947,7 +1005,26 @@ impl Package {
         mock: Option<&devtools::MockInput>,
         logs: &mut Vec<String>,
     ) -> Result<(Output, String)> {
+        self.render_input_with_context(values, storage, today, source, call, mock, None, logs)
+    }
+
+    fn render_input_with_context(
+        &self,
+        values: &Values,
+        storage: &Value,
+        today: &str,
+        source: SourceInput,
+        call: Call,
+        mock: Option<&devtools::MockInput>,
+        codex: Option<&Value>,
+        logs: &mut Vec<String>,
+    ) -> Result<(Output, String)> {
         let mut input = json!({"settings":values,"storage":storage,"today":today});
+        if let Some(codex) = codex.filter(|_| self.manifest.has_capability("codex.tasks")) {
+            input["codexTasks"] = codex.clone();
+        }
+        #[cfg(windows)]
+        let is_action = matches!(&call, Call::Action { .. });
         let now = match mock.and_then(|mock| mock.now) {
             Some(millis) => chrono::DateTime::from_timestamp_millis(millis)
                 .ok_or_else(|| fail("模拟输入 now 超出 Unix 毫秒时间戳的范围"))?,
@@ -979,6 +1056,7 @@ impl Package {
                 input["source"] = serde_json::to_value(source)?;
             }
         }
+        let keyboard_event = call.host_event_id(EventName::KeyboardKey).is_some();
         let invocation = call.prepare(&mut input);
         let mocked_ready = mock.and_then(|mock| mock.apply(&mut input));
         let ready = !require_source || mocked_ready.unwrap_or(source_ready);
@@ -988,6 +1066,18 @@ impl Package {
         let (output, storage) = script_settings::split_output(&raw)?;
         let mut output: Output = serde_json::from_value(output)?;
         output.storage = storage;
+        if output.goto.as_deref().is_some_and(|page| {
+            !keyboard_event || !self.manifest.has_capability("navigation.goto") || plugin_keyboard::builtin_page(page).is_none()
+        }) {
+            return Err(fail("goto 只允许键盘事件跳转到已知的内置页面"));
+        }
+        #[cfg(windows)]
+        if output.open_codex_task.as_ref().is_some_and(|task| {
+            !is_action || codex.is_none() || !self.manifest.has_capability("codex.tasks")
+                || !crate::plugin_status::valid_text(&task.id, 128)
+        }) {
+            return Err(fail("打开 Codex 会话需要用户点击已授权的 Codex 任务动作"));
+        }
         let surfaces = self.manifest.surfaces();
         let has = |surface| surfaces.contains(&surface);
         if self.manifest.legacy_calendar_card() {
@@ -1135,6 +1225,7 @@ struct Job {
     reading_source: bool,
     is_action: bool,
     settings_refresh: bool,
+    keyboard_event: Option<String>,
     #[cfg(windows)]
     fetch: std::sync::mpsc::Receiver<source_https::FetchState>,
     result: std::thread::JoinHandle<std::result::Result<Rendered, String>>,
@@ -1171,6 +1262,13 @@ pub struct LocalPlugins {
     quota: BTreeMap<String, PluginQuota>,
     status: BTreeMap<String, std::result::Result<(u64, PluginStatus), StatusHealth>>,
     interactions: InteractionState,
+    keyboard_jump: Option<(String, usize)>,
+    #[cfg(windows)]
+    device_use: device_use::Monitor,
+    #[cfg(windows)]
+    codex_watcher: super::codex_tasks::Watcher,
+    #[cfg(windows)]
+    codex_snapshot: super::codex_tasks::Snapshot,
     calendar_day: String,
     next: BTreeMap<String, RefreshDeadline>,
     #[cfg(windows)]
@@ -1222,6 +1320,13 @@ impl LocalPlugins {
             quota: BTreeMap::new(),
             status: BTreeMap::new(),
             interactions: InteractionState::default(),
+            keyboard_jump: None,
+            #[cfg(windows)]
+            device_use: Default::default(),
+            #[cfg(windows)]
+            codex_watcher: Default::default(),
+            #[cfg(windows)]
+            codex_snapshot: Default::default(),
             calendar_day: String::new(),
             next: BTreeMap::new(),
             #[cfg(windows)]
@@ -1472,6 +1577,7 @@ impl LocalPlugins {
         {
             self.source_fetch.remove(id);
             self.source_settings_pending.remove(id);
+            self.device_use.forget(id);
         }
         self.errors.remove(id);
         self.drafts.remove(id);
@@ -1498,6 +1604,10 @@ impl LocalPlugins {
             storage: Value::Null,
             material_granted: false,
             source_grant: None,
+            #[cfg(windows)]
+            device_use_granted: false,
+            #[cfg(windows)]
+            codex_tasks_granted: false,
             #[cfg(windows)]
             source_refresh_seconds: None,
             #[cfg(windows)]
@@ -1697,6 +1807,44 @@ impl LocalPlugins {
         self.forget_view(id);
         Ok(())
     }
+    #[cfg(windows)]
+    fn codex_tasks_granted(&self, id: &str) -> bool {
+        self.records.get(id).is_some_and(|record| {
+            record.codex_tasks_granted
+                && record.package.as_ref().is_some_and(|pkg| pkg.manifest.has_capability("codex.tasks"))
+        })
+    }
+
+    #[cfg(windows)]
+    fn set_codex_tasks_grant(&mut self, id: &str, granted: bool) -> Result<()> {
+        let mut record = self.installed(id)?;
+        if !record.package.as_ref().unwrap().manifest.has_capability("codex.tasks") {
+            return Err(fail("此插件未声明 Codex 任务能力"));
+        }
+        if record.codex_tasks_granted != granted {
+            record.codex_tasks_granted = granted;
+            self.put(id, record)?;
+            self.forget_view(id);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn poll_codex_tasks(&mut self) {
+        let active = |record: &Record| {
+            record.enabled && record.codex_tasks_granted && record.owner_on(false, false, false)
+                && record.package.as_ref().is_some_and(|pkg| pkg.manifest.has_capability("codex.tasks"))
+        };
+        let enabled = self.records.values().any(active);
+        let changed = self.codex_watcher.poll(enabled);
+        if !enabled {
+            self.codex_snapshot = Default::default();
+        } else if let Some(snapshot) = changed {
+            self.codex_snapshot = snapshot;
+            self.next.retain(|id, _| !active(&self.records[id]));
+        }
+    }
+
     fn uninstall(&mut self, id: &str, keep: bool) -> Result<()> {
         let mut r = self.installed(id)?;
         #[cfg(windows)]
@@ -1713,6 +1861,11 @@ impl LocalPlugins {
             r.enabled = false;
             r.material_granted = false;
             r.source_grant = None;
+            #[cfg(windows)]
+            {
+                r.device_use_granted = false;
+                r.codex_tasks_granted = false;
+            }
             r.status_page_disabled = false;
             r.status_page_settings_hidden = false;
             self.put(id, r)?
@@ -1781,6 +1934,7 @@ impl LocalPlugins {
         {
             self.source_fetch.retain(|id, _| !belongs(id));
             self.source_settings_pending.retain(|id| !belongs(id));
+            self.device_use.retain(|id| !belongs(id));
         }
         self.pinned.retain_outputs(|id| !belongs(id));
         for (id, job) in &self.jobs {
@@ -1836,6 +1990,11 @@ impl LocalPlugins {
         if calendar_on {
             self.calendar_day = today.to_owned();
         }
+        #[cfg(windows)]
+        {
+            self.tick_device_use(tasks_on, calendar_on, quota_on);
+            self.poll_codex_tasks();
+        }
         let finished: Vec<_> = self
             .jobs
             .iter()
@@ -1864,11 +2023,22 @@ impl LocalPlugins {
                 entry.as_ref().is_ok_and(|(_, status)| status.fresh_at(chrono::Utc::now().timestamp())
                     && status.state != crate::plugin_status::StatusState::Offline)
             });
-            let result = job
-                .result
-                .join()
-                .unwrap_or_else(|_| Err("插件线程退出".into()))
-                .and_then(|rendered| {
+            let result = job.result.join().unwrap_or_else(|_| Err("插件线程退出".into()));
+            #[cfg(windows)]
+            if let Ok(Rendered::Output(output, _)) = &result {
+                if let Some(task) = &output.open_codex_task {
+                    let opened = if self.codex_tasks_granted(&id) {
+                        self.codex_snapshot.open_task(&task.id)
+                    } else {
+                        Err("请先授权 Codex 任务")
+                    };
+                    if let Err(error) = opened {
+                        self.errors.insert(id, error.to_owned());
+                        continue;
+                    }
+                }
+            }
+            let result = result.and_then(|rendered| {
                     let Rendered::Output(mut output, staged) = rendered else {
                         return Ok(None);
                     };
@@ -1886,7 +2056,10 @@ impl LocalPlugins {
                 Ok(Some(ref output)) if preserve_status && output.status.as_ref().is_none_or(|status| {
                     status.state == crate::plugin_status::StatusState::Offline
                 }) => {}
-                Ok(Some(Output { card, marker, quota, status, notice, next_refresh_at, pinned, .. })) => {
+                Ok(Some(Output { card, marker, quota, status, notice, next_refresh_at, pinned, goto, .. })) => {
+                    if let Some((event, page)) = job.keyboard_event.zip(goto.as_deref().and_then(plugin_keyboard::builtin_page)) {
+                        self.keyboard_jump = Some((event, page));
+                    }
                     self.interactions.forms.remove(&id);
                     #[cfg(windows)]
                     if let Some(notice) = notice {
@@ -2035,6 +2208,7 @@ impl LocalPlugins {
             let settings_refresh = false;
             let call = if settings_refresh { Call::Refresh } else { self.interactions.pop_call(&id) };
             let is_action = matches!(&call, Call::Action { .. });
+            let keyboard_event = call.host_event_id(EventName::KeyboardKey).map(str::to_owned);
             let mut r = self.records[&id].clone();
             let today = today.to_owned();
             let interval = r.refresh_interval();
@@ -2065,6 +2239,8 @@ impl LocalPlugins {
                 }
             }
             let script_logs = self.devtools.logs.clone();
+            #[cfg(windows)]
+            let codex = self.codex_tasks_granted(&id).then(|| self.codex_snapshot.clone());
             let plugin_id = id.clone();
             let result = std::thread::Builder::new().name("daozai-plugin-read".into()).spawn(move || {
                 let source = match (cached_source, r.source_grant()) {
@@ -2105,8 +2281,13 @@ impl LocalPlugins {
                 let status_offline = package.manifest.is_status_page()
                     && matches!(&source, SourceInput::Multiple(_))
                     && !source.ready();
-                let output = package
-                    .render_input_with(&r.values, &r.storage, &today, source, call, None, &mut logs);
+                #[cfg(windows)]
+                let codex_input = codex.as_ref().map(serde_json::to_value).transpose().map_err(|error| error.to_string())?;
+                #[cfg(not(windows))]
+                let codex_input: Option<Value> = None;
+                let output = package.render_input_with_context(
+                    &r.values, &r.storage, &today, source, call, None, codex_input.as_ref(), &mut logs,
+                );
                 if worker_cancelled.load(Ordering::Acquire) {
                     return Err("读取已取消".into());
                 }
@@ -2141,6 +2322,7 @@ impl LocalPlugins {
                         reading_source,
                         is_action,
                         settings_refresh,
+                        keyboard_event,
                         #[cfg(windows)]
                         fetch: fetch_report,
                         result,
@@ -2179,6 +2361,8 @@ impl LocalPlugins {
                 job.cancelled.store(true, Ordering::Release);
             }
             self.next.remove(&id);
+            #[cfg(windows)]
+            self.device_use.forget(&id);
         }
     }
 

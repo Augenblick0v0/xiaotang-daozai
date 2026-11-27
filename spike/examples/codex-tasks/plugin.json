@@ -1,0 +1,20 @@
+{
+  "id": "example.codex-tasks",
+  "name": "Codex 任务",
+  "author": "岛仔",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": ["status.page", "codex.tasks", "action", "storage", "notice", "island.pinned", "timer"],
+  "refreshSeconds": 60,
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": [],
+  "statusLayout": {
+    "components": [{"type": "state"}, {"type": "list"}, {"type": "text"}],
+    "style": {"density": "compact", "icon": "clock"}
+  }
+}

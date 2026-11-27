@@ -648,7 +648,8 @@ fn owner_settings_tab(owner: &str) -> usize {
 
 fn standalone_settings_page(manifest: &Manifest) -> bool {
     manifest.owner == "status" && manifest.is_status_page()
-        && (manifest.has_settings_content() || manifest.source_kind().is_some())
+        && (manifest.has_settings_content() || manifest.source_kind().is_some() || manifest.has_capability("codex.tasks")
+            || manifest.events.as_ref().is_some_and(|events| events.contains(&EventName::DeviceUse)))
 }
 
 // 官方面板按实际用途分组。其他清单字段保持原来的显示顺序。
@@ -2242,6 +2243,10 @@ impl LocalPlugins {
         let manifest = &package.manifest;
         let has_settings = manifest.has_settings();
         let supports_pinned = self.pinned_name(id).is_some();
+        #[cfg(windows)]
+        let device_use = manifest.declares_device_use().then(|| self.device_use_granted(id));
+        #[cfg(windows)]
+        let codex_tasks = manifest.has_capability("codex.tasks").then(|| self.codex_tasks_granted(id));
         let standalone = standalone_settings_page(manifest);
         let grouped = id == "daozai.days" || standalone;
         let mut sections = std::collections::BTreeMap::<_, Vec<_>>::new();
@@ -2330,6 +2335,31 @@ impl LocalPlugins {
         #[cfg(windows)]
         if authorize {
             self.open_source_dialog(ui, id);
+        }
+        #[cfg(windows)]
+        if device_use.is_some() || codex_tasks.is_some() {
+            settings_label(ui, "插件授权");
+            settings_card(ui, |ui| {
+                if let Some(granted) = device_use {
+                    if plugin_setting_switch_row(ui, "device-use-grant", "设备占用",
+                        "申请读取摄像头和麦克风的占用状态及应用名称。", granted, true)
+                    {
+                        if let Err(error) = self.set_device_use_grant(id, !granted) {
+                            self.notice = error.to_string();
+                        }
+                    }
+                }
+                if let Some(granted) = codex_tasks {
+                    if device_use.is_some() { ui.separator(); }
+                    if plugin_setting_switch_row(ui, "codex-tasks-grant", "Codex 任务",
+                        "申请读取已连接的任务状态，并允许点击返回对应会话。", granted, true)
+                    {
+                        if let Err(error) = self.set_codex_tasks_grant(id, !granted) {
+                            self.notice = error.to_string();
+                        }
+                    }
+                }
+            });
         }
         if supports_pinned {
             settings_label(ui, "岛上常驻");

@@ -197,6 +197,11 @@ impl LocalPlugins {
             record.source_grant = None;
         }
         record.values = package.settings_values(&record.values);
+        #[cfg(windows)]
+        {
+            record.device_use_granted &= package.manifest.declares_device_use();
+            record.codex_tasks_granted &= package.manifest.has_capability("codex.tasks");
+        }
         record.package = Some(package);
         #[cfg(windows)]
         let previous_secret = {

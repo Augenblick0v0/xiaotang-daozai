@@ -108,6 +108,9 @@
           "action",
           "event",
           "notice",
+          "file.drop",
+          "navigation.goto",
+          "codex.tasks",
           "network",
           "file.read",
           "appearance.pet",
@@ -266,7 +269,19 @@
     },
     "events": {
       "description": "订阅宿主事件，声明 event 能力时必填。",
-      "const": ["focus.finished"]
+      "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
+      "items": {"enum": ["focus.finished", "device.use", "keyboard.key"]}
+    },
+    "keyboardKeys": {
+      "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[0-9]$"}
+    },
+    "fileDrop": {
+      "type": "object", "required": ["extensions"], "additionalProperties": false,
+      "properties": {"extensions": {
+        "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+        "items": {"type": "string", "pattern": "^[a-z0-9]{1,10}$"}
+      }}
     },
     "actions": {
       "description": "待宿主实现。列出可供用户点击或提交的动作名称。",
@@ -940,6 +955,29 @@
       "else": {"not": {"required": ["events"]}}
     },
     {
+      "if": {"required": ["events"], "properties": {"events": {"contains": {"const": "keyboard.key"}}}},
+      "then": {
+        "required": ["keyboardKeys"],
+        "properties": {"owner": {"const": "status"}, "capabilities": {"contains": {"const": "navigation.goto"}}}
+      },
+      "else": {
+        "not": {"required": ["keyboardKeys"]},
+        "properties": {"capabilities": {"not": {"contains": {"const": "navigation.goto"}}}}
+      }
+    },
+    {
+      "if": {"properties": {"capabilities": {"contains": {"const": "file.drop"}}}},
+      "then": {"required": ["fileDrop"]},
+      "else": {"not": {"required": ["fileDrop"]}}
+    },
+    {
+      "if": {"anyOf": [
+        {"required": ["events"], "properties": {"events": {"contains": {"const": "device.use"}}}},
+        {"properties": {"capabilities": {"contains": {"enum": ["file.drop", "codex.tasks"]}}}}
+      ]},
+      "then": {"properties": {"runtime": {"const": "js"}, "owner": {"const": "status"}}}
+    },
+    {
       "if": {"properties": {"capabilities": {"contains": {"enum": ["action", "event", "notice"]}}}},
       "then": {
         "properties": {
@@ -1101,7 +1139,7 @@
           "dataVersion": {"const": 1},
           "entry": {"pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.js$"},
           "capabilities": {
-            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "event", "notice", "island.pinned"]},
+            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "event", "notice", "island.pinned", "file.drop", "navigation.goto", "codex.tasks"]},
             "contains": {"const": "status.page"}
           },
           "permissions": {

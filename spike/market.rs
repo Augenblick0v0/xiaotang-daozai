@@ -686,6 +686,7 @@ fn smoke(package: &Package) -> Result<()> {
     if package.manifest.runtime != "js" {
         return Ok(());
     }
+    package.check_file_drop_entry()?;
     let values: Values = package
         .manifest
         .settings
@@ -742,6 +743,8 @@ pub(super) fn test_project(path: &Path, mock_path: Option<&Path>) -> Result<Stri
             .map_err(|error| fail(&format!("{}：{error}\n{report}", path.display())))?;
         return Ok(heading);
     }
+    package.check_file_drop_entry()
+        .map_err(|error| fail(&format!("{}：{error}\n{report}", path.display())))?;
     let mut mock = mock_path
         .map(|path| serde_json::from_str::<devtools::MockInput>(&bounded(path, 2 * 1024 * 1024)?)
             .map_err(|error| fail(&format!("模拟输入 {} 无效：{error}", path.display()))))
@@ -894,7 +897,7 @@ fn move_new(tmp: &Path, path: &Path) -> io::Result<()> {
     })
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let path = target_path(path)?;
     let (tmp, mut file) = loop {
         let tmp = temporary_sibling(&path);
