@@ -21,6 +21,8 @@ use ::windows::Win32::{
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+mod cpu_temperature;
+
 type Interfaces = HashMap<u64, [u64; 2]>;
 
 #[derive(Default)]
@@ -45,6 +47,7 @@ impl Sampler {
         let mut r = Reading::default();
         let times = cpu_times();
         r.cpu = self.cpu.zip(times).and_then(|(prev, cur)| cpu_load(prev, cur));
+        r.cpu_temp = cpu_temperature::read();
         self.cpu = times;
         // 逐核读数很便宜，常驻的「核心点阵」也要用，所以一直采。
         let cores = core_times();
