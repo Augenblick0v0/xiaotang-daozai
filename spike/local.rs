@@ -1701,7 +1701,15 @@ impl LocalPlugins {
     }
 
     #[cfg(windows)]
-    fn set_codex_tasks_grant(&mut self, id: &str, granted: bool) -> Result<()> {
+    pub(crate) fn codex_live_granted(&self, id: &str) -> bool {
+        self.codex_tasks_granted(id)
+            && self.records.get(id).is_some_and(|record| {
+                record.enabled && record.owner_on(false, false, false)
+            })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_codex_tasks_grant(&mut self, id: &str, granted: bool) -> Result<()> {
         let mut record = self.installed(id)?;
         if !record.package.as_ref().unwrap().manifest.has_capability("codex.tasks") {
             return Err(fail("此插件未声明 Codex 任务能力"));

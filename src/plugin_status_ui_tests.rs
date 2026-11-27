@@ -751,3 +751,114 @@ fn plugin_keyboard_can_route_only_after_explicit_activation_and_stops_on_escape(
     for _ in 0..12 { h.frame(vec![]); }
     assert_eq!(h.app.page(), crate::app::FOCUS_PAGE);
 }
+
+#[test]
+fn codex_shared_panel_submits_answers_and_an_explicit_approval_to_the_pending_ids() {
+    use std::{net::TcpListener, sync::mpsc};
+    use tungstenite::Message;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    h.app.use_codex_live_test_connection(format!("ws://{addr}"), "synthetic-island-fixture");
+    let id = crate::codex_live_ui::SAMPLE_ID;
+    h.app.plugins.install(&Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("spike/examples/codex-tasks/plugin.json")).unwrap();
+    h.app.plugins.enable(id, true).unwrap();
+    h.app.plugins.set_codex_tasks_grant(id, true).unwrap();
+
+    let (sent, received) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "岛仔未连到测试会话");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
+        let callback = |request: &tungstenite::handshake::server::Request, response| {
+            assert_eq!(request.headers()["authorization"], "Bearer synthetic-island-fixture");
+            Ok(response)
+        };
+        let mut socket = tungstenite::accept_hdr(stream, callback).unwrap();
+        let mut sent_question = false;
+        loop {
+            let data: Value = serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+            let method = data["method"].as_str();
+            let mut send = |data: Value| socket.send(Message::Text(data.to_string().into())).unwrap();
+            match method {
+                Some("initialize") => send(json!({"id":data["id"],"result":{
+                    "userAgent":"fixture", "platformFamily":"windows","platformOs":"windows"
+                }})),
+                Some("thread/loaded/list") => send(json!({"id":data["id"],"result":{"data":["fixture-thread"]}})),
+                Some("thread/resume") => {
+                    assert_eq!(data["params"]["threadId"], "fixture-thread");
+                    assert_eq!(data["params"]["excludeTurns"], true);
+                    send(json!({"id":data["id"],"result":{"thread":{"id":"fixture-thread","name":"隔离会话"}}}));
+                    if !sent_question {
+                        sent_question = true;
+                        send(json!({"method":"turn/started","params":{"threadId":"fixture-thread","turn":{"id":"fixture-turn"}}}));
+                        send(json!({"id":102,"method":"item/tool/requestUserInput","params":{
+                            "threadId":"fixture-thread","turnId":"fixture-turn","itemId":"question",
+                            "questions":[{"id":"choice","header":"测试问题","question":"选择测试值",
+                                "isOther":false,"isSecret":false,
+                                "options":[{"label":"蓝色","description":""},{"label":"绿色","description":""}]}]
+                        }}));
+                    }
+                }
+                None if data["id"] == 102 => {
+                    sent.send(data).unwrap();
+                    send(json!({"method":"serverRequest/resolved","params":{"threadId":"fixture-thread","requestId":102}}));
+                    send(json!({"id":"approval-103","method":"item/commandExecution/requestApproval","params":{
+                        "threadId":"fixture-thread","turnId":"fixture-turn","itemId":"command",
+                        "command":"Write-Output fixture","cwd":"D:\\fixture","availableDecisions":["accept","decline"]
+                    }}));
+                }
+                None if data["id"] == "approval-103" => {
+                    sent.send(data).unwrap();
+                    send(json!({"method":"serverRequest/resolved","params":{"threadId":"fixture-thread","requestId":"approval-103"}}));
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    fn wait_text(h: &mut H, label: &str) {
+        let deadline = Instant::now() + Duration::from_secs(9);
+        loop {
+            h.frame(vec![]);
+            if h.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == label && text.opacity_factor > 0.90
+                    && shape.clip_rect.contains(text.visual_bounding_rect().center()))) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "岛仔未显示 {label}");
+            std::thread::sleep(Duration::from_millis(9));
+        }
+    }
+    h.app.show_status_page(id);
+    h.hover(H::local(318.0, 17.0), 0.8);
+    wait_text(&mut h, "待处理 1");
+    h.click(H::local(318.0, 17.0));
+    h.hover(H::local(318.0, 17.0), 0.55);
+    wait_text(&mut h, "蓝色");
+    h.click_text("蓝色");
+    wait_text(&mut h, "发送答案");
+    h.click_text("发送答案");
+    let answer = received.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(answer, json!({"id":102,"result":{"answers":{"choice":{"answers":["蓝色"]}}}}));
+    wait_text(&mut h, "同意本次");
+    h.click_text("同意本次");
+    let approval = received.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(approval, json!({"id":"approval-103","result":{"decision":"accept"}}));
+    server.join().unwrap();
+}

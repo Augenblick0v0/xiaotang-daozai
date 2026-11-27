@@ -855,6 +855,10 @@ pub struct App {
     // 拖入
     #[cfg(all(windows, feature="sdk-js"))]
     plugin_file_drop: crate::sdk_spike::local::plugin_file_drop::State,
+    #[cfg(all(windows, feature="sdk-js"))]
+    codex_live: crate::sdk_spike::codex_live::Client,
+    #[cfg(all(windows, feature="sdk-js"))]
+    codex_panel: crate::codex_live_ui::Panel,
     pub(crate) drag_hot: bool,
     drag_departing: bool,
     pub(crate) drag_a: f32,
@@ -1106,6 +1110,10 @@ impl App {
             wheel_page_at: -1.0,
             #[cfg(all(windows, feature="sdk-js"))]
             plugin_file_drop: Default::default(),
+            #[cfg(all(windows, feature="sdk-js"))]
+            codex_live: Default::default(),
+            #[cfg(all(windows, feature="sdk-js"))]
+            codex_panel: Default::default(),
             drag_hot: false,
             drag_departing: false,
             drag_a: 0.0,
@@ -2269,6 +2277,10 @@ impl App {
         {
             if let Some(index)=self.page.checked_sub(PAGE_NAMES.len()) {
                 let page=self.status_pages.get(index);
+                #[cfg(windows)]
+                if self.codex_panel.opened && page.is_some_and(|(id, _)| id == crate::codex_live_ui::SAMPLE_ID) {
+                    return crate::codex_live_ui::PAGE_HEIGHT;
+                }
                 let height=page.map_or(
                     crate::plugin_status_ui::STATUS_PAGE_H, |(id,_)|self.plugins.status_height(id),
                 );
@@ -2341,6 +2353,8 @@ impl App {
         let mut cmds = Vec::new();
 
         self.tick(env, dt, elapsed);
+        #[cfg(all(windows, feature="sdk-js"))]
+        self.tick_codex_live(&ctx, env);
         #[cfg(feature="sdk-js")]
         if self.plugins.watch_files_enabled() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         self.sync_device(env);
@@ -4339,7 +4353,46 @@ impl App {
         crate::plugin_status_ui::sensitive_values_blocked(exclude,env)
     }
 
+    #[cfg(all(test, windows, feature="sdk-js"))]
+    pub(crate) fn use_codex_live_test_connection(&mut self, url: String, token: &str) {
+        self.codex_live = crate::sdk_spike::codex_live::Client::for_test(url, token);
+    }
+
+    #[cfg(all(windows, feature="sdk-js"))]
+    fn tick_codex_live(&mut self, ctx: &egui::Context, env: &Env) {
+        let authorized = self.plugins.codex_live_granted(crate::codex_live_ui::SAMPLE_ID);
+        self.codex_live.poll(authorized && !env.screen_locked, ctx);
+        let on_page = self.page.checked_sub(PAGE_NAMES.len()).and_then(|index| self.status_pages.get(index))
+            .is_some_and(|(id, _)| id == crate::codex_live_ui::SAMPLE_ID);
+        if !authorized || !on_page || !self.open || env.screen_locked || env.fullscreen_hidden {
+            self.codex_panel.reset();
+        }
+    }
+
     fn render_page(&mut self, page: usize, c: &Card, header: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
+        #[cfg(all(windows, feature="sdk-js"))]
+        if page == self.page && self.codex_live.is_configured()
+            && page.checked_sub(PAGE_NAMES.len()).and_then(|index| self.status_pages.get(index))
+                .is_some_and(|(id, _)| id == crate::codex_live_ui::SAMPLE_ID && self.plugins.codex_live_granted(id))
+        {
+            let visible = self.open && !env.fullscreen_hidden && !env.screen_locked;
+            if visible {
+                self.codex_panel.heading(c, self.codex_live.pending().len());
+            }
+            if self.codex_panel.opened {
+                let show_details = visible && !self.status_values_blocked(env);
+                let response = self.codex_panel.draw(c, &mut self.codex_live, show_details);
+                if c.live {
+                    self.plugin_form_focused = response.focused;
+                    if response.request_focus { cmds.push(Cmd::Focus); }
+                    self.plugin_canvas_frame = Some((page, crate::plugin_status_ui::InteractionResponse {
+                        canvas_scroll: response.scroll_area,
+                        ..Default::default()
+                    }));
+                }
+                return;
+            }
+        }
         #[cfg(feature="sdk-js")]
         if let Some((id,_))=page.checked_sub(PAGE_NAMES.len()).and_then(|index|self.status_pages.get(index)) {
             let backdrop=crate::plugin_status_ui::StatusBackdrop{
