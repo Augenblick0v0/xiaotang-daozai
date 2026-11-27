@@ -30,6 +30,31 @@ const SUBCLASS_ID: usize = 0x4E55_5341; // "DAOZAI"
 #[allow(dead_code)]
 const WS_EX_NOREDIRECTIONBITMAP: isize = 0x0020_0000;
 
+#[derive(Default)]
+pub struct WindowUpdateTimings {
+    input: Duration,
+    crop: Duration,
+    gl_readback: Duration,
+    crop_overlay: Duration,
+    dwm_flush: Duration,
+    hit: Duration,
+    backdrop: Duration,
+    region: Duration,
+    style: Duration,
+}
+
+impl std::fmt::Display for WindowUpdateTimings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = |duration: Duration| duration.as_secs_f64() * 1000.0;
+        write!(
+            f,
+            "输入 {:.1}、裁剪 {:.1}（GL 读回 {:.1}、过渡层 {:.1}、DwmFlush {:.1}）、命中区 {:.1}、模糊底板 {:.1}、轮廓 {:.1}、样式 {:.1}",
+            ms(self.input), ms(self.crop), ms(self.gl_readback), ms(self.crop_overlay),
+            ms(self.dwm_flush), ms(self.hit), ms(self.backdrop), ms(self.region), ms(self.style),
+        )
+    }
+}
+
 /// 命中区（物理像素，窗口坐标，left/top/right/bottom）。
 static HIT: OnceLock<Mutex<Vec<(i32, i32, i32, i32)>>> = OnceLock::new();
 /// 前台窗口切到别的进程时置位，由主线程消费。
@@ -806,16 +831,20 @@ impl Window {
         }
     }
 
-    fn cover_previous_frame(&mut self, current:RECT)->bool {
+    fn cover_previous_frame(&mut self, current:RECT, timings:&mut WindowUpdateTimings)->bool {
         use crate::crop_front_buffer::{mask_outside_rect, read_front};
         let (w,h)=(current.right-current.left,current.bottom-current.top);
-        if !self.crop.front_ready || self.crop.bridge_visible || !self.crop.gl.as_ref()
-            .is_some_and(|gl|read_front(gl,w,h,&mut self.crop.front_pixels))
-        {
+        if !self.crop.front_ready || self.crop.bridge_visible {
             return false;
         }
+        let start=Instant::now();
+        let read=self.crop.gl.as_ref().is_some_and(|gl|read_front(gl,w,h,&mut self.crop.front_pixels));
+        timings.gl_readback=start.elapsed();
+        if !read {return false;}
+        let overlay_start=Instant::now();
         let (l,t,r,b)=self.region;
         if !mask_outside_rect(&mut self.crop.front_pixels,w,h,RECT{left:l,top:t,right:r,bottom:b}) {
+            timings.crop_overlay=overlay_start.elapsed();
             return false;
         }
         if self.crop.bridge.is_none() {
@@ -826,20 +855,29 @@ impl Window {
         }
         let targets = self.capture_targets();
         let hwnd = self.hwnd;
-        let Some(layer)=&mut self.crop.bridge else{return false;};
+        let Some(layer)=&mut self.crop.bridge else {
+            timings.crop_overlay=overlay_start.elapsed();
+            return false;
+        };
         let pixels = &self.crop.front_pixels;
         let shown = matches!(self.capture_exclusion.render(targets, None, || {
             layer.cover(hwnd, [w as usize, h as usize], pixels)
         }), Ok(true));
-        let ready=shown && unsafe{windows::Win32::Graphics::Dwm::DwmFlush().is_ok()};
+        timings.crop_overlay=overlay_start.elapsed();
+        let ready=shown && {
+            let start=Instant::now();
+            let ready=unsafe{windows::Win32::Graphics::Dwm::DwmFlush().is_ok()};
+            timings.dwm_flush=start.elapsed();
+            ready
+        };
         if !ready {layer.detach(self.hwnd);}
         self.crop.bridge_visible=ready;
         ready
     }
 
-    fn resize_crop(&mut self, canvas:RECT, current:RECT, target:RECT, frame:RECT)->bool {
+    fn resize_crop(&mut self, canvas:RECT, current:RECT, target:RECT, frame:RECT, timings:&mut WindowUpdateTimings)->bool {
         // 上一帧的画面单独留在原屏幕位置，本轮移动的 HWND 只承载新画面与输入。
-        if !self.cover_previous_frame(current) {return false;}
+        if !self.cover_previous_frame(current,timings) {return false;}
         // 改外框之前保留旧画面和当前保守剪区。外框切换后下一帧再安装精确的剪区。
         let current_region=RECT{
             left:self.region.0.saturating_add(current.left),
@@ -1004,7 +1042,13 @@ impl Window {
         editing: bool,
         expanded: bool,
         resident_clip: Option<&[crate::app::GlassShape]>,
-    ) -> Option<Duration> {
+    ) -> (Option<Duration>, WindowUpdateTimings) {
+        let mut timings=WindowUpdateTimings::default();
+        let mut stage_start=Instant::now();
+        let mut stage_elapsed=||{
+            let now=Instant::now();
+            now-std::mem::replace(&mut stage_start,now)
+        };
         let px = |v: f32| (v * ppp).round() as i32;
         let r = (px(region.0), px(region.1), px(region.0 + region.2), px(region.1 + region.3));
         // 仅在拖动进入感应区后扩大 OLE 接收区域，避免普通点击改变透明窗口裁剪。
@@ -1016,6 +1060,7 @@ impl Window {
         let threshold=unsafe{((GetSystemMetrics(SM_CXDRAG)/2).max(1),(GetSystemMetrics(SM_CYDRAG)/2).max(1))};
         let capture=self.drag_capture.update(button_down,cursor,zone,threshold);
         let r=file_drag_region(r,zone,capture);
+        timings.input=stage_elapsed();
         let mut wait=None;
         let mut resized=false;
         if let Some((canvas,full))=canvas.zip(self.crop.full) {
@@ -1039,7 +1084,7 @@ impl Window {
                     full
                 };
                 if target!=current {
-                    resized=self.crop.supported && self.resize_crop(canvas,current,target,frame);
+                    resized=self.crop.supported && self.resize_crop(canvas,current,target,frame,&mut timings);
                     if !resized {
                         self.crop.supported=false;
                         self.crop.requested=None;
@@ -1052,6 +1097,7 @@ impl Window {
                 if target==current || resized {self.crop.canvas_changed=false;}
             }
         }
+        timings.crop=stage_elapsed();
         let [x,y]=self.paint_offset().unwrap_or_default();
         let local=|(l,t,r,b):(i32,i32,i32,i32)|(l-x,t-y,r-x,b-y);
         // 读回长期不可用时沿用轮廓裁剪，避免岛体一直隐藏。
@@ -1075,6 +1121,7 @@ impl Window {
         // 收起时主窗口和毛玻璃底板都按可见轮廓向下层进程让出鼠标。
         let resident_key=resident_clip.filter(|_|!capture && !hold_startup && r.0<r.2 && r.1<r.3)
             .map(|shapes|glass_key(shapes,ppp));
+        timings.hit=stage_elapsed();
         // 分层窗口显示的是带真实透明通道的画面时，系统模糊同样能透出来（模糊底板紧贴在岛仔窗口下方，
         // 分层显示窗口在上方）；只有轮廓裁剪或按轮廓补 alpha（内部不透明）时才关掉模糊。
         let layered_alpha=matches!(self.layering,Layering::Active(_)) && !self.outline.active;
@@ -1113,6 +1160,7 @@ impl Window {
                 self.blur = false;
             }
         }
+        timings.backdrop=stage_elapsed();
         // 记下岛体轮廓：读回画面没有透明通道时，分层窗口按它补算边缘 alpha。
         if self.opaque_surface {
             if let Some(shapes)=glass.filter(|g|!g.is_empty()) {self.outline.set_shapes(shapes,ppp);}
@@ -1142,6 +1190,7 @@ impl Window {
             }
             None => {}
         }
+        timings.region=stage_elapsed();
         let raise=expanded && !self.expanded;
         unsafe { apply_style(self.hwnd, editing, raise) };
         if let Layering::Active(layered)=&mut self.layering {layered.sync(self.hwnd,raise);}
@@ -1160,7 +1209,8 @@ impl Window {
             }
         }
         self.expanded = expanded;
-        wait
+        timings.style=stage_elapsed();
+        (wait,timings)
     }
 }
 
@@ -1653,7 +1703,7 @@ mod tests {
             native.request_crop(Some(body),true);
             // 没有可读的 OpenGL 前缓冲，展开时仍须恢复完整画布。
             let bounds=(body.left(),body.top(),body.width(),body.height());
-            let repaint=native.update(bounds,bounds,None,None,None,false,1.5,false,true,None);
+            let (repaint,timings)=native.update(bounds,bounds,None,None,None,false,1.5,false,true,None);
             let mut actual=RECT::default();
             GetWindowRect(hwnd,&mut actual).unwrap();
             let mut region=RECT::default();
@@ -1671,6 +1721,8 @@ mod tests {
             assert_eq!(offset,Some([0,0]));
             assert!(!supported);
             assert_eq!(repaint,Some(Duration::ZERO));
+            assert_eq!(timings.crop_overlay,Duration::ZERO);
+            assert_eq!(timings.dwm_flush,Duration::ZERO);
         }
     }
 

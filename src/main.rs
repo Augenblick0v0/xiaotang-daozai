@@ -922,6 +922,8 @@ impl eframe::App for Shell {
         let draw_cost=frame_start.elapsed()-pre_cost;
         #[allow(unused_mut)]
         let mut native_cost=Duration::ZERO;
+        #[cfg(windows)]
+        let mut window_timings=None;
         #[cfg(all(windows, feature = "sdk-material"))]
         let mut out = out;
         #[cfg(windows)]
@@ -1007,14 +1009,19 @@ impl eframe::App for Shell {
             });
             native.request_crop(tight,out.geometry_transitioning);
             let native_start=Instant::now();
-            if let Some(wait)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()}) {
+            let (wait,timings)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()});
+            let repaint_start=Instant::now();
+            if let Some(wait)=wait {
                 ctx.request_repaint_after(wait);
             }
             let pill_hover=(!self.hidden && out.resident_clip.is_some()
                 && self.app.settings.island_shape==daozai::model::IslandShape::Pill).then_some(out.hit);
             let outside_hover_cursor=env.desktop_cursor.filter(|_| !self.hidden && out.watch_outside_hover);
+            let hover_start=Instant::now();
             native.watch_outside_hover(pill_hover,outside_hover_cursor,ppp,self.app.settings.dock);
-            native_cost=native_start.elapsed();
+            let now=Instant::now();
+            native_cost=now-native_start;
+            window_timings=Some((timings,hover_start-repaint_start,now-hover_start));
             _frame.root_window_offset=native.paint_offset();
             native.set_page_scroll_area(out.page_scroll_area.filter(|_|!self.hidden && out.expanded),ppp);
             if !self.hidden && self.app.settings.dock==daozai::model::Dock::Top {
@@ -1213,11 +1220,20 @@ impl eframe::App for Shell {
         let elapsed=frame_start.elapsed();
         if elapsed>=Duration::from_millis(60) {
             let (page,open)=self.app.debug_state();
+            let timestamp=chrono::Utc::now().timestamp_millis();
+            let pid=std::process::id();
+            #[cfg(windows)]
+            let window_details=window_timings.map(|(timings,repaint,hover)|{
+                format!("｜窗口分段（ms） {timings}、重绘调度 {:.1}、悬停 {:.1}",
+                    repaint.as_secs_f64()*1000.0,hover.as_secs_f64()*1000.0)
+            }).unwrap_or_default();
+            #[cfg(not(windows))]
+            let window_details="";
             daozai::resources::append_log(&daozai::model::config_dir().join("diagnostics"),"frames",
-                &format!("帧 {:.0} ms｜页面 {}｜展开 {}｜前置 {:.0}｜岛体 {:.0}（插件 {:.1}）｜窗口 {:.0}｜设置 {:.0}",
+                &format!("帧 {:.0} ms｜页面 {}｜展开 {}｜前置 {:.0}｜岛体 {:.0}（插件 {:.1}）｜窗口 {:.0}｜设置 {:.0}｜time_ms={timestamp} pid={pid} compat={}{window_details}",
                     elapsed.as_secs_f64()*1000.0,page,open,pre_cost.as_secs_f64()*1000.0,draw_cost.as_secs_f64()*1000.0,
                     daozai::resources::PLUGIN_FRAME_US.load(std::sync::atomic::Ordering::Relaxed) as f64/1000.0,
-                    native_cost.as_secs_f64()*1000.0,settings_cost.as_secs_f64()*1000.0));
+                    native_cost.as_secs_f64()*1000.0,settings_cost.as_secs_f64()*1000.0,self.app.render_compat_running));
         }
         // 设了 DAOZAI_FRAME_TRACE 时逐帧记下动画帧：上一帧逻辑和逻辑之外（绘制、读回、提交、等待）各占多少。
         thread_local!{
