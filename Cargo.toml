@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "daozai"
 path = "src/main.rs"
 
+[[bin]]
+name = "daozai-codex-adapter"
+path = "src/bin/daozai-codex-adapter.rs"
+
 # 无窗口演示录制器：脚本驱动 + 软件光栅化，输出 RGBA 帧流给 ffmpeg。
 [[bin]]
 name = "daozai-record"

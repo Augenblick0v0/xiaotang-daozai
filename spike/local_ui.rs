@@ -2352,7 +2352,7 @@ impl LocalPlugins {
                 if let Some(granted) = codex_tasks {
                     if device_use.is_some() { ui.separator(); }
                     if plugin_setting_switch_row(ui, "codex-tasks-grant", "Codex 任务",
-                        "申请读取已连接的任务状态，并允许点击返回对应会话。", granted, true)
+                        "读取任务状态。使用共享连接时，可在岛上提交你明确选择的审批或答案。", granted, true)
                     {
                         if let Err(error) = self.set_codex_tasks_grant(id, !granted) {
                             self.notice = error.to_string();

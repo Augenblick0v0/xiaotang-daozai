@@ -367,6 +367,14 @@ pub fn run_hook() {
 }
 
 #[cfg(windows)]
+pub(crate) fn open_thread(thread: &str) -> Result<(), &'static str> {
+    if !valid_thread(thread) {
+        return Err("Codex 会话标识无效");
+    }
+    open_url(&format!("codex://threads/{thread}"))
+}
+
+#[cfg(windows)]
 fn open_url(url: &str) -> Result<(), &'static str> {
     use windows::{
         core::{w, PCWSTR},
