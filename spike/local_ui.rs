@@ -827,9 +827,14 @@ impl LocalPlugins {
                 settings_hint(ui, error);
             }
             if can_start && component.enabled && !component.busy {
-                enhancement_update = ui.small_button(
-                    if component.installed { "检查组件更新" } else { "重试下载" }
-                ).clicked();
+                ui.horizontal_wrapped(|ui| {
+                    enhancement_update = ui.small_button(
+                        if component.installed { "检查组件更新" } else { "重试下载" }
+                    ).clicked();
+                    if let Some(message) = component.update_message {
+                        settings_hint(ui, message);
+                    }
+                });
             }
             egui::CollapsingHeader::new(egui::RichText::new("兼容接收器").size(12.5))
                 .id_salt("wireless-compat-receivers")
@@ -874,7 +879,8 @@ impl LocalPlugins {
         }
         if enhancement_toggle || enhancement_update {
             let ctx = ui.ctx().clone();
-            let wake = move || ctx.request_repaint();
+            let viewport = ctx.viewport_id();
+            let wake = move || ctx.request_repaint_of(viewport);
             if enhancement_toggle {
                 if let Err(error) = enhancement.set_enabled(!component.enabled, wake) {
                     ui.data_mut(|data| data.insert_temp(error_id, Some(error)));

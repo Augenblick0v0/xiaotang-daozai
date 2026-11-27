@@ -32,6 +32,7 @@ struct State {
     work: Option<Arc<AtomicBool>>,
     active: Option<PathBuf>,
     error: Option<String>,
+    update_message: Option<&'static str>,
 }
 
 pub(crate) struct Status {
@@ -39,6 +40,7 @@ pub(crate) struct Status {
     pub busy: bool,
     pub installed: bool,
     pub error: Option<String>,
+    pub update_message: Option<&'static str>,
 }
 
 impl Component {
@@ -71,6 +73,7 @@ impl Component {
             busy: state.work.is_some(),
             installed: state.active.is_some(),
             error: state.error.clone(),
+            update_message: state.update_message,
         }
     }
 
@@ -99,6 +102,7 @@ impl Component {
                 .map_err(|_| "无法保存电量增强开关")?;
             state.enabled = enabled;
             state.error = None;
+            state.update_message = None;
             if !enabled {
                 if let Some(work) = state.work.take() {
                     work.store(true, Ordering::Relaxed);
@@ -125,6 +129,7 @@ impl Component {
             let work = Arc::new(AtomicBool::new(false));
             state.work = Some(work.clone());
             state.error = None;
+            state.update_message = None;
             work
         };
         let component = self.clone();
@@ -158,7 +163,16 @@ impl Component {
                     {
                         state.work = None;
                         match prepared.and_then(|prepared| prepared.install(&component.directory)) {
-                            Ok(path) => state.active = Some(path),
+                            Ok(path) => {
+                                if refresh {
+                                    state.update_message = Some(match &state.active {
+                                        Some(active) if active == &path => "已是最新版",
+                                        Some(_) => "组件已更新",
+                                        None => "组件已就绪",
+                                    });
+                                }
+                                state.active = Some(path);
+                            }
                             Err(error) => state.error = Some(error),
                         }
                     }
@@ -697,13 +711,8 @@ mod tests {
         verify_installation(std::time::Duration::from_secs(90));
     }
 
-    fn verify_installation(download_timeout: std::time::Duration) {
-        use super::super::halo_worker::{Receiver, Worker};
-        use std::{
-            sync::mpsc,
-            time::{Duration, Instant},
-        };
-
+    fn install_for_test(download_timeout: std::time::Duration) -> (Component, PathBuf) {
+        use std::sync::mpsc;
         let directory = std::env::temp_dir().join(format!(
             "daozai-battery-install-{}-{}",
             std::process::id(),
@@ -722,6 +731,34 @@ mod tests {
             .executable()
             .unwrap_or_else(|| panic!("{:?}", component.status().error));
         assert_eq!(cached(&directory, &AtomicBool::new(false)).unwrap(), path);
+        (component, path)
+    }
+
+    #[test]
+    #[ignore = "需要正式电量组件下载源或本地验收源"]
+    fn optional_battery_manual_check_reports_latest() {
+        use std::{sync::mpsc, time::Duration};
+        let download_timeout = Duration::from_secs(90);
+        let (component, path) = install_for_test(download_timeout);
+        assert_eq!(component.status().update_message, None);
+        let (finished, ready) = mpsc::channel();
+        component.check_update(move || {
+            let _ = finished.send(());
+        });
+        ready.recv_timeout(download_timeout).unwrap();
+        let status = component.status();
+        assert!(status.error.is_none(), "{:?}", status.error);
+        assert_eq!(status.update_message, Some("已是最新版"));
+        assert_eq!(component.executable().as_ref(), Some(&path));
+        component.set_enabled(false, || {}).unwrap();
+        assert_eq!(component.status().update_message, None);
+        remove_test_installation(&path);
+    }
+
+    fn verify_installation(download_timeout: std::time::Duration) {
+        use super::super::halo_worker::{Receiver, Worker};
+        use std::time::{Duration, Instant};
+        let (component, path) = install_for_test(download_timeout);
         let worker = Worker::spawn(path.clone()).unwrap();
         worker.set_targets(
             1,
@@ -744,10 +781,20 @@ mod tests {
         component.set_enabled(false, || {}).unwrap();
         worker.shutdown().unwrap().join().unwrap();
         assert!(component.executable().is_none());
-        assert!(!Component::load(directory.clone()).status().enabled);
+        assert!(
+            !Component::load(component.directory.clone())
+                .status()
+                .enabled
+        );
+        remove_test_installation(&path);
+    }
+
+    fn remove_test_installation(path: &Path) {
+        use std::time::Duration;
+        let directory = path.parent().unwrap();
         // 测试退出后 Windows 任务对象负责释放子进程的文件句柄。
         for _ in 0..20 {
-            if fs::remove_file(&path).is_ok() {
+            if fs::remove_file(path).is_ok() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
