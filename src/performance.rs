@@ -27,7 +27,8 @@ impl Metric {
             Self::Read => "磁盘读", Self::Write => "磁盘写", Self::CpuTemp => "CPU 温度",
         }
     }
-    pub(crate) fn bit(self) -> u16 { 1 << self as u16 }
+    pub(crate) const TEMPERATURE_MASK: u16 = Self::CpuTemp.bit() | Self::GpuTemp.bit();
+    pub(crate) const fn bit(self) -> u16 { 1 << self as u16 }
     pub(crate) fn ordered(order: &[Self]) -> impl Iterator<Item = Self> + '_ {
         order.iter().copied().chain(Self::ALL.into_iter().filter(move |m| !order.contains(m)))
     }
@@ -250,6 +251,12 @@ pub(crate) struct Reading {
 pub(crate) const LIST_LEN: usize = 10;
 
 impl Reading {
+    #[cfg(windows)]
+    fn clear_temperatures(&mut self) {
+        self.cpu_temp = None;
+        self.gpu_temp = None;
+    }
+
     /// 程序排行、内存构成和分区只在展开页显示时才统计。岛收起后、或刚展开还没算出新一轮时，
     /// 沿用上一次的结果，展开时列表直接就在，下一秒再换成新的，不会每次从空白加载。
     pub fn keep_lists(&mut self, previous: Reading) {
@@ -289,6 +296,8 @@ pub(crate) struct Monitor {
     pub list_view: View,
     #[cfg(windows)]
     worker: Option<Worker>,
+    #[cfg(windows)]
+    temperature_since: Option<Instant>,
 }
 
 #[cfg(windows)]
@@ -296,11 +305,12 @@ struct Worker {
     stop: std::sync::mpsc::Sender<()>,
     visible: std::sync::Arc<std::sync::atomic::AtomicBool>,
     detail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    temperature: std::sync::Arc<std::sync::atomic::AtomicBool>,
     samples: std::sync::Arc<std::sync::Mutex<VecDeque<(Instant, Reading)>>>,
 }
 #[cfg(windows)]
 impl Worker {
-    fn start(ctx: egui::Context, visible: bool) -> Self {
+    fn start(ctx: egui::Context, visible: bool, read_temperature: bool) -> Self {
         use std::sync::{
             atomic::{AtomicBool, Ordering},
             mpsc, Arc, Mutex,
@@ -312,11 +322,13 @@ impl Worker {
         let repaint = Arc::clone(&visible);
         let detail = Arc::new(AtomicBool::new(false));
         let wants_detail = Arc::clone(&detail);
+        let temperature = Arc::new(AtomicBool::new(read_temperature));
+        let wants_temperature = Arc::clone(&temperature);
         std::thread::spawn(move || {
             let mut sampler = windows::Sampler::default();
             loop {
                 let at = Instant::now();
-                let reading = sampler.read(at, wants_detail.load(Ordering::Relaxed));
+                let reading = sampler.read(at, wants_detail.load(Ordering::Relaxed), wants_temperature.load(Ordering::Relaxed));
                 {
                     let mut queue = output.lock().unwrap();
                     if queue.len() == 60 {
@@ -333,7 +345,7 @@ impl Worker {
                 }
             }
         });
-        Self { stop, visible, detail, samples }
+        Self { stop, visible, detail, temperature, samples }
     }
 }
 #[cfg(windows)]
@@ -345,7 +357,7 @@ impl Drop for Worker {
 
 impl Monitor {
     /// `detail`：展开页正在显示，需要逐核、程序排行等较重的统计。
-    pub fn tick(&mut self, enabled: bool, visible: bool, detail: bool, ctx: &egui::Context) {
+    pub fn tick(&mut self, enabled: bool, visible: bool, detail: bool, temperature: bool, ctx: &egui::Context) {
         #[cfg(windows)]
         {
             if !enabled {
@@ -353,12 +365,28 @@ impl Monitor {
                     self.latest = Reading::default();
                     self.history.clear();
                 }
+                self.temperature_since = None;
                 return;
             }
-            let worker = self.worker.get_or_insert_with(|| Worker::start(ctx.clone(), visible));
+            if temperature {
+                self.temperature_since.get_or_insert_with(Instant::now);
+            } else if self.temperature_since.take().is_some() {
+                self.latest.clear_temperatures();
+                for (_, reading) in &mut self.history {
+                    reading.clear_temperatures();
+                }
+            }
+            let worker = self.worker.get_or_insert_with(|| Worker::start(ctx.clone(), visible, temperature));
             worker.visible.store(visible, std::sync::atomic::Ordering::Relaxed);
             worker.detail.store(detail, std::sync::atomic::Ordering::Relaxed);
+            worker.temperature.store(temperature, std::sync::atomic::Ordering::Relaxed);
             let mut queue = worker.samples.lock().unwrap();
+            // 开关切换时，已经启动的采样可能仍带着上一次开启时的温度。
+            for (at, reading) in queue.iter_mut() {
+                if self.temperature_since.is_none_or(|since| *at < since) {
+                    reading.clear_temperatures();
+                }
+            }
             let Some((_, last)) = queue.back() else {
                 return;
             };
@@ -375,7 +403,7 @@ impl Monitor {
             }
         }
         #[cfg(not(windows))]
-        let _ = (enabled, visible, detail, ctx);
+        let _ = (enabled, visible, detail, temperature, ctx);
     }
 }
 
@@ -410,17 +438,56 @@ mod tests {
     }
 
     #[test]
+    fn performance_temperature_switch_clears_cached_and_pending_values() {
+        use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
+        let (stop, _stopped) = mpsc::channel();
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let temperature = Arc::new(AtomicBool::new(false));
+        let mut monitor = Monitor {
+            worker: Some(Worker {
+                stop,
+                visible: Arc::new(AtomicBool::new(false)),
+                detail: Arc::new(AtomicBool::new(false)),
+                temperature: Arc::clone(&temperature),
+                samples: Arc::clone(&queue),
+            }),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let reading = Reading { cpu: Some(40.), cpu_temp: Some(55.), gpu_temp: Some(65.), ..Default::default() };
+        monitor.tick(true, false, false, true, &ctx);
+        let at = Instant::now();
+        queue.lock().unwrap().push_back((at, reading.clone()));
+        monitor.tick(true, false, false, true, &ctx);
+        assert!(temperature.load(Ordering::Relaxed));
+        assert_eq!((monitor.latest.cpu_temp, monitor.latest.gpu_temp), (Some(55.), Some(65.)));
+
+        monitor.tick(true, false, false, false, &ctx);
+        assert!(!temperature.load(Ordering::Relaxed));
+        assert_eq!((monitor.latest.cpu, monitor.latest.cpu_temp, monitor.latest.gpu_temp), (Some(40.), None, None));
+        assert!(monitor.history.iter().all(|(_, r)| r.cpu == Some(40.) && r.cpu_temp.is_none() && r.gpu_temp.is_none()));
+
+        // 此份采样在关闭前启动，直到重新开启时才提交结果。
+        queue.lock().unwrap().push_back((at, reading.clone()));
+        monitor.tick(true, false, false, true, &ctx);
+        assert_eq!((monitor.latest.cpu, monitor.latest.cpu_temp, monitor.latest.gpu_temp), (Some(40.), None, None));
+        queue.lock().unwrap().push_back((Instant::now(), reading));
+        monitor.tick(true, false, false, true, &ctx);
+        assert_eq!((monitor.latest.cpu_temp, monitor.latest.gpu_temp), (Some(55.), Some(65.)));
+    }
+
+    #[test]
     #[ignore = "单独运行以测量实际系统采样的 CPU 时间"]
     fn continuous_sampling_cost() {
         let ctx = egui::Context::default();
         let mut monitor = Monitor::default();
-        monitor.tick(true, false, false, &ctx);
+        monitor.tick(true, false, false, true, &ctx);
         std::thread::sleep(Duration::from_secs(3));
-        monitor.tick(true, false, false, &ctx);
+        monitor.tick(true, false, false, true, &ctx);
         let wall = Instant::now();
         let cpu = cpu_seconds();
         std::thread::sleep(Duration::from_secs(45));
-        monitor.tick(true, true, true, &ctx);
+        monitor.tick(true, true, true, true, &ctx);
         let elapsed = wall.elapsed().as_secs_f64();
         let used = cpu_seconds() - cpu;
         let count = monitor.history.iter().filter(|(t, _)| *t >= wall).count();

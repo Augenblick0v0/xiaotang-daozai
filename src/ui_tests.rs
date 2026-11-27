@@ -11482,6 +11482,7 @@ fn wide_resident_island_stays_inside_the_window_region_while_morphing() {
     let mut h=H::new();
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=BarStyle::Custom;
+    h.app.settings.performance_temperature=true;
     h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
     for _ in 0..30 {h.frame(vec![]);}
     assert!(h.app.resident.target.width>PW+20.0,"常驻条要比展开面板宽：{}",h.app.resident.target.width);
@@ -11505,6 +11506,7 @@ fn long_island_hover_keeps_open_at_the_original_edge() {
         h.app.settings.dock=dock;
         h.app.set_page_visible(PERFORMANCE_PAGE,true);
         h.app.settings.performance_bar=BarStyle::Custom;
+        h.app.settings.performance_temperature=true;
         h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
         let frame=|h:&mut H,cursor| {
             if dock.is_side() { side_frame(h,cursor).hit }
@@ -11617,7 +11619,7 @@ fn performance_gallery() {
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     let start=std::time::Instant::now();
     while start.elapsed().as_secs()<61 {
-        h.app.performance.tick(true,true,true,&h.ctx);
+        h.app.performance.tick(true,true,true,true,&h.ctx);
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
     let today=chrono::Local::now().date_naive().to_string();
@@ -11685,6 +11687,7 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
     let mut h=H::new();
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=BarStyle::Custom;
+    h.app.settings.performance_temperature=true;
     for (metrics, reordered, width, height) in [
         (vec![], false, 0., 0.),
         (vec![Metric::Ram], false, 52., 23.),
@@ -11803,11 +11806,64 @@ fn performance_custom_chips_reorder_and_preview_during_drag() {
     let point=center(&positions,Metric::CpuTemp);
     draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
     draw(&mut h,vec![button(point,false)]);
+    assert_eq!(h.app.settings.performance_metrics,mask & !Metric::Gpu.bit(),"温度监测关闭时禁止选择温度");
+
+    let switch=h.shapes.iter().find_map(|s|match &s.shape {
+        egui::Shape::Rect(r) if r.rect.size()==egui::vec2(34.,20.)=>Some(r.rect.center()),
+        _=>None,
+    }).unwrap();
+    draw(&mut h,vec![egui::Event::PointerMoved(switch),button(switch,true)]);
+    draw(&mut h,vec![button(switch,false)]);
+    assert!(h.app.settings.performance_temperature);
+    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
+    draw(&mut h,vec![button(point,false)]);
     assert_eq!(h.app.settings.performance_metrics,(mask & !Metric::Gpu.bit()) | Metric::CpuTemp.bit());
+    assert!(label(&h,Metric::CpuTemp,true).is_some());
+
+    draw(&mut h,vec![egui::Event::PointerMoved(switch),button(switch,true)]);
+    draw(&mut h,vec![button(switch,false)]);
+    assert!(!h.app.settings.performance_temperature);
+    assert!(label(&h,Metric::CpuTemp,true).is_none());
+    assert!(label(&h,Metric::CpuTemp,false).is_some());
     h.app.settings.save();
     let loaded=crate::model::Settings::load();
+    assert!(!loaded.performance_temperature);
+    assert_eq!(loaded.performance_metrics & Metric::CpuTemp.bit(),Metric::CpuTemp.bit());
     assert_eq!(loaded.performance_metrics,h.app.settings.performance_metrics);
     assert_eq!(loaded.performance_metric_order,h.app.settings.performance_metric_order);
+}
+
+#[test]
+fn performance_temperature_switch_hides_both_sensors_from_details_and_docks() {
+    use crate::performance::{BarStyle, Metric, View};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
+    h.app.settings.performance_bar=BarStyle::Custom;
+    h.app.settings.performance_metrics=Metric::TEMPERATURE_MASK;
+    h.app.performance.latest.cpu_temp=Some(79.);
+    h.app.performance.latest.gpu_temp=Some(63.);
+
+    for enabled in [false,true] {
+        h.app.settings.performance_temperature=enabled;
+        assert_eq!(h.app.performance_on_bar(),enabled);
+        assert_eq!(h.app.side_items().iter().any(|item|matches!(item,crate::side_dock::SideItem::Performance(_))),enabled);
+        for view in [View::Overview,View::Cpu,View::Gpu] {
+            h.app.performance.view=Some(view);
+            h.t+=1.;
+            let out=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(480.,420.))),time:Some(h.t),..Default::default()},|ctx|{
+                ctx.animate_bool_with_time(egui::Id::new("performance-depth"),view!=View::Overview,0.);
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    let card=crate::paint::Card::new(ui,Pos2::ZERO,ui.max_rect()).ghost();
+                    h.app.page_performance(&card);
+                });
+            });
+            let has=|text:&str|out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==text));
+            assert_eq!(has("温度"),enabled && view!=View::Overview);
+            assert_eq!(has("79 °C"),enabled && view!=View::Gpu);
+            assert_eq!(has("63 °C"),enabled && view!=View::Cpu);
+        }
+    }
 }
 #[path="bluetooth_ui_tests.rs"]
 mod bluetooth_ui_tests;
@@ -11859,7 +11915,7 @@ fn performance_side_gallery() {
         h.app.settings.performance_bar=style;
         h.app.settings.performance_metrics=0b1_1000_0101;
         let start=std::time::Instant::now();
-        while start.elapsed().as_secs()<4 {h.app.performance.tick(true,true,false,&h.ctx);std::thread::sleep(std::time::Duration::from_millis(50));}
+        while start.elapsed().as_secs()<4 {h.app.performance.tick(true,true,false,true,&h.ctx);std::thread::sleep(std::time::Duration::from_millis(50));}
         let mut raster=feature_raster_sized(w,hgt);
         for frame in 0..60 {
             h.t+=1.0/60.0;

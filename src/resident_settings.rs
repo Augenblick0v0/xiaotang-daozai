@@ -19,7 +19,7 @@ impl crate::app::App {
         ui.add_space(12.0);
         let indices=self.quota_bar_indices();let count=indices.len();
         let weather_snapshot=self.weather_pill().cloned();
-        let performance_width=self.settings.performance_bar.width(self.settings.performance_metrics,&self.settings.performance_metric_order);
+        let performance_width=self.settings.performance_bar.width(self.settings.performance_visible_metrics(),&self.settings.performance_metric_order);
         let performance_enabled=self.module_on(crate::app::PERFORMANCE_PAGE) && performance_width>0.0;
         let performance_width=if performance_enabled {performance_width}else{20.0};
         let mut layout=preview_layout(&order,count,performance_width);

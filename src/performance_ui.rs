@@ -184,6 +184,9 @@ fn temperature_color(value: Option<f32>) -> Color32 {
         _ => INK,
     }
 }
+fn temperature(value: Option<f32>) -> String {
+    value.map_or_else(|| "—".into(), |v| format!("{v:.0} °C"))
+}
 fn metric(r: &Reading, i: usize) -> Option<f32> {
     [r.cpu, r.gpu, r.ram()][i]
 }
@@ -495,7 +498,7 @@ fn neon(c: &Card, pts: &[(f32, f32)], width: f32, color: Color32) {
 impl App {
     pub(crate) fn performance_on_bar(&self) -> bool {
         self.module_on(PERFORMANCE_PAGE) && self.settings.show_performance && !self.effective_minimal()
-            && (self.settings.performance_bar != BarStyle::Custom || self.settings.performance_metrics != 0)
+            && (self.settings.performance_bar != BarStyle::Custom || self.settings.performance_visible_metrics() != 0)
     }
     /// 岛内当前显示的页面：先看岛内的临时选择，没有就用设置里的。
     fn performance_view(&self) -> View {
@@ -677,7 +680,7 @@ impl App {
         let r = &self.performance.latest;
         match style {
             BarStyle::Custom => {
-                let mask = self.settings.performance_metrics;
+                let mask = self.settings.performance_visible_metrics();
                 let stacked = mask.count_ones() > 3;
                 let start = x - style.width(mask, order) / 2.;
                 let mut left = start;
@@ -704,7 +707,7 @@ impl App {
             }
             BarStyle::Gauges | BarStyle::Dashboard => {
                 let dashboard = style == BarStyle::Dashboard;
-                let left_edge = x - style.width(self.settings.performance_metrics, order) / 2.;
+                let left_edge = x - style.width(self.settings.performance_visible_metrics(), order) / 2.;
                 if dashboard {
                     self.plot(c, |s| s.cpu, [left_edge, 8., 26., 14.], 16., 100., CPU_COLOR, 1.4, 0.35, false, false);
                     for (j, rates) in Metric::RATE_PAIRS.into_iter().enumerate() {
@@ -745,7 +748,7 @@ impl App {
     }
     pub(crate) fn performance_bar(&mut self, c: &Card, x: f32) {
         self.paint_performance_bar(c, x);
-        let width = self.settings.performance_bar.width(self.settings.performance_metrics, &self.settings.performance_metric_order);
+        let width = self.settings.performance_bar.width(self.settings.performance_visible_metrics(), &self.settings.performance_metric_order);
         if crate::quota_ui::bar_tooltip(c.hit(x - width / 2., 0., width, 30., "performance-open"), "打开系统性能".into())
             .clicked()
         {
@@ -785,7 +788,7 @@ impl App {
         };
         match self.settings.performance_bar {
             BarStyle::Custom => {
-                let mask = self.settings.performance_metrics;
+                let mask = self.settings.performance_visible_metrics();
                 let mut top = top;
                 for column in BarStyle::custom_columns(mask, &self.settings.performance_metric_order) {
                     match column {
@@ -885,15 +888,18 @@ impl App {
     fn performance_overview(&mut self, c: &Card, r: &Reading, t: f64) {
         let ctx = c.ui.ctx().clone();
         // ---- CPU、显卡、内存：大数字 + 读数柱 + 一分钟曲线，底部一条各自的「构成」 ----
-        let cpu_sub = match (r.cpu_temp, r.cpu_mhz) {
+        let monitor_temperature = self.settings.performance_temperature;
+        let cpu_temp = r.cpu_temp.filter(|_| monitor_temperature);
+        let gpu_temp = r.gpu_temp.filter(|_| monitor_temperature);
+        let cpu_sub = match (cpu_temp, r.cpu_mhz) {
             (Some(temp), Some(mhz)) => format!("{temp:.0}°C · {:.1} GHz", mhz / 1000.),
-            (Some(temp), None) => format!("{temp:.0} °C"),
+            (Some(temp), None) => temperature(Some(temp)),
             (None, Some(mhz)) => format!("{:.2} GHz", mhz / 1000.),
             (None, None) => String::new(),
         };
         let subs = [
             cpu_sub,
-            r.gpu_temp.map(|v| format!("{v:.0} °C")).unwrap_or_else(|| r.gpu_name.replace("(R)", "").replace("Intel ", "").replace("NVIDIA ", "").replace("AMD ", "")),
+            gpu_temp.map(|v| format!("{v:.0} °C")).unwrap_or_else(|| r.gpu_name.replace("(R)", "").replace("Intel ", "").replace("NVIDIA ", "").replace("AMD ", "")),
             capacity(r.memory),
         ];
         let (parts, _) = memory_parts(r);
@@ -926,7 +932,7 @@ impl App {
                     c.text(x + 11., y + 54., "—", 26., W::Bold, FAINT, H::Left);
                 }
             }
-            let sub_color = temperature_color([r.cpu_temp, r.gpu_temp, None][i]);
+            let sub_color = temperature_color([cpu_temp, gpu_temp, None][i]);
             let sub_color = if sub_color == INK { MUTED } else { sub_color };
             let sub_w = w - if i == 0 { 43. } else { 50. };
             c.text(x + 11., y + 69., &c.fit(&subs[i], 9.5, W::Regular, sub_w), 9.5, W::Regular, sub_color, H::Left);
@@ -1124,7 +1130,7 @@ impl App {
         c.centered_text(HERO_X, HERO_Y + 15., unit, 9., W::Regular, MUTED, H::Center);
     }
     /// 左列大环下面的读数。
-    fn hero_rows<const N: usize>(&self, c: &Card, rows: [(&str, String, Color32); N]) {
+    fn hero_rows<'a>(&self, c: &Card, rows: impl IntoIterator<Item = (&'a str, String, Color32)>) {
         for (i, (label, value, ink)) in rows.into_iter().enumerate() {
             let base = 238. + i as f32 * 24.;
             c.text(LEFT, base, label, 9.5, W::Regular, MUTED, H::Left);
@@ -1205,13 +1211,14 @@ impl App {
     fn performance_cpu(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
         self.hero(c, "cpu", r.cpu, &percent(r.cpu), "占用", color);
         let user = r.cpu.zip(r.cpu_kernel).map(|(all, kernel)| (all - kernel).max(0.));
-        self.hero_rows(c, [
-            ("温度", r.cpu_temp.map_or_else(|| "—".into(), |v| format!("{v:.0} °C")), temperature_color(r.cpu_temp)),
+        let temperature_row = self.settings.performance_temperature
+            .then(|| ("温度", temperature(r.cpu_temp), temperature_color(r.cpu_temp)));
+        self.hero_rows(c, temperature_row.into_iter().chain([
             ("频率", r.cpu_mhz.map_or_else(|| "—".into(), |m| format!("{:.2} GHz", m / 1000.)), INK),
             ("用户态", percent(user), INK),
             ("内核态", percent(r.cpu_kernel), INK),
             ("一分钟峰值", percent(self.peak(|s| s.cpu, 60.)), INK),
-        ]);
+        ]));
         let user_peak = self.peak(|s| s.cpu, 60.).map(|p| format!("峰值 {p:.0}%")).unwrap_or_default();
         self.section(c, VIZ_Y - 7., "最近一分钟", &user_peak, FAINT);
         self.trend(c, |s| s.cpu, 100., color, [COL_X, VIZ_Y, COL_W, 56.]);
@@ -1227,12 +1234,13 @@ impl App {
 
     fn performance_gpu(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
         self.hero(c, "gpu", r.gpu, &percent(r.gpu), "占用", color);
-        self.hero_rows(c, [
-            ("温度", r.gpu_temp.map_or_else(|| "—".into(), |v| format!("{v:.0} °C")), temperature_color(r.gpu_temp)),
+        let temperature_row = self.settings.performance_temperature
+            .then(|| ("温度", temperature(r.gpu_temp), temperature_color(r.gpu_temp)));
+        self.hero_rows(c, temperature_row.into_iter().chain([
             ("专用显存", r.video_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
             ("共享显存", r.shared_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
             ("一分钟峰值", percent(self.peak(|s| s.gpu, 60.)), INK),
-        ]);
+        ]));
         let peak = self.peak(|s| s.gpu, 60.).map(|p| format!("峰值 {p:.0}%")).unwrap_or_default();
         self.section(c, VIZ_Y - 7., "最近一分钟", &peak, FAINT);
         self.trend(c, |s| s.gpu, 100., color, [COL_X, VIZ_Y, COL_W, 56.]);
@@ -1430,12 +1438,13 @@ impl App {
 
     /// 设置里的样式缩略：一段岛身，里面直接画常驻样式本身，宽的样式整体缩小。
     fn performance_style_preview(&self, ui: &egui::Ui, style: BarStyle, rect: egui::Rect, order: &[Metric]) {
-        let width = style.width(self.settings.performance_metrics, order).max(40.);
+        let mask = self.settings.performance_visible_metrics();
+        let width = style.width(mask, order).max(40.);
         let body_w = width + 18.;
         let scale = (rect.width() / body_w).min(1.);
         let body = egui::Rect::from_center_size(rect.center(), egui::vec2(body_w * scale, 30. * scale));
         ui.painter().rect_filled(body, 15. * scale, Color32::BLACK);
-        if style == BarStyle::Custom && self.settings.performance_metrics == 0 {
+        if style == BarStyle::Custom && mask == 0 {
             ui.painter().circle_stroke(body.center(), 5., egui::Stroke::new(1.4, FAINT));
             return;
         }
@@ -1463,7 +1472,9 @@ impl App {
             i.pointer.button_released(egui::PointerButton::Primary) && !i.key_pressed(egui::Key::Escape)
         }));
         let dragged = ctx.dragged_id().filter(|_| ui.input(|i| i.pointer.primary_down()));
-        let source = order.iter().position(|&m| Some(metric_chip_id(m)) == dragged.or(released));
+        let monitor_temperature = self.settings.performance_temperature;
+        let available = |m: Metric| monitor_temperature || m.bit() & Metric::TEMPERATURE_MASK == 0;
+        let source = order.iter().position(|&m| available(m) && Some(metric_chip_id(m)) == dragged.or(released));
         let mut floating = None;
         if let (Some(from), Some(pointer)) = (source.filter(|_| ui.is_enabled()), ctx.pointer_interact_pos()) {
             let metric = order[from];
@@ -1484,16 +1495,23 @@ impl App {
             }
         }
         let drag_edge = crate::settings_theme::color(&ctx, Color32::from_rgb(92, 160, 240), Color32::from_rgb(62, 132, 230));
+        let mut unavailable = ui.painter().clone();
+        unavailable.multiply_opacity(0.48);
         for (index, &metric) in order.iter().enumerate() {
             let rect = slot(index);
-            let response = ui.interact(rect, metric_chip_id(metric), egui::Sense::click_and_drag())
-                .on_hover_cursor(egui::CursorIcon::Grab);
+            let enabled = available(metric);
+            let response = if enabled {
+                ui.interact(rect, metric_chip_id(metric), egui::Sense::click_and_drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+            } else {
+                ui.interact(rect, metric_chip_id(metric), egui::Sense::hover()).on_hover_text("先开启温度监测")
+            };
             if response.clicked() {
                 self.settings.performance_metrics ^= metric.bit();
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
             let on = self.settings.performance_metrics & metric.bit() != 0;
-            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, metric.label()));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled() && enabled, on, metric.label()));
             if let Some((_, ghost)) = floating.filter(|(m, _)| *m == metric) {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                 ui.painter().rect_filled(rect, 14., alpha(drag_edge, 0.16));
@@ -1503,10 +1521,11 @@ impl App {
                 paint_metric_chip(&painter, ui.visuals().dark_mode, ghost, metric, on, true);
                 painter.rect_stroke(ghost, 14., egui::Stroke::new(1.5, drag_edge), egui::StrokeKind::Inside);
             } else {
-                paint_metric_chip(ui.painter(), ui.visuals().dark_mode, rect, metric, on, response.hovered());
+                let painter = if enabled { ui.painter() } else { &unavailable };
+                paint_metric_chip(painter, ui.visuals().dark_mode, rect, metric, on, enabled && response.hovered());
             }
         }
-        crate::extras::settings_hint(ui, if self.settings.performance_metrics == 0 {
+        crate::extras::settings_hint(ui, if self.settings.performance_visible_metrics() == 0 {
             "勾选指标后显示在岛上。"
         } else {
             "拖动调整顺序，预览显示已勾选的指标。"
@@ -1518,6 +1537,13 @@ impl App {
         use crate::extras::{setting_row, settings_card, settings_label, settings_segmented};
         use crate::settings_theme::color as theme_color;
         let ctx = ui.ctx().clone();
+        settings_card(ui, |ui| {
+            let before = self.settings.performance_temperature;
+            setting_row(ui, "温度监测", "CPU 读取运行中的 Core Temp，取最高核心温度。显卡温度通过 Windows 显卡接口读取，取决于驱动支持。", &mut self.settings.performance_temperature);
+            if before != self.settings.performance_temperature {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        });
         settings_label(ui, "常驻显示");
         settings_card(ui, |ui| {
             setting_row(ui, "显示在岛上", "点击指标可展开系统性能", &mut self.settings.show_performance);
@@ -1576,7 +1602,6 @@ impl App {
             settings_segmented(ui, &mut self.settings.performance_view, &View::ALL.map(|v| (v, v.label())), 44.);
             crate::extras::settings_hint(ui, "展开时先显示的页面。总览里点卡片进入详情，标题旁的返回键回到总览；移开鼠标收起后再展开，仍停在刚才的页面，点常驻指标或切到其它页面后从这里开始。硬件未提供的读数显示为 —。");
             crate::extras::settings_hint(ui, "程序排行和分区容量只在展开页打开时统计，收起后停止。");
-            crate::extras::settings_hint(ui, "运行 Core Temp 后显示最高核心温度，读不到时显示为 —。");
         });
     }
 }
