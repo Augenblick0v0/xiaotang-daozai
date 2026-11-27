@@ -81,6 +81,85 @@ pub(super) fn prompt(have: bool, idea: &str, template: Option<&Path>, exe: Optio
     (text, range)
 }
 
+/// 集市顶部的教程入口：虚线框横幅，整块可点。
+pub(super) fn guide_banner(ui: &mut egui::Ui) -> bool {
+    let ctx = ui.ctx().clone();
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 60.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "看教程"));
+    let accent = plugin_accent(ui);
+    let painter = ui.painter_at(rect.expand(1.0));
+    let left = color(&ctx, Color32::from_rgb(42, 36, 56), Color32::from_rgb(243, 239, 253));
+    let right = color(&ctx, Color32::from_rgb(36, 36, 42), Color32::from_rgb(250, 250, 252));
+    let mut mesh = egui::Mesh::default();
+    let mid = egui::pos2(rect.left() + rect.width() * 0.7, rect.top());
+    for (a, b, ca, cb) in [
+        (rect.left_top(), egui::pos2(mid.x, rect.bottom()), left, right),
+        (mid, rect.right_bottom(), right, right),
+    ] {
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(a, ca);
+        mesh.colored_vertex(egui::pos2(b.x, a.y), cb);
+        mesh.colored_vertex(egui::pos2(a.x, b.y), ca);
+        mesh.colored_vertex(b, cb);
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base + 1, base + 2, base + 3);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    let border = if response.hovered() || response.has_focus() {
+        accent
+    } else {
+        color(&ctx, Color32::from_rgb(74, 65, 96), Color32::from_rgb(205, 196, 238))
+    };
+    let r = rect.shrink(0.5);
+    let outline = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    painter.extend(egui::Shape::dashed_line(&outline, egui::Stroke::new(1.0, border), 5.0, 3.0));
+
+    let icon = egui::Rect::from_min_size(egui::pos2(rect.left() + 14.0, rect.center().y - 18.0), egui::vec2(36.0, 36.0));
+    let tag_fg = color(&ctx, Color32::from_rgb(215, 201, 252), Color32::from_rgb(91, 80, 140));
+    painter.rect_filled(icon, 9.0, color(&ctx, Color32::from_rgb(58, 49, 81), Color32::from_rgb(232, 225, 250)));
+    painter.text(icon.center(), egui::Align2::CENTER_CENTER, "</>", egui::FontId::monospace(13.0), tag_fg);
+
+    let button_text = ui.fonts(|fonts| {
+        fonts.layout_no_wrap("看教程".to_owned(), egui::FontId::proportional(12.5), Color32::WHITE)
+    });
+    let button = egui::Rect::from_min_size(
+        egui::pos2(rect.right() - 14.0 - button_text.size().x - 24.0, rect.center().y - 14.0),
+        egui::vec2(button_text.size().x + 24.0, 28.0),
+    );
+    painter.rect_filled(button, 7.0, accent);
+    painter.galley(
+        button.center() - button_text.size() / 2.0,
+        button_text,
+        Color32::WHITE,
+    );
+
+    let text_left = icon.right() + 14.0;
+    let text_w = (button.left() - 14.0 - text_left).max(40.0);
+    let strong = ui.visuals().strong_text_color();
+    let muted = muted_color(ui);
+    let line = |text: &str, size: f32, tint: Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.to_owned(),
+            egui::FontId::proportional(size),
+            tint,
+        );
+        job.wrap.max_width = text_w;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        ui.fonts(|fonts| fonts.layout_job(job))
+    };
+    let title = line("把你做的功能变成插件，放到集市给大家用", 13.5, strong);
+    let sub = line("不会写代码也能跟着做，已经做好的功能也能搬进来", 12.0, muted);
+    let total = title.size().y + 3.0 + sub.size().y;
+    let top = rect.center().y - total / 2.0;
+    painter.galley(egui::pos2(text_left, top), title.clone(), strong);
+    painter.galley(egui::pos2(text_left + 0.3, top), title.clone(), strong);
+    painter.galley(egui::pos2(text_left, top + title.size().y + 3.0), sub, muted);
+    response.clicked()
+}
+
 /// 右侧整窗抽屉外壳：盖住整个设置窗口并置灰背后，从右侧滑入。Esc 和点背景都会关；
 /// 上面另有弹窗时交给弹窗处理，免得一次 Esc 关掉两层。`content` 返回真也表示关闭。
 pub(super) fn side_drawer(

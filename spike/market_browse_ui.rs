@@ -462,6 +462,14 @@ impl LocalPlugins {
         let available = ui.available_width();
         let previous_order = state.order;
 
+        if official {
+            if plugin_guide_ui::guide_banner(ui) {
+                close_detail(ui);
+                plugin_guide_ui::open_guide(ui);
+            }
+            ui.add_space(14.0);
+        }
+
         let mut search = |ui: &mut egui::Ui, width: f32| {
             if ui
                 .add_sized(
@@ -500,10 +508,6 @@ impl LocalPlugins {
                 } else if let Err(error) = self.refresh_market_catalog() {
                     self.notice = error.to_string();
                 }
-            }
-            if official && ui.button("看教程").clicked() {
-                close_detail(ui);
-                plugin_guide_ui::open_guide(ui);
             }
             let online = if market::IS_PREVIEW_BUILD {
                 "预览集市"
