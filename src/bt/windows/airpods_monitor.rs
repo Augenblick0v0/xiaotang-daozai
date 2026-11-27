@@ -33,10 +33,31 @@ struct Selected {
 }
 
 impl Selected {
-    fn from_targets(key: &str, targets: &[Target]) -> Option<Self> {
-        let selected = targets
+    fn from_targets(
+        key: &str,
+        targets: &[Target],
+        configured: Option<&str>,
+    ) -> Option<(String, Self)> {
+        let apple = targets
             .iter()
-            .find(|target| target.key == key && target.endpoint.airpods_model.is_some())?;
+            .filter(|target| target.key == key && target.endpoint.airpods_model.is_some());
+        // 列表键由最先发现的端点决定，配对偏好独立保存经典地址或 Windows 容器。
+        let classic = apple.clone().find(|target| {
+            !target.endpoint.ble
+                && target.endpoint.address.is_some()
+                && target.endpoint.paired_address_type == Some(BluetoothAddressType::Public)
+        });
+        let selected = classic.or_else(|| {
+            apple
+                .filter(|target| target.endpoint.container.is_some())
+                .min_by_key(|target| target.endpoint.ble)
+        })?;
+        let container = selected
+            .endpoint
+            .container
+            .as_ref()
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("container:{}", id.to_ascii_uppercase()));
         let model = selected.endpoint.airpods_model?;
         let mut addresses = Vec::new();
         let mut ble_ids = Vec::new();
@@ -81,13 +102,37 @@ impl Selected {
         addresses.dedup();
         ble_ids.sort_unstable();
         ble_ids.dedup();
-        (!addresses.is_empty() || !ble_ids.is_empty()).then(|| Self {
-            key: key.to_owned(),
-            session: selected.session,
-            model,
-            addresses,
-            ble_ids,
-        })
+        if addresses.is_empty() && ble_ids.is_empty() {
+            return None;
+        }
+        let saved = configured.filter(|value| {
+            container
+                .as_ref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(value))
+                || value
+                    .strip_prefix("mac:")
+                    .filter(|mac| mac.len() == 12)
+                    .and_then(|mac| u64::from_str_radix(mac, 16).ok())
+                    .is_some_and(|mac| addresses.contains(&(mac, BluetoothAddressType::Public)))
+        });
+        let setting_id = saved
+            .map(str::to_owned)
+            .or_else(|| {
+                classic
+                    .and_then(|target| target.endpoint.address.as_ref())
+                    .map(|mac| format!("mac:{mac}"))
+            })
+            .or(container)?;
+        Some((
+            setting_id,
+            Self {
+                key: key.to_owned(),
+                session: selected.session,
+                model,
+                addresses,
+                ble_ids,
+            },
+        ))
     }
 
     fn read(
@@ -309,18 +354,28 @@ pub(super) struct Monitor {
 impl Monitor {
     pub(super) fn update(
         &mut self,
-        selected: Option<&str>,
+        configured: Option<&str>,
         targets: &[Target],
         devices: &mut [Device],
         stop: &AtomicBool,
         now: Instant,
     ) {
+        let mut selected = None;
+        let mut matched = 0;
         for device in devices.iter_mut().filter(|device| device.connected) {
-            device.airpods_supported = Selected::from_targets(&device.id, targets).is_some();
+            device.airpods_target = Selected::from_targets(&device.id, targets, configured).map(
+                |(setting_id, group)| {
+                    if configured == Some(setting_id.as_str()) {
+                        matched += 1;
+                        selected = Some(group);
+                    }
+                    setting_id
+                },
+            );
         }
-        let selected = selected
-            .filter(|_| !stop.load(Ordering::Relaxed))
-            .and_then(|key| Selected::from_targets(key, targets));
+        if matched != 1 || stop.load(Ordering::Relaxed) {
+            selected = None;
+        }
         if self.selected != selected {
             *self = Self {
                 selected,
@@ -409,7 +464,10 @@ fn summary(reading: &AirPodsBattery) -> Option<&BatteryReading> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{state::Endpoint, DeviceKind};
+    use super::super::super::{
+        state::{Endpoint, State},
+        DeviceKind,
+    };
     use super::*;
 
     fn target(id: &str, address: &str, container: &str, model: Option<u16>, ble: bool) -> Target {
@@ -440,8 +498,8 @@ mod tests {
         let other = target("other-le", "4123456789AC", "different", None, true);
         let mut unpaired = target("unpaired", "4123456789AD", "same", None, true);
         unpaired.endpoint.paired_address_type = None;
-        let selected =
-            Selected::from_targets("selected", &[classic, ble, other, unpaired]).unwrap();
+        let (_, selected) =
+            Selected::from_targets("selected", &[classic, ble, other, unpaired], None).unwrap();
         assert_eq!(
             selected.addresses,
             [
@@ -450,7 +508,43 @@ mod tests {
             ]
         );
         assert_eq!(selected.ble_ids, ["paired-le"]);
-        assert!(Selected::from_targets("not-selected", &[]).is_none());
+        assert!(Selected::from_targets("not-selected", &[], None).is_none());
+    }
+
+    #[test]
+    fn airpods_monitor_saved_selection_survives_a_different_endpoint_discovery_order() {
+        let classic = target("classic", "123456789ABC", "same", Some(0x2024), false).endpoint;
+        let ble = target("paired-le", "4123456789AB", "same", Some(0x2024), true).endpoint;
+        let now = Instant::now();
+        let mut state = State::default();
+        state.discover(vec![ble.clone()], now);
+        let targets = state.targets();
+        let transient = targets[0].key.clone();
+        let (fallback, _) = Selected::from_targets(&transient, &targets, Some(&transient)).unwrap();
+        assert_eq!(fallback, "container:SAME");
+
+        let endpoints = vec![classic, ble];
+        state.discover(endpoints.clone(), now);
+        let (saved, _) = Selected::from_targets(&transient, &state.targets(), None).unwrap();
+        assert_eq!(saved, "mac:123456789ABC");
+
+        let mut restarted = State::default();
+        restarted.discover(endpoints, now);
+        let targets = restarted.targets();
+        let key = &targets[0].key;
+        assert_ne!(key, &transient);
+        assert_eq!(
+            Selected::from_targets(key, &targets, Some(&saved))
+                .unwrap()
+                .0,
+            saved
+        );
+        assert_eq!(
+            Selected::from_targets(key, &targets, Some(&fallback))
+                .unwrap()
+                .0,
+            fallback
+        );
     }
 
     #[test]

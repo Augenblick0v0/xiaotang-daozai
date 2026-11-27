@@ -143,7 +143,7 @@ fn wireless_airpods_detail_shows_case_without_headphone_levels() {
     case.approximate=true;
     h.bt=vec![Device{
         id:"mac:001122334455".into(),name:"AirPods Pro".into(),kind:DeviceKind::EarbudsStemTips,
-        airpods_supported:true,
+        airpods_target:Some("airpods:001122334455".into()),
         airpods:Some(crate::bt::AirPodsBattery{left:None,right:None,case:Some(case),headset:None}),
         ..Device::default()
     }];
@@ -396,9 +396,12 @@ fn wireless_first_low_and_disabled_module() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();h.bt=vec![fixture().remove(0)];
     h.app.settings.bluetooth_notifications=false;
+    let reading=h.bt[0].reading.as_mut().unwrap();
+    reading.source=BatterySource::AirPods;
+    reading.approximate=true;
     let reading=h.bt[0].reading.take();h.bt[0].battery=None;h.frame(vec![]);
     h.bt[0].reading=reading;set_level(&mut h.bt[0],8);h.frame(vec![]);
-    assert!(h.app.alerts.iter().chain(h.app.notice.iter()).any(|a|a.body.contains("即将耗尽")));
+    assert!(h.app.alerts.iter().chain(h.app.notice.iter()).any(|a|a.body.contains("即将耗尽")&&a.body.ends_with("≈8%")));
     h.t+=610.0;h.frame(vec![]);
     assert_eq!(h.app.history.iter().filter(|a|a.body.contains("即将耗尽")).count(),1);
     h.app.settings.bluetooth_notifications=true;

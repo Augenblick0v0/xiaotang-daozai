@@ -56,15 +56,18 @@ pub struct Device {
     pub reading:Option<BatteryReading>,
     pub charging_only:Option<(bool,Instant)>,
     pub connected:bool,
-    pub airpods_supported:bool,
+    pub airpods_target:Option<String>,
     pub airpods:Option<AirPodsBattery>,
 }
 impl Default for Device {
-    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,reading:None,charging_only:None,connected:true,airpods_supported:false,airpods:None}}
+    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,reading:None,charging_only:None,connected:true,airpods_target:None,airpods:None}}
 }
 impl Device {
     pub fn stale_at(&self,now:Instant)->bool {!self.connected||self.reading.as_ref().is_some_and(|r|now.saturating_duration_since(r.observed)>FRESH_FOR)}
-    pub fn summary(&self)->String {match self.battery.filter(|_|!self.stale_at(Instant::now())) {Some(b)=>format!("{} · 电量 {b}%",self.name),None=>self.name.clone()}}
+    pub fn summary(&self)->String {match self.battery.filter(|_|!self.stale_at(Instant::now())) {
+        Some(b)=>format!("{} · 电量 {}{b}%",self.name,if self.reading.as_ref().is_some_and(|reading|reading.approximate) {"≈"} else {""}),
+        None=>self.name.clone()
+    }}
 }
 
 #[derive(Clone,Debug)]
