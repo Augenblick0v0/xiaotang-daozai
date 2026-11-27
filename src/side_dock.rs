@@ -171,7 +171,10 @@ impl App {
                     if c.live && c.rect(cx - width / 2.0, mid - h / 2.0, width, h).intersect(c.painter.clip_rect()).is_positive() {
                         self.visible_plugin_pins.push(index);
                     }
-                    if display.draw(c, cx, mid, width, true, self.pinned_canvas_theme()) {
+                    let (click, repaint_after, animating) =
+                        display.draw(c, cx, mid, width, true, self.pinned_canvas_theme());
+                    self.pinned_frame.include(repaint_after, animating);
+                    if click {
                         let id=display.plugin.clone();
                         self.show_status_page(&id);
                     }

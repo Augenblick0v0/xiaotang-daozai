@@ -183,7 +183,7 @@ pub(crate) fn draw_navigation_icon(
     }
 }
 
-/// 非交互画布用于常驻条，点击仍由常驻位处理。
+#[cfg(test)]
 pub(crate) fn draw(
     c: &Card,
     id: &str,
@@ -193,6 +193,38 @@ pub(crate) fn draw(
     pinned_elapsed: Option<Duration>,
     image: impl FnMut(&str) -> Option<(egui::TextureId, Vec2)>,
 ) -> bool {
+    let result = draw_canvas(c, id, canvas, area, theme, pinned_elapsed, image);
+    if let Some(delay) = result.repaint_after {
+        let dt = c.ui.input(|input| input.predicted_dt).max(0.0);
+        c.ui.ctx()
+            .request_repaint_after(delay + Duration::from_secs_f32(dt));
+    }
+    result.timed_out
+}
+
+/// 常驻内容沿用画布原字号，点击由常驻位处理。
+pub(crate) fn draw_pinned(
+    c: &Card,
+    id: &str,
+    canvas: &Arc<Canvas>,
+    area: Rect,
+    theme: CanvasTheme,
+    elapsed: Duration,
+    image: impl FnMut(&str) -> Option<(egui::TextureId, Vec2)>,
+) -> (Option<Duration>, bool) {
+    let result = draw_canvas(c, id, canvas, area, theme, Some(elapsed), image);
+    (result.repaint_after, result.animating)
+}
+
+fn draw_canvas(
+    c: &Card,
+    id: &str,
+    canvas: &Arc<Canvas>,
+    area: Rect,
+    theme: CanvasTheme,
+    pinned_elapsed: Option<Duration>,
+    image: impl FnMut(&str) -> Option<(egui::TextureId, Vec2)>,
+) -> LiveResult {
     let options = LiveOptions {
         now: chrono::Utc::now(),
         revision: 0,
@@ -200,13 +232,7 @@ pub(crate) fn draw(
         interactive: false,
         pinned_elapsed,
     };
-    let result = draw_live(c, id, canvas, area, theme, options, image);
-    if let Some(delay) = result.repaint_after {
-        let dt = c.ui.input(|input| input.predicted_dt).max(0.0);
-        c.ui.ctx()
-            .request_repaint_after(delay + Duration::from_secs_f32(dt));
-    }
-    result.timed_out
+    draw_live(c, id, canvas, area, theme, options, image)
 }
 
 pub(crate) fn has_pinned_text_flow(nodes: &[Node]) -> bool {
