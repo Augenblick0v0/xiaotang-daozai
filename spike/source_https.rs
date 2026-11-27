@@ -482,6 +482,11 @@ impl FetchState {
         self.attempts.insert(key.into(), Attempt { failures, started: now, due, state });
     }
 
+    #[cfg(test)]
+    pub(super) fn seed_ready_for_test(&mut self, key: &str, now: Instant, interval: Duration, text: &str) {
+        self.record(key, now, interval, SourceInput::Ready { text: text.into() });
+    }
+
     pub(super) fn set_interval(&mut self, interval: Duration) {
         for attempt in self.attempts.values_mut() {
             attempt.due = attempt.started + retry_delay(interval, attempt.failures);
@@ -979,8 +984,8 @@ mod tests {
         let saved = start + Duration::from_secs(65);
         state.retry_cold_after_save(saved, minimum);
         assert_eq!(state.next_due(), Some(saved));
-        assert!(matches!(state.read("usd", saved, interval, || Err(io::Error::other("fixture"))), SourceInput::Offline));
-        state.read("cny", saved, interval, || panic!("人民币来源尚未达到最小间隔"));
+        assert!(matches!(state.read("usd", saved, interval, |_| Err(io::Error::other("fixture"))), SourceInput::Offline));
+        state.read("cny", saved, interval, |_| panic!("人民币来源尚未达到最小间隔"));
         assert_eq!(state.attempts["usd"].due, saved + interval * 2);
 
         let later = start + Duration::from_secs(75);

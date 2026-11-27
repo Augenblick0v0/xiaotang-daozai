@@ -513,8 +513,8 @@ fn saving_named_source_settings_reuses_the_live_quote_and_keeps_its_deadline() -
     let started = Instant::now();
     let interval = Duration::from_secs(300);
     let mut fetch = source_https::FetchState::default();
-    fetch.read("usd", started, interval, || Ok("15".into()));
-    fetch.read("cny", started, interval, || Ok("42".into()));
+    fetch.seed_ready_for_test("usd", started, interval, "15");
+    fetch.seed_ready_for_test("cny", started, interval, "42");
     let initial_success = fetch.last_success;
     host.source_fetch.insert(PRINTER.into(), fetch);
     settle(&mut host, false);
