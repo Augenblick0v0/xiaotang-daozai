@@ -59,7 +59,7 @@ impl ResidentDay {
             ResidentDate::LunarOnly => lunar_calendar::for_date(date).map(Self::LunarOnly),
             ResidentDate::Gregorian | ResidentDate::Lunar => {
                 let short = format!("{}/{}", date.month(), date.day());
-                let label = format!("{}月{}日", date.month(), date.day());
+                let label = date.format(crate::tr!("%-m月%-d日", "%b %-d")).to_string();
                 if mode == ResidentDate::Lunar {
                     if let Some(lunar) = lunar_calendar::for_date(date) {
                         return Some(Self::Combined {
@@ -187,22 +187,27 @@ impl ResidentDay {
                 Self::side_text(c, x, y, short, SINGLE_DATE_SIZE, W::Semibold, theme::WHITE);
                 return;
             }
-            Self::LunarOnly(lunar) => (None, lunar, SINGLE_LUNAR, 13.0),
+            Self::LunarOnly(lunar) => (None, lunar, SINGLE_LUNAR, if crate::locale::is_english() {11.0} else {13.0}),
             Self::Combined { short, lunar, .. } => {
                 (Some(short.as_str()), lunar, DOUBLE_LUNAR, 10.0)
             }
         };
         let split = if c.text_w(&lunar.label, style.size, style.weight) > 30.0 {
-            lunar
-                .label
-                .find('月')
-                .map(|i| lunar.label.split_at(i + '月'.len_utf8()))
+            if crate::locale::is_english() {
+                lunar.label.split_once(' ')
+            } else {
+                lunar.label.find('月').map(|i| lunar.label.split_at(i + '月'.len_utf8()))
+            }
         } else {
             None
         };
+        let term_split = lunar.solar_term.filter(|term| {
+            crate::locale::is_english() && c.text_w(term, style.term_size, W::Semibold) > 30.0 - TERM_PAD
+        }).and_then(|term| term.rsplit_once(' '));
         let extra_rows = u8::from(gregorian.is_some())
             + u8::from(split.is_some())
-            + u8::from(lunar.solar_term.is_some());
+            + u8::from(lunar.solar_term.is_some())
+            + u8::from(term_split.is_some());
         let mut row = y - step * f32::from(extra_rows) / 2.0;
         if let Some(date) = gregorian {
             Self::side_text(c, x, row, date, DATE_SIZE, W::Semibold, theme::WHITE);
@@ -216,8 +221,13 @@ impl ResidentDay {
             row += step;
         }
         if let Some(term) = lunar.solar_term {
-            let left = x - (c.text_w(term, style.term_size, W::Semibold) + TERM_PAD) / 2.0;
-            Self::term_badge(c, left, row, term, style.term_size);
+            let (first, second) = term_split.unwrap_or((term, ""));
+            for line in [first, second].into_iter().filter(|line| !line.is_empty()) {
+                let size = style.term_size * ((30.0 - TERM_PAD) / c.text_w(line, style.term_size, W::Semibold)).min(1.0);
+                let left = x - (c.text_w(line, size, W::Semibold) + TERM_PAD) / 2.0;
+                Self::term_badge(c, left, row, line, size);
+                row += step;
+            }
         }
     }
 

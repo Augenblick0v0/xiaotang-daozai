@@ -1,6 +1,6 @@
 //! Agent 额度。配置只保存登录引用，独立授权由系统安全保存。
 use serde_json::{json, Value};
-use std::{collections::HashMap, fs, io::Read, path::{Path, PathBuf}, sync::mpsc, time::{Duration, Instant}};
+use std::{borrow::Cow, collections::HashMap, fs, io::Read, path::{Path, PathBuf}, sync::mpsc, time::{Duration, Instant}};
 use base64::Engine;
 #[path="grok_quota.rs"]
 pub(crate) mod grok;
@@ -31,7 +31,7 @@ pub struct Discovery {pub added:usize,pub notes:Vec<String>}
 pub(crate) const ZCODE_RECONNECT:&str="请用 GLM Coding Plan 套餐 Key 重新连接。ZCode 体验额度可在官方客户端查看。";
 impl Discovery {
     pub fn message(&self)->String{
-        let mut text=if self.added>0{format!("新增 {} 个账号",self.added)}else{"未发现新的本机账号".into()};
+        let mut text=if self.added>0{crate::tr!("新增 {} 个账号", "Added {} accounts";self.added)}else{crate::tr!("未发现新的本机账号", "No new local accounts found").into()};
         if !self.notes.is_empty(){text.push_str("；");text.push_str(&self.notes.join("；"));}text
     }
 }
@@ -41,6 +41,14 @@ pub enum Provider { #[default] Codex, Claude, Kimi, GrokBot, Gemini, ZCode, Work
 impl Provider {
     pub const ALL: [Self; 19] = [Self::Codex, Self::Claude, Self::Kimi, Self::GrokBot, Self::Gemini, Self::ZCode, Self::WorkBuddy, Self::DeepSeek, Self::OpenCodeGo, Self::MiniMax, Self::Glm, Self::NewApi, Self::OneApi, Self::Sub2Api, Self::Kiro, Self::Doubao, Self::RelayGeneral, Self::RelayCustom, Self::Antigravity];
     pub fn name(self) -> &'static str { match self {Self::Codex=>"Codex",Self::Claude=>"Claude",Self::Kimi=>"Kimi",Self::GrokBot=>"Grok Bot",Self::Gemini=>"Gemini",Self::ZCode=>"ZCode",Self::WorkBuddy=>"WorkBuddy",Self::DeepSeek=>"DeepSeek",Self::OpenCodeGo=>"OpenCode Go",Self::MiniMax=>"MiniMax",Self::Glm=>"GLM",Self::NewApi=>"New API",Self::OneApi=>"One API",Self::Sub2Api=>"Sub2API",Self::Kiro=>"Kiro",Self::Doubao=>"豆包",Self::RelayGeneral=>"通用余额",Self::RelayCustom=>"自定义查询",Self::Antigravity=>"Antigravity"} }
+    pub(crate) fn display_name(self) -> &'static str {
+        match self {
+            Self::Doubao => crate::tr!("豆包", "Doubao"),
+            Self::RelayGeneral => crate::tr!("通用余额", "General balance"),
+            Self::RelayCustom => crate::tr!("自定义查询", "Custom query"),
+            _ => self.name(),
+        }
+    }
     pub fn api_key(self)->bool{matches!(self,Self::OpenCodeGo|Self::MiniMax|Self::Glm)||self.relay()}
     pub fn relay(self)->bool{matches!(self,Self::NewApi|Self::OneApi|Self::Sub2Api|Self::RelayGeneral|Self::RelayCustom)}
     pub fn balance(self)->bool{matches!(self,Self::WorkBuddy|Self::DeepSeek)||self.relay()}
@@ -51,7 +59,7 @@ pub enum Accent { #[default] Brand, Violet, Orange, Blue, Cyan, Pink, Gold, Gree
 impl Accent {
     pub const ALL:[Self;8]=[Self::Brand,Self::Violet,Self::Orange,Self::Blue,Self::Cyan,Self::Pink,Self::Gold,Self::Green];
     pub fn key(self)->&'static str{match self{Self::Brand=>"brand",Self::Violet=>"violet",Self::Orange=>"orange",Self::Blue=>"blue",Self::Cyan=>"cyan",Self::Pink=>"pink",Self::Gold=>"gold",Self::Green=>"green"}}
-    pub fn label(self)->&'static str{match self{Self::Brand=>"跟随厂商",Self::Violet=>"蓝紫",Self::Orange=>"暖橙",Self::Blue=>"湛蓝",Self::Cyan=>"青蓝",Self::Pink=>"玫红",Self::Gold=>"金黄",Self::Green=>"翠绿"}}
+    pub fn label(self)->&'static str{match self{Self::Brand=>crate::tr!("跟随厂商", "Service color"),Self::Violet=>crate::tr!("蓝紫", "Violet"),Self::Orange=>crate::tr!("暖橙", "Orange"),Self::Blue=>crate::tr!("湛蓝", "Blue"),Self::Cyan=>crate::tr!("青蓝", "Cyan"),Self::Pink=>crate::tr!("玫红", "Pink"),Self::Gold=>crate::tr!("金黄", "Gold"),Self::Green=>crate::tr!("翠绿", "Green")}}
     fn parse(key:&str)->Self{Self::ALL.into_iter().find(|c|c.key()==key).unwrap_or_default()}
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,13 +95,13 @@ impl RelayIcon {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Key => "默认钥匙",
-            Self::Layers => "叠层",
-            Self::Plane => "纸飞机",
-            Self::Bolt => "闪电",
-            Self::Link => "连接",
-            Self::Arrows => "双向箭头",
-            Self::Box => "方盒",
+            Self::Key => crate::tr!("默认钥匙", "Default key"),
+            Self::Layers => crate::tr!("叠层", "Layers"),
+            Self::Plane => crate::tr!("纸飞机", "Paper plane"),
+            Self::Bolt => crate::tr!("闪电", "Lightning"),
+            Self::Link => crate::tr!("连接", "Link"),
+            Self::Arrows => crate::tr!("双向箭头", "Two arrows"),
+            Self::Box => crate::tr!("方盒", "Box"),
         }
     }
 }
@@ -310,12 +318,66 @@ impl Amount {
 }
 fn number_text(v:f64)->String{let digits=if v<1.0{2}else{1};let factor=10f64.powi(digits);let rounded=(v*factor).round()/factor;if rounded>=1000.0||rounded.fract()==0.0{format!("{rounded:.0}")}else{format!("{rounded:.digits$}",digits=digits as usize)}}
 impl Window {
+    pub(crate) fn display_label(&self)->Cow<'_,str> {display_label(&self.label)}
     /// 剩余量的书面写法：数值型额度给出“剩余 / 总额”，其余给出百分比。
     pub fn value_text(&self)->String{self.amount.as_ref().map(Amount::full).unwrap_or_else(||{
         if self.remaining>0.0 && self.remaining<1.0{"<1%".into()}else{format!("{:.0}%",self.remaining)}
     })}
     /// 一句话额度摘要，用于小岛提示与设置页。
-    pub fn summary(&self)->String{format!("{}剩余 {}",self.label,self.value_text())}
+    pub fn summary(&self)->String{crate::tr!("{}剩余 {}", "{} · {} left";self.display_label(),self.value_text())}
+}
+
+/// 翻译内置周期和额度标签，保留缓存及服务返回的名称。
+pub(crate) fn display_label(label:&str)->Cow<'_,str>{
+    if !crate::locale::is_english() {return label.into();}
+    let (prefix,title)=label.rsplit_once(" · ").unwrap_or(("",label));
+    let prefix=match prefix {"活动"=>"Event","额外额度"=>"Additional",prefix=>prefix};
+    let english=match title {
+        "今日" | "今天"=>"Today",
+        "每周" | "本周"=>"Weekly",
+        "每月" | "本月"=>"Monthly",
+        "滚动"=>"Rolling",
+        "订阅额度"=>"Plan quota",
+        "额度周期"=>"Quota period",
+        "当前周期"=>"Current period",
+        "本月总额度"=>"Monthly total",
+        "本月编程"=>"Monthly coding",
+        "月度额度"=>"Monthly quota",
+        "共享周额度"=>"Shared weekly quota",
+        "活动额度"=>"Event quota",
+        "其他额度"=>"Other quota",
+        "额外额度"=>"Additional quota",
+        "可用点数"=>"Available credits",
+        "试用额度"=>"Trial credits",
+        "赠送 / 加购额度"=>"Bonus / purchased credits",
+        "超额上限余量"=>"Overage left",
+        "工具调用" | "工具额度"=>"Tool quota",
+        "账户余额"=>"Account balance",
+        "余额"=>"Balance",
+        "剩余额度"=>"Remaining quota",
+        "令牌额度"=>"Token quota",
+        "计费额度"=>"Billing quota",
+        "总额度"=>"Total quota",
+        _=>{
+            for (suffix,unit) in [(" 小时","h"),(" 分钟","m"),(" 天","d")] {
+                if let Some(stem)=title.strip_suffix(suffix) {
+                    let number=stem.rsplit_once(' ').map_or(stem,|(_,n)|n);
+                    if number.parse::<u64>().is_ok(){
+                        return if prefix.is_empty(){format!("{stem}{unit}").into()}
+                        else{format!("{prefix} · {stem}{unit}").into()};
+                    }
+                }
+            }
+            for (suffix,english) in [(" 本周"," Weekly"),(" 每周"," Weekly")] {
+                if let Some(name)=title.strip_suffix(suffix) {
+                    return if prefix.is_empty(){format!("{name}{english}").into()}
+                    else{format!("{prefix} · {name}{english}").into()};
+                }
+            }
+            return label.into();
+        }
+    };
+    if prefix.is_empty(){english.into()}else{format!("{prefix} · {english}").into()}
 }
 #[derive(Clone, Debug, Default)]
 #[derive(serde::Serialize,serde::Deserialize)]

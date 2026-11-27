@@ -294,11 +294,11 @@ pub(crate) fn draw_attribution(
 ) {
     let mut width = WIDTH;
     if let Some(time) = time {
-        let time = format!("最近取数 {}", time.format("%m-%d %H:%M"));
+        let time = crate::tr!("最近取数 {}", "Last fetched {}"; time.format("%m-%d %H:%M"));
         width -= c.text_w(&time, size::TINY, W::Regular) + 8.0;
         c.centered_text(LEFT + WIDTH, top + 3.0, &time, size::TINY, W::Regular, theme::DIM, H::Right);
     }
-    let label = c.fit(&format!("数据来源 {label}"), size::TINY, W::Regular, width);
+    let label = c.fit(&crate::tr!("数据来源 {label}", "Source: {label}";), size::TINY, W::Regular, width);
     let color = if url.is_some() { theme::BLUE } else { theme::DIM };
     c.centered_text(LEFT, top + 3.0, &label, size::TINY, W::Regular, color, H::Left);
     if let Some(url) = url {
@@ -335,7 +335,7 @@ fn draw_default(c: &Card, status: &PluginStatus, privacy: &SensitiveValues) {
         c.centered_text(
             TEXT_RIGHT,
             61.0,
-            "设备离线",
+            crate::tr!("设备离线", "Device offline"),
             size::TINY,
             W::Regular,
             theme::GRAY,
@@ -353,7 +353,7 @@ fn draw_default(c: &Card, status: &PluginStatus, privacy: &SensitiveValues) {
         c.centered_text(
             head_x,
             110.0,
-            &format!("更新于 {time}"),
+            &crate::tr!("更新于 {time}", "Updated {time}";),
             size::TINY,
             W::Regular,
             theme::DIM,
@@ -542,7 +542,7 @@ fn draw_layout(
 ) {
     let height = layout_card_height(layout, Some(status));
     if height == 0.0 {
-        draw_message(c, "当前没有可显示的数据", None, theme::DIM);
+        draw_message(c, crate::tr!("当前没有可显示的数据", "No data to display"), None, theme::DIM);
         return;
     }
     let (viewport_x, viewport_width, viewport_height) = layout_viewport(status.canvas.is_some());
@@ -674,7 +674,7 @@ fn draw_components(
                     c.centered_text(
                         x,
                         center_y,
-                        &format!("更新于 {time}"),
+                        &crate::tr!("更新于 {time}", "Updated {time}";),
                         size::TINY,
                         W::Regular,
                         theme::DIM,
@@ -810,7 +810,7 @@ fn draw_state(
         c.centered_text(
             TEXT_RIGHT,
             y,
-            "设备离线",
+            crate::tr!("设备离线", "Device offline"),
             size::TINY,
             W::Regular,
             theme::GRAY,
@@ -965,18 +965,18 @@ fn draw_lines(c: &Card, text: &str, x: f32, y: f32, width: f32, color: Color32) 
 
 fn draw_unavailable(c: &Card, health: StatusHealth) {
     let (name, hint, color) = match health {
-        StatusHealth::Waiting | StatusHealth::Ready => ("等待数据", None, theme::DIM),
+        StatusHealth::Waiting | StatusHealth::Ready => (crate::tr!("等待数据", "Waiting for data"), None, theme::DIM),
         StatusHealth::Unconfigured => {
-            ("等待数据源授权", Some("可在插件设置中授权读取"), theme::DIM)
+            (crate::tr!("等待数据源授权", "Waiting for source authorization"), Some(crate::tr!("可在插件设置中授权读取", "Grant read access in plugin settings")), theme::DIM)
         }
         StatusHealth::Offline => (
-            "数据源失联",
-            Some("检查已授权的文件或本机接口"),
+            crate::tr!("数据源失联", "Data source unreachable"),
+            Some(crate::tr!("检查已授权的文件或本机接口", "Check the authorized file or local endpoint")),
             theme::ORANGE,
         ),
-        StatusHealth::Stale => ("状态已过期", None, theme::ORANGE),
-        StatusHealth::Invalid => ("状态数据格式无效", None, theme::ORANGE),
-        StatusHealth::CanvasInvalid => ("插件画面有误", None, theme::ORANGE),
+        StatusHealth::Stale => (crate::tr!("状态已过期", "Status expired"), None, theme::ORANGE),
+        StatusHealth::Invalid => (crate::tr!("状态数据格式无效", "Invalid status data"), None, theme::ORANGE),
+        StatusHealth::CanvasInvalid => (crate::tr!("插件画面有误", "Plugin display error"), None, theme::ORANGE),
     };
     draw_message(c, name, hint, color);
 }

@@ -12,6 +12,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use crate::locale::Language;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WechatWakeMethod {
@@ -177,15 +178,15 @@ impl Skin {
         match value { "fluid" => Self::Fluid, "cream" => Self::Cream, "glass_light" => Self::GlassLight, "glass" | "glass_dark" => Self::GlassDark, _ => Self::Classic }
     }
     pub fn label(self) -> &'static str {
-        match self { Self::Classic => "经典", Self::Fluid => "悬浮云", Self::Cream => "奶油", Self::GlassLight => "毛玻璃·浅", Self::GlassDark => "毛玻璃·深" }
+        match self { Self::Classic => crate::tr!("经典", "Classic"), Self::Fluid => crate::tr!("悬浮云", "Floating Cloud"), Self::Cream => crate::tr!("奶油", "Cream"), Self::GlassLight => crate::tr!("毛玻璃·浅", "Frosted Light"), Self::GlassDark => crate::tr!("毛玻璃·深", "Frosted Dark") }
     }
     pub fn description(self) -> &'static str {
         match self {
-            Self::Classic => "纯黑岛体，与屏幕刘海融为一体，资源占用最低。",
-            Self::Fluid => "半透明灰底随音乐封面换色，光晕跟随鼠标，播放进度带有渐隐光尾。皮肤作者：啵（@hanhb123）。",
-            Self::Cream => "暖白底色配深棕文字和橙色强调，柔和明亮。",
-            Self::GlassLight => "浅色磨砂玻璃，透出身后桌面的颜色，文字为深色；按背景明暗自动调整，保证清晰。",
-            Self::GlassDark => "深色磨砂玻璃，透出身后桌面的颜色，文字为白色；按背景明暗自动调整，保证清晰。",
+            Self::Classic => crate::tr!("纯黑岛体，与屏幕刘海融为一体，资源占用最低。", "A black island that blends into the screen edge and uses the fewest resources."),
+            Self::Fluid => crate::tr!("半透明灰底随音乐封面换色，光晕跟随鼠标，播放进度带有渐隐光尾。皮肤作者：啵（@hanhb123）。", "A translucent skin tinted by album art, with a cursor glow and a fading progress trail. By @hanhb123."),
+            Self::Cream => crate::tr!("暖白底色配深棕文字和橙色强调，柔和明亮。", "Warm white with dark brown text and orange accents."),
+            Self::GlassLight => crate::tr!("浅色磨砂玻璃，透出身后桌面的颜色，文字为深色；按背景明暗自动调整，保证清晰。", "Light frosted glass with dark text that adapts to the background."),
+            Self::GlassDark => crate::tr!("深色磨砂玻璃，透出身后桌面的颜色，文字为白色；按背景明暗自动调整，保证清晰。", "Dark frosted glass with light text that adapts to the background."),
         }
     }
     pub fn is_glass(self) -> bool { matches!(self, Self::GlassLight | Self::GlassDark) }
@@ -208,12 +209,12 @@ impl IslandShape {
         match value { "pill" => Self::Pill, _ => Self::Notch }
     }
     pub fn label(self) -> &'static str {
-        match self { Self::Notch => "刘海", Self::Pill => "胶囊" }
+        match self { Self::Notch => crate::tr!("刘海", "Notch"), Self::Pill => crate::tr!("胶囊", "Pill") }
     }
     pub fn description(self) -> &'static str {
         match self {
-            Self::Notch => "贴着屏幕顶边，顶部两侧向外柔和过渡，像屏幕刘海。",
-            Self::Pill => "悬浮在屏幕顶边下方，四角圆润，收起时是完整的胶囊。",
+            Self::Notch => crate::tr!("贴着屏幕顶边，顶部两侧向外柔和过渡，像屏幕刘海。", "A notch with curved shoulders that sit flush with the screen edge."),
+            Self::Pill => crate::tr!("悬浮在屏幕顶边下方，四角圆润，收起时是完整的胶囊。", "A rounded pill that floats just inside the screen edge."),
         }
     }
 }
@@ -237,7 +238,7 @@ impl Dock {
         match value { "bottom" => Self::Bottom, "left" => Self::Left, "right" => Self::Right, _ => Self::Top }
     }
     pub fn label(self) -> &'static str {
-        match self { Self::Top => "顶部", Self::Bottom => "底部", Self::Left => "左侧", Self::Right => "右侧" }
+        match self { Self::Top => crate::tr!("顶部", "Top"), Self::Bottom => crate::tr!("底部", "Bottom"), Self::Left => crate::tr!("左侧", "Left"), Self::Right => crate::tr!("右侧", "Right") }
     }
     pub fn is_side(self) -> bool { matches!(self, Self::Left | Self::Right) }
 }
@@ -306,6 +307,7 @@ pub(crate) fn ordered_pages<'a>(
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub display_id: String,
+    pub language: Language,
     /// 岛体皮肤、毛玻璃是否使用系统模糊、大小百分比、水平位置。
     pub skin: Skin,
     pub island_shape: IslandShape,
@@ -422,7 +424,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), language: Language::default(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -453,8 +455,16 @@ impl Settings {
         let (pm, hour) = time.hour12();
         let mut digits=if self.clock_12h {format!("{}:{:02}",hour,time.minute())}else{time.format("%H:%M").to_string()};
         if self.clock_seconds {digits.push_str(&format!(":{:02}",time.second()));}
+        if self.language == Language::English && self.clock_period == 1 {
+            let period = if pm { "PM" } else { "AM" };
+            return format!("{digits} {period}");
+        }
         let period=match self.clock_period {
             1=>if pm {"下午"}else{"上午"},
+            2 if self.language == Language::English => match time.hour() {
+                0..=5 => "Early morning", 6..=10 => "Morning", 11..=12 => "Noon",
+                13..=16 => "Afternoon", 17..=18 => "Evening", _ => "Night",
+            },
             2=>match time.hour() {0..=5=>"凌晨",6..=10=>"上午",11..=12=>"中午",13..=16=>"下午",17..=18=>"傍晚",_=>"晚上"},
             _=>return digits,
         };
@@ -467,6 +477,7 @@ impl Settings {
         let mut performance_temperature = None;
         for (k, v) in read_kv(&config_dir().join("settings.txt")) {
             match k.as_str() {
+                "language" => s.language = Language::parse(&v),
                 "settings_theme" => s.settings_theme=crate::settings_theme::SettingsTheme::parse(&v),
                 "display_id" => s.display_id = v,
                 "skin" => {
@@ -620,6 +631,7 @@ impl Settings {
         let _ = write_kv(
             &config_dir().join("settings.txt"),
             &[
+                ("language".into(),self.language.key().into()),
                 ("display_id".into(),self.display_id.clone()),
                 ("skin".into(),self.skin.key().into()),
                 ("island_shape".into(),self.island_shape.key().into()),
@@ -729,6 +741,11 @@ pub struct TodoItem {
 }
 
 pub const WEEKDAY_NAMES: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
+const WEEKDAY_NAMES_ENGLISH: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+pub(crate) fn weekday_names() -> &'static [&'static str; 7] {
+    if crate::locale::is_english() { &WEEKDAY_NAMES_ENGLISH } else { &WEEKDAY_NAMES }
+}
 pub const REPEAT_ALL: u8 = 0b111_1111;
 pub const REPEAT_WORKDAYS: u8 = 0b001_1111;
 pub const REPEAT_WEEKEND: u8 = 0b110_0000;
@@ -742,13 +759,13 @@ fn weekday_bit(date: &str) -> Option<u8> {
 /// 「每天」「工作日」「周末」「每周一、三、五」。
 pub fn repeat_label(mask: u8) -> String {
     match mask & REPEAT_ALL {
-        0 => "不重复".into(),
-        REPEAT_ALL => "每天".into(),
-        REPEAT_WORKDAYS => "工作日".into(),
-        REPEAT_WEEKEND => "周末".into(),
+        0 => crate::tr!("不重复", "Does not repeat").into(),
+        REPEAT_ALL => crate::tr!("每天", "Daily").into(),
+        REPEAT_WORKDAYS => crate::tr!("工作日", "Weekdays").into(),
+        REPEAT_WEEKEND => crate::tr!("周末", "Weekends").into(),
         mask => {
-            let days: Vec<&str> = (0..7).filter(|i| mask & (1 << i) != 0).map(|i| WEEKDAY_NAMES[i]).collect();
-            format!("每周{}", days.join("、"))
+            let days: Vec<&str> = (0..7).filter(|i| mask & (1 << i) != 0).map(|i| weekday_names()[i]).collect();
+            crate::tr!("每周{}", "Every {}"; days.join(crate::tr!("、", ", ")))
         }
     }
 }
@@ -757,10 +774,13 @@ pub fn repeat_label(mask: u8) -> String {
 pub fn repeat_tag(mask: u8) -> String {
     match mask & REPEAT_ALL {
         0 => String::new(),
-        REPEAT_ALL => "每天".into(),
-        REPEAT_WORKDAYS => "工作日".into(),
-        REPEAT_WEEKEND => "周末".into(),
-        mask => format!("周{}", (0..7).filter(|i| mask & (1 << i) != 0).map(|i| WEEKDAY_NAMES[i]).collect::<String>()),
+        REPEAT_ALL => crate::tr!("每天", "Daily").into(),
+        REPEAT_WORKDAYS => crate::tr!("工作日", "Weekdays").into(),
+        REPEAT_WEEKEND => crate::tr!("周末", "Weekends").into(),
+        mask => {
+            let days: Vec<&str> = (0..7).filter(|i| mask & (1 << i) != 0).map(|i| weekday_names()[i]).collect();
+            crate::tr!("周{}", "{}"; days.join(crate::tr!("", "/")))
+        }
     }
 }
 

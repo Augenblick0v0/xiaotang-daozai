@@ -1023,21 +1023,30 @@ const YELLOW_SOFT: Color32 = Color32::from_rgb(255, 214, 92);
 
 
 // 时段文字弱化，数字保持原有字号与字重。
-pub fn clock_width(c:&Card,text:&str,size:f32)->f32 {
-    match text.split_once(' ') {
-        Some((period,digits))=>c.text_w(period,size*0.72,W::Semibold)+4.0+c.text_w(digits,size,W::Bold),
-        None=>c.text_w(text,size,W::Bold),
+fn clock_parts(text: &str) -> (&str, &str, bool) {
+    match text.rsplit_once(' ') {
+        Some((digits, period @ ("AM" | "PM"))) => (digits, period, true),
+        Some((period, digits)) => (digits, period, false),
+        None => (text, "", false),
     }
 }
+
+pub fn clock_width(c:&Card,text:&str,size:f32)->f32 {
+    let (digits,period,_) = clock_parts(text);
+    c.text_w(digits,size,W::Bold) + if period.is_empty() {0.0} else {4.0+c.text_w(period,size*0.72,W::Semibold)}
+}
 pub fn clock(c:&Card,x:f32,y:f32,text:&str,size:f32) {
-    let (digits,x)=if let Some((period,digits))=text.split_once(' ') {
+    let (digits,period,suffix)=clock_parts(text);
+    let mut number_x=x;
+    if !period.is_empty() {
         let numbers=c.galley(digits,size,W::Bold,theme::WHITE);
         let ascent=numbers.rows.first().and_then(|r|r.glyphs.first()).map(|g|g.pos.y).unwrap_or(size*c.s);
         let center=y+(numbers.mesh_bounds.center().y-ascent)/c.s;
-        c.centered_text(x,center,period,size*0.72,W::Semibold,theme::WHITE,H::Left);
-        (digits,x+c.text_w(period,size*0.72,W::Semibold)+4.0)
-    }else{(text,x)};
-    c.text(x,y,digits,size,W::Bold,theme::WHITE,H::Left);
+        let period_x=if suffix {x+c.text_w(digits,size,W::Bold)+4.0} else {x};
+        c.centered_text(period_x,center,period,size*0.72,W::Semibold,theme::WHITE,H::Left);
+        if !suffix {number_x+=c.text_w(period,size*0.72,W::Semibold)+4.0;}
+    }
+    c.text(number_x,y,digits,size,W::Bold,theme::WHITE,H::Left);
 }
 
 /// 顶栏图钉由倾斜轮廓转为竖直实心，剪贴板行内图标保持独立。

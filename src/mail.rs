@@ -68,14 +68,14 @@ impl Provider {
 
     pub fn label(self) -> &'static str {
         match self {
-            Provider::Qq => "QQ 邮箱",
-            Provider::Mail163 => "163 邮箱",
-            Provider::Mail126 => "126 邮箱",
-            Provider::Exmail => "腾讯企业邮",
-            Provider::ICloud => "iCloud 邮箱",
+            Provider::Qq => crate::tr!("QQ 邮箱", "QQ Mail"),
+            Provider::Mail163 => crate::tr!("163 邮箱", "163 Mail"),
+            Provider::Mail126 => crate::tr!("126 邮箱", "126 Mail"),
+            Provider::Exmail => crate::tr!("腾讯企业邮", "Tencent Exmail"),
+            Provider::ICloud => crate::tr!("iCloud 邮箱", "iCloud Mail"),
             Provider::Gmail => "Gmail",
-            Provider::Microsoft => "Outlook / Hotmail（暂不支持）",
-            Provider::Custom => "自定义 IMAP",
+            Provider::Microsoft => crate::tr!("Outlook / Hotmail（暂不支持）", "Outlook / Hotmail (Unsupported)"),
+            Provider::Custom => crate::tr!("自定义 IMAP", "Custom IMAP"),
         }
     }
 
@@ -104,25 +104,31 @@ impl Provider {
     /// 设置界面的操作指引。
     pub fn hint(self) -> &'static str {
         match self {
-            Provider::Microsoft => MICROSOFT_UNSUPPORTED,
-            Provider::Custom => "向学校或单位管理员确认 IMAP 主机、TLS 端口及用户名。仅支持连接即加密的 IMAP over TLS（通常 993）与 LOGIN/应用专用密码。严格校验证书；不支持明文、STARTTLS、OAuth2 或网页登录/SSO。修改服务器或用户名必须重新输入该目标的授权码。",
-            Provider::Qq => "1. 登录 QQ 邮箱网页版，点右上角「设置」→ 左侧「账号与安全」。\n2. 在新页面选「安全设置」，向下找到「POP3/IMAP/SMTP/Exchange/CardDAV 服务」；未开启时先按提示开启。\n3. 点「生成授权码」，完成验证后复制到下方。这里填写授权码，不是 QQ 密码或邮箱独立密码。",
-            Provider::Mail163 | Provider::Mail126 => "1. 登录对应的网易邮箱网页版，点顶部「设置」→「POP3/SMTP/IMAP」。\n2. 确认「IMAP/SMTP 服务」已开启；首次开启时按提示完成验证。\n3. 在「授权密码管理」中点「新增授权密码」，完成验证后复制到下方。填写客户端授权码，不是邮箱登录密码。",
-            Provider::Exmail => "1. 登录腾讯企业邮网页版，在「设置」→「收发信设置」检查 IMAP/SMTP 服务。\n2. 常见网页版在「设置」→「邮箱绑定」→「客户端专用密码」→「生成新密码」获取密码；启用安全登录后须使用专用密码。\n3. 企业版本和管理员策略可能不同。找不到入口或服务被禁用时，请让企业管理员确认客户端接入方式，不要照搬 QQ 邮箱的路径。",
-            Provider::ICloud => "1. 登录 Apple 账户页面，进入「登录和安全」→「App 专用密码」。\n2. 选择「生成 App 专用密码」，按提示填写名称并完成验证；账户需已开启双重认证。\n3. 邮箱栏填写完整的 iCloud 邮箱地址，下方填写刚生成的 App 专用密码，不是 Apple 账户密码。",
-            Provider::Gmail => "1. 登录 Google 账户，进入「安全性与登录」→「您的 Google 账号登录选项」→「开启两步验证」，按提示完成设置。\n2. 打开下方「应用专用密码」页面，输入应用名称（例如：岛仔）并创建，复制生成的 16 位应用专用密码。\n3. 邮箱栏填完整 Gmail 地址，下方填应用专用密码，不是 Google 登录密码。若没有创建入口，请检查组织账号限制、高级保护或仅使用安全密钥的验证设置。",
+            Provider::Microsoft => {
+                if crate::locale::is_english() {
+                    "Outlook, Hotmail, Live, and cloud Microsoft 365 accounts require OAuth. Daozai cannot connect to them using a password."
+                } else {
+                    MICROSOFT_UNSUPPORTED
+                }
+            }
+            Provider::Custom => crate::tr!("向学校或单位管理员确认 IMAP 主机、TLS 端口及用户名。仅支持连接即加密的 IMAP over TLS（通常 993）与 LOGIN/应用专用密码。严格校验证书；不支持明文、STARTTLS、OAuth2 或网页登录/SSO。修改服务器或用户名必须重新输入该目标的授权码。", "Ask your administrator for the IMAP host, TLS port, and username. Daozai requires IMAP over TLS from the start of the connection (usually on port 993) and uses LOGIN with an app password. Daozai validates server certificates. Plaintext, STARTTLS, OAuth2, web sign-in, and SSO are unsupported. Enter a new app password when you change the server or username."),
+            Provider::Qq => crate::tr!("1. 登录 QQ 邮箱网页版，点右上角「设置」→ 左侧「账号与安全」。\n2. 在新页面选「安全设置」，向下找到「POP3/IMAP/SMTP/Exchange/CardDAV 服务」；未开启时先按提示开启。\n3. 点「生成授权码」，完成验证后复制到下方。这里填写授权码，不是 QQ 密码或邮箱独立密码。", "1. Sign in to QQ Mail on the web. Open Settings in the upper right, then Account & Security on the left.\\n2. Open Security Settings and find POP3/IMAP/SMTP/Exchange/CardDAV Services. Follow the prompts to enable them if needed.\\n3. Select Generate Authorization Code, complete verification, and paste the generated code into Daozai."),
+            Provider::Mail163 | Provider::Mail126 => crate::tr!("1. 登录对应的网易邮箱网页版，点顶部「设置」→「POP3/SMTP/IMAP」。\n2. 确认「IMAP/SMTP 服务」已开启；首次开启时按提示完成验证。\n3. 在「授权密码管理」中点「新增授权密码」，完成验证后复制到下方。填写客户端授权码，不是邮箱登录密码。", "1. Sign in to your NetEase webmail and open Settings → POP3/SMTP/IMAP.\\n2. Enable IMAP/SMTP Service. Follow the verification prompts if this is your first time enabling it.\\n3. Under Authorization Passwords, select Add Authorization Password, complete verification, and paste the generated password into Daozai."),
+            Provider::Exmail => crate::tr!("1. 登录腾讯企业邮网页版，在「设置」→「收发信设置」检查 IMAP/SMTP 服务。\n2. 常见网页版在「设置」→「邮箱绑定」→「客户端专用密码」→「生成新密码」获取密码；启用安全登录后须使用专用密码。\n3. 企业版本和管理员策略可能不同。找不到入口或服务被禁用时，请让企业管理员确认客户端接入方式，不要照搬 QQ 邮箱的路径。", "1. Sign in to Tencent Exmail on the web and check IMAP/SMTP under Settings → Send and Receive.\\n2. In most versions, open Settings → Mailbox Binding → Client Password → Generate New Password. Secure sign-in requires this password.\\n3. If your organization's settings differ or IMAP is disabled, ask your administrator which mail client connections are allowed."),
+            Provider::ICloud => crate::tr!("1. 登录 Apple 账户页面，进入「登录和安全」→「App 专用密码」。\n2. 选择「生成 App 专用密码」，按提示填写名称并完成验证；账户需已开启双重认证。\n3. 邮箱栏填写完整的 iCloud 邮箱地址，下方填写刚生成的 App 专用密码，不是 Apple 账户密码。", "1. Sign in to your Apple Account and open Sign-In and Security → App-Specific Passwords.\\n2. Select Generate an App-Specific Password, enter a name, and complete verification. Two-factor authentication must be enabled.\\n3. Enter your full iCloud email address and the generated app-specific password in Daozai."),
+            Provider::Gmail => crate::tr!("1. 登录 Google 账户，进入「安全性与登录」→「您的 Google 账号登录选项」→「开启两步验证」，按提示完成设置。\n2. 打开下方「应用专用密码」页面，输入应用名称（例如：岛仔）并创建，复制生成的 16 位应用专用密码。\n3. 邮箱栏填完整 Gmail 地址，下方填应用专用密码，不是 Google 登录密码。若没有创建入口，请检查组织账号限制、高级保护或仅使用安全密钥的验证设置。", "1. Sign in to your Google Account. Under Security & sign-in, turn on 2-Step Verification.\\n2. Open App Passwords below, enter a name such as Daozai, and copy the generated 16-character password.\\n3. Enter your full Gmail address and the app password in Daozai. If you can't create an app password, check for organizational restrictions, Advanced Protection, or security-key-only verification."),
         }
     }
 
     pub fn setup_link(self) -> (&'static str, &'static str) {
         match self {
-            Provider::Qq => ("打开 QQ 邮箱网页版", "https://mail.qq.com/"),
-            Provider::Mail163 => ("打开 163 邮箱网页版", "https://mail.163.com/"),
-            Provider::Mail126 => ("打开 126 邮箱网页版", "https://mail.126.com/"),
-            Provider::Exmail => ("打开腾讯企业邮网页版", "https://exmail.qq.com/"),
-            Provider::ICloud => ("打开 Apple 账户", "https://account.apple.com/"),
-            Provider::Gmail => ("打开应用专用密码", "https://myaccount.google.com/apppasswords"),
-            Provider::Microsoft => ("打开 Outlook 网页版", "https://outlook.live.com/mail/"),
+            Provider::Qq => (crate::tr!("打开 QQ 邮箱网页版", "Open QQ Mail"), "https://mail.qq.com/"),
+            Provider::Mail163 => (crate::tr!("打开 163 邮箱网页版", "Open 163 Mail"), "https://mail.163.com/"),
+            Provider::Mail126 => (crate::tr!("打开 126 邮箱网页版", "Open 126 Mail"), "https://mail.126.com/"),
+            Provider::Exmail => (crate::tr!("打开腾讯企业邮网页版", "Open Tencent Exmail"), "https://exmail.qq.com/"),
+            Provider::ICloud => (crate::tr!("打开 Apple 账户", "Open Apple Account"), "https://account.apple.com/"),
+            Provider::Gmail => (crate::tr!("打开应用专用密码", "Open App Passwords"), "https://myaccount.google.com/apppasswords"),
+            Provider::Microsoft => (crate::tr!("打开 Outlook 网页版", "Open Outlook on the Web"), "https://outlook.live.com/mail/"),
             Provider::Custom => ("", ""),
         }
     }
@@ -161,24 +167,30 @@ impl Account {
         self.provider == Provider::Gmail && self.use_windows_proxy
     }
 
-    pub fn endpoint(&self)->Result<(String,u16,String),String>{
+    pub(crate) fn requires_microsoft_oauth(&self)->bool {
         let email=self.email.trim().to_ascii_lowercase();
         let domain=email.rsplit_once('@').map(|(_,domain)|domain).unwrap_or("");
-        if self.provider==Provider::Microsoft||matches!(domain,"outlook.com"|"hotmail.com"|"live.com"|"msn.com"){
-            return Err(MICROSOFT_UNSUPPORTED.into());
+        self.provider==Provider::Microsoft
+            || matches!(domain,"outlook.com"|"hotmail.com"|"live.com"|"msn.com")
+            || self.provider==Provider::Custom && self.custom.as_ref().is_some_and(|custom|{
+                matches!(custom.host.trim().to_ascii_lowercase().as_str(),
+                    "outlook.office365.com"|"imap-mail.outlook.com"|"outlook.live.com"|"imap.outlook.com")
+            })
+    }
+
+    pub fn endpoint(&self)->Result<(String,u16,String),String>{
+        if self.requires_microsoft_oauth(){
+            return Err(Provider::Microsoft.hint().into());
         }
         if self.provider!=Provider::Custom {return Ok((self.provider.host().into(),self.provider.port(),self.email.clone()));}
-        let c=self.custom.as_ref().ok_or("请填写自定义 IMAP 连接配置")?;
+        let c=self.custom.as_ref().ok_or(crate::tr!("请填写自定义 IMAP 连接配置", "Enter your custom IMAP settings."))?;
         let host=c.host.trim().to_ascii_lowercase();
-        if matches!(host.as_str(),"outlook.office365.com"|"imap-mail.outlook.com"|"outlook.live.com"|"imap.outlook.com"){
-            return Err(MICROSOFT_UNSUPPORTED.into());
-        }
         if host.is_empty() || host.len()>253 || !host.split('.').all(|label|!label.is_empty() && label.len()<=63 && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')) {
-            return Err("IMAP 主机必须是域名或 IPv4 地址，不要填写网址、端口、路径或账号".into());
+            return Err(crate::tr!("IMAP 主机必须是域名或 IPv4 地址，不要填写网址、端口、路径或账号", "Enter an IMAP hostname or IPv4 address without a URL scheme, port, path, or username.").into());
         }
-        if c.port==0 || c.port==143{return Err("仅支持 IMAP over TLS（通常 993），不支持 143/STARTTLS 或明文连接".into());}
+        if c.port==0 || c.port==143{return Err(crate::tr!("仅支持 IMAP over TLS（通常 993），不支持 143/STARTTLS 或明文连接", "Use IMAP over TLS (usually port 993). Port 143, STARTTLS, and plaintext are unsupported.").into());}
         let user=if c.username.trim().is_empty(){self.email.trim()}else{c.username.trim()};
-        if user.is_empty() || user.len()>256 || user.chars().any(char::is_control){return Err("IMAP 用户名无效".into());}
+        if user.is_empty() || user.len()>256 || user.chars().any(char::is_control){return Err(crate::tr!("IMAP 用户名无效", "Invalid IMAP username.").into());}
         Ok((host,c.port,user.into()))
     }
     /// Custom secrets are bound to the TLS endpoint and exact login identity.
@@ -267,11 +279,11 @@ pub enum Status {
 impl Status {
     pub fn label(&self) -> String {
         match self {
-            Status::Idle => "未连接".into(),
-            Status::Connecting => "连接中…".into(),
-            Status::Ready => "已连接".into(),
-            Status::Auth(msg) => format!("需要授权码：{msg}"),
-            Status::Failed(msg) => format!("连接失败：{msg}"),
+            Status::Idle => crate::tr!("未连接", "Disconnected").into(),
+            Status::Connecting => crate::tr!("连接中…", "Connecting…").into(),
+            Status::Ready => crate::tr!("已连接", "Connected").into(),
+            Status::Auth(msg) => crate::tr!("需要授权码：{msg}", "App password required: {msg}";),
+            Status::Failed(msg) => crate::tr!("连接失败：{msg}", "Connection failed: {msg}";),
         }
     }
     pub fn ok(&self) -> bool {
@@ -577,13 +589,13 @@ fn event_of(fields: &[(String, String)]) -> Option<Meeting> {
     let all_day=get("DTSTART").is_some_and(|value|!value.contains('T'));
     let end = parse_time("DTEND").map(|at|at.timestamp()).filter(|end|*end>naive.timestamp())
         .or_else(||all_day.then(||naive.date_naive().succ_opt()?.and_hms_opt(0,0,0)?.and_local_timezone(chrono::Local).earliest().map(|at|at.timestamp())).flatten());
-    let title = get("SUMMARY").map(|v| ics_text(&v)).filter(|t| !t.is_empty()).unwrap_or_else(|| "会议".to_string());
+    let title = get("SUMMARY").map(|v| ics_text(&v)).filter(|t| !t.is_empty()).unwrap_or_else(|| crate::tr!("会议", "Meeting").to_string());
     Some(Meeting {
         all_day,
         title,
         start: naive.timestamp(),
         end,
-        at: naive.format(if all_day {"%m-%d 全天"}else{"%m-%d %H:%M"}).to_string(),
+        at: naive.format(if all_day {crate::tr!("%m-%d 全天", "%b %-d All day")}else{"%m-%d %H:%M"}).to_string(),
         uid: get("UID").unwrap_or_default(),
     })
 }
@@ -615,14 +627,14 @@ pub mod secrets {
     /// 凭据只进 Windows 凭据管理器；键是邮箱地址，值是授权码。
     pub fn save(email: &str, password: &str) -> Result<(), String> {
         let entry = keyring::Entry::new(super::SERVICE, &email.to_ascii_lowercase())
-            .map_err(|e| format!("凭据管理器不可用：{e}"))?;
-        entry.set_password(password).map_err(|e| format!("保存授权码失败：{e}"))
+            .map_err(|e| crate::tr!("凭据管理器不可用：{e}", "Credential Manager unavailable: {e}";))?;
+        entry.set_password(password).map_err(|e| crate::tr!("保存授权码失败：{e}", "Could not save the app password: {e}";))
     }
 
     pub fn load(email: &str) -> Result<String, String> {
         let entry = keyring::Entry::new(super::SERVICE, &email.to_ascii_lowercase())
-            .map_err(|e| format!("凭据管理器不可用：{e}"))?;
-        entry.get_password().map_err(|_| "没有保存授权码".to_string())
+            .map_err(|e| crate::tr!("凭据管理器不可用：{e}", "Credential Manager unavailable: {e}";))?;
+        entry.get_password().map_err(|_| crate::tr!("没有保存授权码", "No app password saved").to_string())
     }
 
     pub fn delete(email: &str) {
@@ -635,10 +647,10 @@ pub mod secrets {
 #[cfg(not(windows))]
 pub mod secrets {
     pub fn save(_email: &str, _password: &str) -> Result<(), String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err(crate::tr!("仅 Windows 支持凭据管理器", "Credential Manager is available on Windows only").into())
     }
     pub fn load(_email: &str) -> Result<String, String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err(crate::tr!("仅 Windows 支持凭据管理器", "Credential Manager is available on Windows only").into())
     }
     pub fn delete(_email: &str) {}
 }
@@ -711,17 +723,17 @@ pub(crate) mod net {
         let mut byte = [0u8; 1];
         loop {
             match stream.read(&mut byte) {
-                Ok(0) => return Err("服务器关闭了连接".into()),
+                Ok(0) => return Err(crate::tr!("服务器关闭了连接", "The server closed the connection").into()),
                 Ok(_) => {
                     buf.push(byte[0]);
                     if buf.ends_with(b"\r\n") {
                         return Ok(());
                     }
                     if buf.len() > 8192 {
-                        return Err("服务器响应过长".into());
+                        return Err(crate::tr!("服务器响应过长", "The server response is too long").into());
                     }
                 }
-                Err(e) => return Err(format!("读取失败：{e}")),
+                Err(e) => return Err(crate::tr!("读取失败：{e}", "Read failed: {e}";)),
             }
         }
     }
@@ -731,16 +743,16 @@ pub(crate) mod net {
         let tls = TlsConnector::builder()
             .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
             .build()
-            .map_err(|e| format!("TLS 初始化失败：{e}"))?;
+            .map_err(|e| crate::tr!("TLS 初始化失败：{e}", "Could not initialize TLS: {e}";))?;
         let tcp = if account.provider == super::Provider::Gmail {
             super::mail_proxy::connect(&host, port, account.uses_windows_proxy())?
         } else {
-            TcpStream::connect((host.as_str(), port)).map_err(|e| format!("无法连接 {host}：{e}"))?
+            TcpStream::connect((host.as_str(), port)).map_err(|e| crate::tr!("无法连接 {host}：{e}", "Could not connect to {host}: {e}";))?
         };
         let timeout = Some(Duration::from_secs(20));
         let _ = tcp.set_read_timeout(timeout);
         let _ = tcp.set_write_timeout(timeout);
-        let mut stream = tls.connect(&host, tcp).map_err(|e| format!("TLS 握手失败：{e}"))?;
+        let mut stream = tls.connect(&host, tcp).map_err(|e| crate::tr!("TLS 握手失败：{e}", "TLS handshake failed: {e}";))?;
 
         // 1) 读问候，直到 "* OK" / "* PREAUTH"
         let mut greeting = Vec::new();
@@ -750,13 +762,13 @@ pub(crate) mod net {
             let upper = String::from_utf8_lossy(&line).to_ascii_uppercase();
             greeting.extend_from_slice(&line);
             if upper.starts_with("* BYE") {
-                return Err("服务器拒绝连接".into());
+                return Err(crate::tr!("服务器拒绝连接", "The server refused the connection").into());
             }
             if upper.starts_with("* OK") || upper.starts_with("* PREAUTH") {
                 break;
             }
             if greeting.len() > 8192 {
-                return Err("服务器问候异常".into());
+                return Err(crate::tr!("服务器问候异常", "Unexpected greeting from the server").into());
             }
         }
 
@@ -764,7 +776,7 @@ pub(crate) mod net {
         if account.provider.needs_id() {
             stream
                 .write_all(b"A0001 ID (\"name\" \"daozai\" \"version\" \"0.5.5\" \"vendor\" \"daozai\")\r\n")
-                .map_err(|e| format!("发送 ID 失败：{e}"))?;
+                .map_err(|e| crate::tr!("发送 ID 失败：{e}", "Could not send the ID command: {e}";))?;
             let _ = stream.flush();
             let mut ok = false;
             for _ in 0..20 {
@@ -777,13 +789,13 @@ pub(crate) mod net {
                 }
             }
             if !ok {
-                return Err("服务器不接受 ID 命令".into());
+                return Err(crate::tr!("服务器不接受 ID 命令", "The server rejected the ID command").into());
             }
         }
 
         // 3) 把问候交回 imap，再正常登录
         let mut client = imap::Client::new(Prefixed::new(greeting, stream));
-        client.read_greeting().map_err(|e| format!("服务器问候异常：{e}"))?;
+        client.read_greeting().map_err(|e| crate::tr!("服务器问候异常：{e}", "Unexpected greeting from the server: {e}";))?;
         login_session(client, &username, password)
     }
 
@@ -802,16 +814,16 @@ pub(crate) mod net {
 
     pub fn login_error(e: imap::Error) -> String {
         match e {
-            imap::Error::No(_) | imap::Error::Bad(_) => "登录被拒绝，请检查用户名、授权码和管理员的 IMAP/认证策略（不支持 OAuth-only）".into(),
-            imap::Error::Io(_) => "登录时网络连接中断，请重试".into(),
-            _ => "IMAP 登录失败，请核对服务器及认证方式".into(),
+            imap::Error::No(_) | imap::Error::Bad(_) => crate::tr!("登录被拒绝，请检查用户名、授权码和管理员的 IMAP/认证策略（不支持 OAuth-only）", "Login was rejected. Check your username, app password, and your administrator's IMAP and authentication policy. OAuth-only accounts are unsupported.").into(),
+            imap::Error::Io(_) => crate::tr!("登录时网络连接中断，请重试", "The network connection dropped during login. Try again.").into(),
+            _ => crate::tr!("IMAP 登录失败，请核对服务器及认证方式", "IMAP login failed. Check the server and authentication method.").into(),
         }
     }
 
     /// 测试连接：连上、登录、选 INBOX，然后退出。
     pub fn probe(account: &Account, password: &str) -> Result<(), String> {
         let mut session = connect(account, password)?;
-        session.select("INBOX").map_err(|e| format!("无法打开收件箱：{e}"))?;
+        session.select("INBOX").map_err(|e| crate::tr!("无法打开收件箱：{e}", "Could not open the inbox: {e}";))?;
         let _ = session.logout();
         Ok(())
     }
@@ -961,7 +973,7 @@ mod service {
                             let _ = ev.send(Event::Test {
                                 account: account.email,
                                 ok: result.is_ok(),
-                                note: result.err().unwrap_or_else(|| "连接成功".into()),
+                                note: result.err().unwrap_or_else(|| crate::tr!("连接成功", "Connection successful").into()),
                             });
                         });
                 }
@@ -1099,7 +1111,7 @@ mod service {
             let Ok(mailbox)=session.select("INBOX") else {
                 let _ = ev.send(Event::Status {
                     account: account.email.clone(),
-                    status: Status::Failed("无法打开收件箱".into()),
+                    status: Status::Failed(crate::tr!("无法打开收件箱", "Could not open the inbox").into()),
                 });
                 if sleep_stop(&stop, next_retry_delay(30,&mut failures)) {
                     return;
@@ -1125,11 +1137,11 @@ mod service {
         stop:&AtomicBool,interval:&AtomicU64,ev:&Sender<Event>,
     )->Result<(),String> {
         match last_uid {
-            Some(last)=>fetch_new(session,account,last,ev).map_err(|_|"读取新邮件失败，正在重连")?,
-            None=>{*last_uid=Some(recent(session,account,ev).map_err(|_|"读取最近邮件失败，正在重连")?);}
+            Some(last)=>fetch_new(session,account,last,ev).map_err(|_|crate::tr!("读取新邮件失败，正在重连", "Could not read new messages. Reconnecting…"))?,
+            None=>{*last_uid=Some(recent(session,account,ev).map_err(|_|crate::tr!("读取最近邮件失败，正在重连", "Could not read recent messages. Reconnecting…"))?);}
         }
         let mut allow_noop=true;
-        let mut idle_supported=session.capabilities().map_err(|_|"读取收信能力失败，正在重连")?.has_str("IDLE");
+        let mut idle_supported=session.capabilities().map_err(|_|crate::tr!("读取收信能力失败，正在重连", "Could not read mail server capabilities. Reconnecting…"))?.has_str("IDLE");
         let _=ev.send(Event::Status{account:account.email.clone(),status:Status::Ready});
         loop {
             if stop.load(Ordering::Relaxed){let _=session.logout();return Ok(());}
@@ -1140,18 +1152,18 @@ mod service {
                     Ok(())=>{},
                     // 服务器明确拒绝推送时，本次连接改为轮询；重连后重新检查推送能力。
                     Err(imap::Error::No(_)|imap::Error::Bad(_))=>idle_supported=false,
-                    Err(_)=>return Err("邮件推送连接中断，正在重连".into()),
+                    Err(_)=>return Err(crate::tr!("邮件推送连接中断，正在重连", "The push connection dropped. Reconnecting…").into()),
                 }
             }else{
                 wait_for_poll(session,cycle_started,interval.load(Ordering::Relaxed),&mut allow_noop,|at|sleep_until_stop(stop,at))
-                    .map_err(|_|"邮件连接中断，正在重连")?;
+                    .map_err(|_|crate::tr!("邮件连接中断，正在重连", "The mail connection dropped. Reconnecting…"))?;
             }
             if stop.load(Ordering::Relaxed){let _=session.logout();return Ok(());}
-            fetch_new(session,account,last_uid.as_mut().unwrap(),ev).map_err(|_|"读取新邮件失败，正在重连")?;
+            fetch_new(session,account,last_uid.as_mut().unwrap(),ev).map_err(|_|crate::tr!("读取新邮件失败，正在重连", "Could not read new messages. Reconnecting…"))?;
             if idle_supported && *last_uid==previous && cycle_started.elapsed()<Duration::from_secs(5) {
                 if sleep_stop(stop,5){let _=session.logout();return Ok(());}
                 // 冷却后补读新邮件，并消费等待期间到达的通知，再进入下一轮推送等待。
-                fetch_new(session,account,last_uid.as_mut().unwrap(),ev).map_err(|_|"读取新邮件失败，正在重连")?;
+                fetch_new(session,account,last_uid.as_mut().unwrap(),ev).map_err(|_|crate::tr!("读取新邮件失败，正在重连", "Could not read new messages. Reconnecting…"))?;
             }
         }
     }

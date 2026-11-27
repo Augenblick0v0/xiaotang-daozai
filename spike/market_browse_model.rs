@@ -20,14 +20,19 @@ impl Category {
         Self::Devices,
     ];
 
-    pub(super) fn label(self) -> &'static str {
+    fn labels(self) -> (&'static str, &'static str) {
         match self {
-            Self::Daily => "日常工具",
-            Self::Information => "行情资讯",
-            Self::Quota => "AI 额度",
-            Self::Appearance => "外观与交互",
-            Self::Devices => "设备适配",
+            Self::Daily => ("日常工具", "Daily tools"),
+            Self::Information => ("行情资讯", "Market news"),
+            Self::Quota => ("AI 额度", "AI Quota"),
+            Self::Appearance => ("外观与交互", "Appearance"),
+            Self::Devices => ("设备适配", "Device support"),
         }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        let (chinese, english) = self.labels();
+        if crate::locale::is_english() { english } else { chinese }
     }
 }
 
@@ -62,7 +67,8 @@ pub(super) fn matches_query(
     if query.is_empty() {
         return true;
     }
-    let fields = [name, author, description, category.label()].map(str::to_lowercase);
+    let (chinese, english) = category.labels();
+    let fields = [name, author, description, chinese, english].map(str::to_lowercase);
     query
         .to_lowercase()
         .split_whitespace()
