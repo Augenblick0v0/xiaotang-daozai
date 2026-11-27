@@ -11584,6 +11584,7 @@ fn performance_gallery() {
     h.app.performance.view=None;
     let all_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
     h.app.settings.performance_metrics=all_metrics;
+    h.app.settings.performance_metric_order=vec![Metric::Cpu,Metric::Ram,Metric::Download,Metric::Vram,Metric::GpuTemp,Metric::Gpu,Metric::CpuTemp,Metric::Read,Metric::Upload,Metric::Write];
     for style in BarStyle::ALL {
         h.app.settings.performance_bar=style;
         shoot_feature(&mut h,&mut raster,&dir,style.key(),240,None,&today);
@@ -11639,18 +11640,16 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
         (vec![Metric::GpuTemp, Metric::Download, Metric::Upload, Metric::Read, Metric::Write], false, 200., 69.),
         (Metric::ALL.to_vec(), false, 320., 184.),
         (vec![Metric::Upload, Metric::Download, Metric::CpuTemp], true, 134., 46.),
-        (vec![Metric::Upload, Metric::Ram, Metric::Download, Metric::Write, Metric::Cpu], true, 302., 115.),
+        (vec![Metric::Upload, Metric::Ram, Metric::Download, Metric::Write, Metric::Cpu], true, 184., 115.),
         (vec![Metric::CpuTemp, Metric::Upload, Metric::Cpu, Metric::Read, Metric::GpuTemp, Metric::Download,
-            Metric::Vram, Metric::Write, Metric::Ram, Metric::Gpu], true, 572., 230.),
+            Metric::Vram, Metric::Write, Metric::Ram, Metric::Gpu], true, 322., 230.),
     ] {
         let mask=metrics.iter().fold(0,|bits,m|bits|m.bit());
         let order=if reordered {metrics.as_slice()} else {&[]};
         h.app.settings.performance_metrics=mask;
         h.app.settings.performance_metric_order=order.to_vec();
-        let shown=BarStyle::custom_columns(mask,order).flat_map(|column|match column {
-            CustomColumn::Values(first,second)=>[Some(first),second],
-            CustomColumn::Rates(pair)=>pair,
-        }).flatten().collect::<Vec<_>>();
+        let shown=BarStyle::custom_columns(mask,order).flat_map(|CustomColumn(first,second)|[Some(first),second])
+            .flatten().collect::<Vec<_>>();
         assert_eq!(shown,metrics);
         assert_eq!(BarStyle::Custom.width(mask,order),width);
         assert_eq!(BarStyle::Custom.side_height(mask,order),height);
@@ -11667,6 +11666,115 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
         let loaded=crate::model::Settings::load();
         assert_eq!((loaded.performance_bar,loaded.performance_metrics),(BarStyle::Custom,mask));
         assert_eq!(loaded.performance_metric_order,order);
+    }
+}
+
+#[test]
+fn performance_custom_mixed_rates_fill_both_rows_in_preview_and_top_bar() {
+    use crate::performance::{BarStyle, Metric};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.performance_bar=BarStyle::Custom;
+    h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|mask,m|mask | m.bit());
+    h.app.settings.performance_metric_order=vec![
+        Metric::Cpu,Metric::Ram,Metric::Download,Metric::Vram,Metric::GpuTemp,
+        Metric::Gpu,Metric::CpuTemp,Metric::Read,Metric::Upload,Metric::Write,
+    ];
+    h.app.performance.latest.cpu=Some(11.);
+    h.app.performance.latest.gpu=Some(22.);
+    h.app.performance.latest.memory=Some((33,100));
+    h.app.performance.latest.video_memory=Some((1 << 30,2 << 30));
+    h.app.performance.latest.network=[Some(401.),Some(602.)];
+    h.app.performance.latest.disk=[Some(503.),Some(704.)];
+
+    let draw=|h:&mut H,preview:bool| {
+        h.t+=0.02;
+        let raw=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(440.,720.))),time:Some(h.t),..Default::default()};
+        let out=h.ctx.run(raw,|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                if preview {
+                    h.app.performance_settings(ui);
+                } else {
+                    let origin=egui::pos2(30.,20.);
+                    let clip=Rect::from_min_size(origin,egui::vec2(380.,30.));
+                    h.app.paint_performance_bar(&crate::paint::Card::new(ui,origin,clip),190.);
+                }
+            });
+        });
+        h.shapes=out.shapes;
+    };
+    let position=|h:&H,value:&str|{
+        let clip=h.shapes.iter().find_map(|s|match &s.shape {
+            egui::Shape::Text(t) if t.galley.text()=="显存" && s.clip_rect.height()<=31.=>Some(s.clip_rect),
+            _=>None,
+        }).expect("找到自由搭配的预览或顶栏");
+        h.shapes.iter().filter(|s|s.clip_rect==clip).find_map(|s|match &s.shape {
+            egui::Shape::Text(t) if t.galley.text()==value => {
+                let bounds=t.visual_bounding_rect();
+                assert!(clip.contains_rect(bounds),"读数应完整显示：{value}");
+                Some(bounds)
+            }
+            _=>None,
+        })
+    };
+    let columns=[
+        [("CPU","11%"),("内存","33%")],
+        [("↓","401 B/s"),("显存","1.0 GB")],
+        [("GPU","22%"),("读","503 B/s")],
+        [("↑","602 B/s"),("写","704 B/s")],
+    ];
+    let mask=h.app.settings.performance_visible_metrics();
+    assert_eq!(BarStyle::Custom.width(mask,&h.app.settings.performance_metric_order),252.);
+    assert_eq!(BarStyle::Custom.side_height(mask,&h.app.settings.performance_metric_order),184.);
+    for preview in [false,true] {
+        draw(&mut h,preview);
+        let mut prior_right=0.;
+        let mut baseline:Option<(f32,f32)>=None;
+        for column in columns {
+            let [above,below]=column.map(|(label,value)| {
+                let label=position(&h,label).expect(label);
+                let value=position(&h,value).expect(value);
+                assert!(label.right() < value.left(),"同一行的标签与读数须分开");
+                assert!((label.center().y-value.center().y).abs()<0.5,"标签与读数须在同一行");
+                label.union(value)
+            });
+            assert!(above.center().y < below.center().y);
+            if let Some((upper,lower))=baseline {
+                assert!((above.center().y-upper).abs()<0.5 && (below.center().y-lower).abs()<0.5);
+            }
+            baseline=Some((above.center().y,below.center().y));
+            assert!(prior_right < above.left().min(below.left()),"列间保持排列顺序，文字互不重叠");
+            prior_right=above.right().max(below.right());
+        }
+        assert!(position(&h,"CPU 温度").is_none() && position(&h,"显卡温度").is_none());
+    }
+
+    let origin=egui::pos2(30.,20.);
+    let clip=Rect::from_min_size(origin,egui::vec2(36.,184.));
+    let raw=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(100.,240.))),..Default::default()};
+    let side=h.ctx.run(raw,|ctx|{
+        egui::CentralPanel::default().show(ctx,|ui|{
+            let card=crate::paint::Card::new(ui,origin,clip);
+            h.app.side_performance(&card,18.,92.,184.);
+        });
+    });
+    let side_y=|label:&str|side.shapes.iter().find_map(|s|match &s.shape {
+        egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect().center().y),
+        _=>None,
+    }).expect(label);
+    let labels=["CPU","内存","下载","显存","GPU","磁盘读","上传","磁盘写"];
+    for (idx,label) in labels.into_iter().enumerate() {
+        assert!((side_y(label)-side_y("CPU")-idx as f32*23.).abs()<0.5,"侧边指标独立占位并遵循排序");
+    }
+
+    h.app.settings.performance_metrics &= !Metric::Write.bit();
+    for preview in [false,true] {
+        draw(&mut h,preview);
+        let label=position(&h,"上传").expect("单项尾列须显示完整名称");
+        let value=position(&h,"602 B/s").expect("单项尾列须显示读数");
+        assert!(label.center().y < value.center().y);
+        assert!((label.center().x-value.center().x).abs()<2.,"单项上下居中填满一列");
+        assert!(position(&h,"↑").is_none());
     }
 }
 

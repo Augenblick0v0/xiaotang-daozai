@@ -222,12 +222,9 @@ fn metric_color(m: Metric) -> Color32 {
     }
 }
 
-fn paint_rate_column(c: &Card, left: f32, rates: [Option<Metric>; 2], r: &Reading, divider: bool) {
-    if divider {
-        c.seg((left - 4., 8.), (left - 4., 22.), 1., GRID);
-    }
+fn paint_rate_column(c: &Card, left: f32, rates: [Metric; 2], r: &Reading) {
+    c.seg((left - 4., 8.), (left - 4., 22.), 1., GRID);
     for (i, m) in rates.into_iter().enumerate() {
-        let Some(m) = m else { continue };
         let y = 9.5 + i as f32 * 11.5;
         c.centered_text(left, y, m.rate_label().unwrap(), 8.5, W::Bold, metric_color(m), H::Left);
         c.centered_text(left + 60., y, &resident_value(m, r), 9.5, W::Bold, INK, H::Right);
@@ -681,26 +678,25 @@ impl App {
         match style {
             BarStyle::Custom => {
                 let mask = self.settings.performance_visible_metrics();
-                let stacked = mask.count_ones() > 3;
-                let start = x - style.width(mask, order) / 2.;
-                let mut left = start;
+                let mut left = x - style.width(mask, order) / 2.;
                 for column in BarStyle::custom_columns(mask, order) {
                     let width = column.width();
-                    match column {
-                        CustomColumn::Values(first, second) if stacked => {
-                            for (m, y) in std::iter::once((first, 9.5)).chain(second.map(|m| (m, 21.))) {
-                                c.centered_text(left + 2., y, m.label(), 8., W::Semibold, metric_color(m), H::Left);
-                                c.centered_text(left + width - 4., y, &resident_value(m, r), 9., W::Bold, INK, H::Right);
-                            }
+                    let CustomColumn(first, second) = column;
+                    if let Some(second) = second {
+                        for (m, y) in [(first, 9.5), (second, 21.)] {
+                            let label = m.rate_label().unwrap_or_else(|| m.label());
+                            let value = resident_value(m, r);
+                            let value_width = width - 9. - c.text_w(label, 8., W::Semibold);
+                            let size = 9. * (value_width / c.text_w(&value, 9., W::Bold)).min(1.);
+                            c.centered_text(left + 2., y, label, 8., W::Semibold, metric_color(m), H::Left);
+                            c.centered_text(left + width - 4., y, &value, size, W::Bold, INK, H::Right);
                         }
-                        CustomColumn::Values(first, _) => {
-                            let cx = left + width / 2.;
-                            c.centered_text(cx, 8.5, first.label(), 8., W::Semibold, metric_color(first), H::Center);
-                            c.centered_text(cx, 20.5, &resident_value(first, r), 12., W::Bold, INK, H::Center);
-                        }
-                        CustomColumn::Rates(rates) => {
-                            paint_rate_column(c, left + 3., rates, r, left > start);
-                        }
+                    } else {
+                        let cx = left + width / 2.;
+                        let value = resident_value(first, r);
+                        let size = 12. * ((width - 8.) / c.text_w(&value, 12., W::Bold)).min(1.);
+                        c.centered_text(cx, 8.5, first.label(), 8., W::Semibold, metric_color(first), H::Center);
+                        c.centered_text(cx, 20.5, &value, size, W::Bold, INK, H::Center);
                     }
                     left += width;
                 }
@@ -712,7 +708,7 @@ impl App {
                     self.plot(c, |s| s.cpu, [left_edge, 8., 26., 14.], 16., 100., CPU_COLOR, 1.4, 0.35, false, false);
                     for (j, rates) in Metric::RATE_PAIRS.into_iter().enumerate() {
                         let left = left_edge + 178. + j as f32 * BarStyle::RATE_WIDTH;
-                        paint_rate_column(c, left, rates.map(Some), r, true);
+                        paint_rate_column(c, left, rates, r);
                     }
                 }
                 for i in 0..3 {
@@ -772,9 +768,8 @@ impl App {
             c.centered_text(x, cy + 14., &percent(value), 9., W::Bold, INK, H::Center);
         };
         // 两行读数：左边彩色标签，右边白色数值，数值放不下时缩小字号。
-        let pair = |c: &Card, cy: f32, rates: [Option<Metric>; 2]| {
+        let pair = |c: &Card, cy: f32, rates: [Metric; 2]| {
             for (i, m) in rates.into_iter().enumerate() {
-                let Some(m) = m else { continue };
                 let row = cy + i as f32 * 11.;
                 let value = resident_value(m, &r).replace("B/s", "").replace(' ', "");
                 let size = 8.5 * (22. / c.text_w(&value, 8.5, W::Bold)).min(1.);
@@ -790,22 +785,16 @@ impl App {
             BarStyle::Custom => {
                 let mask = self.settings.performance_visible_metrics();
                 let mut top = top;
-                for column in BarStyle::custom_columns(mask, &self.settings.performance_metric_order) {
-                    match column {
-                        CustomColumn::Values(first, second) => {
-                            for m in std::iter::once(first).chain(second) {
-                                let value = resident_value(m, &r).replace(' ', "");
-                                let size = 10. * (30. / c.text_w(&value, 10., W::Bold)).min(1.);
-                                c.centered_text(x, top + 6., m.label(), 7.5, W::Semibold, metric_color(m), H::Center);
-                                c.centered_text(x, top + 16., &value, size, W::Bold, INK, H::Center);
-                                top += 23.;
-                            }
-                        }
-                        CustomColumn::Rates(rates) => {
-                            pair(c, top + 6., rates);
-                            top += 23.;
-                        }
+                for CustomColumn(first, second) in BarStyle::custom_side_rows(mask, &self.settings.performance_metric_order) {
+                    if let Some(second) = second {
+                        pair(c, top + 6., [first, second]);
+                    } else {
+                        let value = resident_value(first, &r).replace(' ', "");
+                        let size = 10. * (30. / c.text_w(&value, 10., W::Bold)).min(1.);
+                        c.centered_text(x, top + 6., first.label(), 7.5, W::Semibold, metric_color(first), H::Center);
+                        c.centered_text(x, top + 16., &value, size, W::Bold, INK, H::Center);
                     }
+                    top += 23.;
                 }
             }
             BarStyle::Gauges => {
@@ -820,8 +809,8 @@ impl App {
                     ring(c, top + 31. + i as f32 * 30., i);
                 }
                 c.seg((x - 12., top + 112.), (x + 12., top + 112.), 1., GRID);
-                pair(c, top + 120., Metric::RATE_PAIRS[0].map(Some));
-                pair(c, top + 145., Metric::RATE_PAIRS[1].map(Some));
+                pair(c, top + 120., Metric::RATE_PAIRS[0]);
+                pair(c, top + 145., Metric::RATE_PAIRS[1]);
             }
             BarStyle::Cores => {
                 cpu_label(c, top);
@@ -834,7 +823,7 @@ impl App {
                     c.circle(p.0, p.1, 1.8, CPU_COLOR);
                 }
             }
-            BarStyle::Network => pair(c, top + 11., Metric::RATE_PAIRS[0].map(Some)),
+            BarStyle::Network => pair(c, top + 11., Metric::RATE_PAIRS[0]),
         }
         if crate::quota_ui::bar_tooltip(c.hit(x - 16., y - height / 2., 32., height, "side-performance"), "打开系统性能".into())
             .clicked()
