@@ -22,9 +22,10 @@
 | --- | --- | --- |
 | `status` | 无 | 返回 `preview`。为 `false` 时，接入端可省略可选的 `markdown`。 |
 | `notify` | `id`、`title`，可选 `markdown`、`session`、`action_label` | 发送短时通知。弹窗收起后可从岛上的未读角标进入。 |
-| `status_update` | 与 `notify` 相同，外加 `ttl_seconds` | 更新该来源唯一的状态卡以及有效期。用户可从岛上的状态角标打开详情。更新状态时不弹通知。 |
+| `status_update` | 与 `notify` 相同，外加 `ttl_seconds`，可选 `interaction` | 更新该来源唯一的状态卡以及有效期。用户可从岛上的状态角标打开详情。更新状态时不弹通知。 |
 | `status_clear` | `id` | 撤下 ID 匹配的当前状态和待处理动作。重复撤下或 ID 已变更时也返回成功。 |
 | `complete` | `id`，可选 `session` 和 `markdown` | 兼容旧版的任务完成通知。 |
+| `poll_decision` | `id` | 读取指定待办的用户决定。等待期间返回 `decision: null`。 |
 | `poll_open` | 无 | 取本来源的一次待处理操作。返回 `open: null` 或 `open: { "request_id": "...", "session": "..." }`。 |
 | `ack_open` | `request_id`、`opened` | 操作结束后回执。确认成功才回 `opened: true`，例如确实已打开指定会话。失败或无法确认时回 `false`。 |
 
@@ -44,6 +45,15 @@
 
 - 同一通知重试时沿用原 `id`，不同通知使用新 ID。宿主按来源在有限范围内去重。每个来源每秒最多发送 4 条新通知，队列满或触及频率限制时返回 `busy`，接入端应退避后重试。
 - `ttl_seconds` 取 2 至 120 的整数。接入端刷新同一个状态时沿用 `id`，操作目标变化时换新 ID。每个来源的状态更新间隔至少 250 毫秒，过早更新会返回 `busy`。来源停止更新后，岛仔在有效期结束时撤下卡片及待处理动作。
+
+## 审批和答题
+
+在带 `session` 的 `status_update` 中添加 `interaction`。开启通知正文预览且原请求有效时，岛仔才展示处理按钮。
+
+- 审批使用 `{kind:"approval",tool,cwd,operation,reason}`。操作内容和工作目录完整时，用户可以选择同意本次。回执的 `decision` 为 `"allow_once"`、`"deny"` 或 `"return_to_client"`。
+- 提问使用 `{kind:"question",questions:[{id,prompt,detail?,multiple?,options?:[{label,description?}]}]}`。答题回执为 `{decision:"answer",answers:[{id,selected,custom?}]}`，`selected` 使用原选项名称。
+
+用同一 `id` 和请求内容刷新有效期。收到决定后核对原会话仍在等待，再处理一次并发 `status_clear`。收到 `return_to_client`、待办过期或连接中断时，沿用接入端原有的审批与提问界面。[DeepSeek Harness 接入示例](deepseek-harness.md)
 
 ## 操作回执
 

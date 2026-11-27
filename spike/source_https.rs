@@ -3,7 +3,9 @@ use super::{
     source_read::{check_cancelled, read_text, SourceGrant},
     SourceInput, Values,
 };
+use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read},
@@ -17,6 +19,9 @@ use std::{
 use url::{Host, Url};
 
 const LIMIT: u64 = 256 * 1024;
+const EXCHANGE_LIMIT: u64 = 32 * 1024;
+const EXCHANGE_TTL_MAX: u64 = 7 * 86400;
+const EXCHANGE_RETRY: Duration = Duration::from_secs(60);
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ADDRESS_ERROR: &str = "请输入白名单域名下的 HTTPS 地址，端口使用 443";
 const SERVICE: &str = "daozai.plugin-https-source";
@@ -93,6 +98,28 @@ pub(super) struct Credential {
         skip_serializing_if = "Option::is_none"
     )]
     prefix: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "super::present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    exchange: Option<Exchange>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Exchange {
+    url: String,
+    method: ExchangeMethod,
+    body: BTreeMap<String, String>,
+    token_path: String,
+    expires_in_path: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum ExchangeMethod {
+    Post,
 }
 
 impl Network {
@@ -108,7 +135,9 @@ impl Network {
                 .url
                 .as_deref()
                 .is_none_or(|url| self.address(url).is_ok())
-            && self.credential.as_ref().is_none_or(Credential::valid)
+            && self.credential.as_ref().is_none_or(|credential| {
+                credential.valid() && credential.exchange.as_ref().is_none_or(|exchange| exchange.valid(&self.hosts))
+            })
             && self.min_refresh_seconds.is_none_or(|seconds| {
                 (MIN_REFRESH_SECONDS..=MAX_REFRESH_SECONDS).contains(&seconds)
             })
@@ -183,9 +212,17 @@ impl Network {
         }))
     }
 
-    pub(super) fn read(&self, id: &str, raw: &str, cancelled: &AtomicBool) -> io::Result<String> {
-        let url = self.address(raw)?;
-        self.read_address(id, url, cancelled)
+    pub(super) fn read_single(
+        &self,
+        id: &str,
+        raw: &str,
+        cancelled: &AtomicBool,
+        fetch: &mut FetchState,
+        interval: Duration,
+    ) -> SourceInput {
+        fetch.read("", Instant::now(), interval, |cache| {
+            self.address(raw).and_then(|url| self.read_address(id, url, cancelled, cache))
+        })
     }
 
     pub(super) fn read_sources(
@@ -196,9 +233,9 @@ impl Network {
         fetch: &mut FetchState,
         interval: Duration,
     ) -> SourceInput {
-        fetch.read_sources(self.sources.as_deref().unwrap_or_default(), Instant::now, interval, |source| {
+        fetch.read_sources(self.sources.as_deref().unwrap_or_default(), Instant::now, interval, |source, cache| {
             self.expand(&source.url, settings)
-                .and_then(|url| self.read_address(id, url, cancelled))
+                .and_then(|url| self.read_address(id, url, cancelled, cache))
         })
     }
 
@@ -210,33 +247,37 @@ impl Network {
         source.ready().then_some(source)
     }
 
-    fn read_address(&self, id: &str, url: Url, cancelled: &AtomicBool) -> io::Result<String> {
+    fn read_address(&self, id: &str, url: Url, cancelled: &AtomicBool, cache: &mut ExchangeCache) -> io::Result<String> {
         check_cancelled(cancelled)?;
+        let started = Instant::now();
+        let deadline = started + TIMEOUT;
         let secret = match &self.credential {
             Some(config) => {
-                let secret =
+                let raw =
                     load_secret(id)?.ok_or_else(|| io::Error::other("请重新授权数据源密钥"))?;
-                let value = config.header_value(&secret)?;
-                Some((config, secret, value))
+                let token = config.exchange.as_ref().map(|exchange| {
+                    validate_secret(&raw)?;
+                    cache.token(&raw, started, || exchange.read(&self.hosts, &raw, deadline, cancelled)).map(str::to_owned)
+                }).transpose()?;
+                if token.is_some() && !cache.unexpired(Instant::now()) {
+                    return Err(io::Error::other("换取的凭据已失效"));
+                }
+                let value = config.header_value(token.as_deref().unwrap_or(&raw))?;
+                Some((&config.header, raw, token, value))
             }
             None => None,
         };
-        let deadline = Instant::now() + TIMEOUT;
         let gold = id == "daozai.gold" && url.host_str() == Some("xaus.com")
             && url.path() == "/api/v1/spot" && self.credential.is_none();
-        let agent = ureq::AgentBuilder::new()
-            .try_proxy_from_env(false)
-            .redirects(0)
-            .timeout_connect(TIMEOUT)
-            .resolver(move |address: &str| resolve_public(address, deadline, gold))
-            .build();
+        let remaining = request_budget(deadline)?;
+        let agent = https_agent(deadline, gold);
         let mut request = agent
             .get(url.as_str())
-            .timeout(deadline.saturating_duration_since(Instant::now()))
+            .timeout(remaining)
             .set("Accept", "application/json, text/plain")
             .set("Accept-Encoding", "identity");
-        if let Some((config, _, value)) = &secret {
-            request = request.set_sensitive(&config.header, value);
+        if let Some((header, _, _, value)) = &secret {
+            request = request.set_sensitive(header, value);
         }
         check_cancelled(cancelled)?;
         let response = request
@@ -245,12 +286,44 @@ impl Network {
         let text = response_text(response, cancelled)?;
         if secret
             .as_ref()
-            .is_some_and(|(_, secret, _)| text.contains(secret))
+            .is_some_and(|(_, raw, token, _)| {
+                contains_secret(&text, raw) || token.as_ref().is_some_and(|token| contains_secret(&text, token))
+            })
         {
             return Err(io::Error::other("HTTPS 数据源返回了凭据"));
         }
         Ok(text)
     }
+}
+
+fn https_agent(deadline: Instant, gold: bool) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .redirects(0)
+        .timeout_connect(TIMEOUT)
+        .resolver(move |address: &str| resolve_public(address, deadline, gold))
+        .build()
+}
+
+fn request_budget(deadline: Instant) -> io::Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "HTTPS 数据源读取超时"));
+    }
+    Ok(remaining)
+}
+
+fn contains_secret(text: &str, secret: &str) -> bool {
+    fn matches(value: &Value, secret: &str) -> bool {
+        match value {
+            Value::String(text) => text.contains(secret),
+            Value::Array(items) => items.iter().any(|item| matches(item, secret)),
+            Value::Object(fields) => fields.iter().any(|(key, value)| key.contains(secret) || matches(value, secret)),
+            _ => false,
+        }
+    }
+    text.contains(secret)
+        || text.contains('\\') && serde_json::from_str::<Value>(text).is_ok_and(|value| matches(&value, secret))
 }
 
 fn valid_key(key: &str) -> bool {
@@ -298,7 +371,64 @@ fn expand_url(raw: &str, settings: &Values) -> Option<String> {
 #[derive(Clone, Default)]
 pub(super) struct FetchState {
     attempts: BTreeMap<String, Attempt>,
+    exchange: ExchangeCache,
     pub(super) last_success: Option<chrono::DateTime<chrono::Local>>,
+}
+
+#[derive(Clone, Default)]
+struct ExchangeCache {
+    secret_id: Option<[u8; 32]>,
+    token: Option<CachedToken>,
+    retry_at: Option<Instant>,
+}
+
+#[derive(Clone)]
+struct CachedToken {
+    value: String,
+    renew_at: Instant,
+    expires_at: Instant,
+}
+
+impl ExchangeCache {
+    fn unexpired(&self, now: Instant) -> bool {
+        self.token.as_ref().is_some_and(|token| now < token.expires_at)
+    }
+
+    fn token(
+        &mut self,
+        secret: &str,
+        now: Instant,
+        issue: impl FnOnce() -> io::Result<(String, Duration)>,
+    ) -> io::Result<&str> {
+        let mut secret_id = [0; 32];
+        secret_id.copy_from_slice(digest(&SHA256, secret.as_bytes()).as_ref());
+        if self.secret_id != Some(secret_id) {
+            *self = Self { secret_id: Some(secret_id), ..Default::default() };
+        }
+        let needs_token = self.token.as_ref().is_none_or(|token| now >= token.renew_at);
+        if needs_token && self.retry_at.is_none_or(|retry_at| now >= retry_at) {
+            match issue() {
+                Ok((value, ttl)) => {
+                    let expires_at = now + ttl;
+                    self.token = Some(CachedToken {
+                        value,
+                        renew_at: expires_at - (ttl / 10).min(EXCHANGE_RETRY),
+                        expires_at,
+                    });
+                    self.retry_at = None;
+                }
+                Err(error) => {
+                    self.retry_at = Some(now + EXCHANGE_RETRY);
+                    if !self.unexpired(now) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        self.token.as_ref().filter(|token| now < token.expires_at)
+            .map(|token| token.value.as_str())
+            .ok_or_else(|| io::Error::other("暂时无法换取有效凭据"))
+    }
 }
 
 #[derive(Clone)]
@@ -315,25 +445,25 @@ impl FetchState {
         sources: &[NetworkSource],
         mut now: impl FnMut() -> Instant,
         interval: Duration,
-        mut read: impl FnMut(&NetworkSource) -> io::Result<String>,
+        mut read: impl FnMut(&NetworkSource, &mut ExchangeCache) -> io::Result<String>,
     ) -> SourceInput {
         SourceInput::Multiple(sources.iter().map(|source| {
-            let value = self.read(&source.key, now(), interval, || read(source));
+            let value = self.read(&source.key, now(), interval, |exchange| read(source, exchange));
             (source.key.clone(), value)
         }).collect())
     }
 
-    pub(super) fn read(
+    fn read(
         &mut self,
         key: &str,
         now: Instant,
         interval: Duration,
-        read: impl FnOnce() -> io::Result<String>,
+        read: impl FnOnce(&mut ExchangeCache) -> io::Result<String>,
     ) -> SourceInput {
         if let Some(previous) = self.attempts.get(key).filter(|attempt| attempt.due > now) {
             return previous.state.clone();
         }
-        let value = match read() {
+        let value = match read(&mut self.exchange) {
             Ok(text) => SourceInput::Ready { text },
             Err(_) => SourceInput::Offline,
         };
@@ -410,17 +540,88 @@ impl Credential {
     }
 
     pub(super) fn header_value(&self, secret: &str) -> io::Result<String> {
-        if !(1..=2048).contains(&secret.len())
-            || secret.trim() != secret
-            || !secret.bytes().all(|b| matches!(b, b' '..=b'~'))
-        {
-            return Err(io::Error::other("密钥须为 1–2048 个可打印 ASCII 字符"));
-        }
+        validate_secret(secret)?;
         Ok(format!(
             "{}{secret}",
             self.prefix.as_deref().unwrap_or_default()
         ))
     }
+
+    pub(super) fn exchange_url(&self) -> Option<&str> {
+        self.exchange.as_ref().map(|exchange| exchange.url.as_str())
+    }
+}
+
+fn validate_secret(secret: &str) -> io::Result<()> {
+    if !(1..=2048).contains(&secret.len())
+        || secret.trim() != secret
+        || !secret.bytes().all(|b| matches!(b, b' '..=b'~'))
+    {
+        return Err(io::Error::other("密钥须为 1–2048 个可打印 ASCII 字符"));
+    }
+    Ok(())
+}
+
+impl Exchange {
+    fn address(&self, hosts: &[String]) -> Option<Url> {
+        if self.url.contains(['{', '}']) || self.url.contains("$raw") {
+            return None;
+        }
+        allowed_url(&self.url, hosts).filter(|url| url.query().is_none())
+    }
+
+    fn valid(&self, hosts: &[String]) -> bool {
+        self.address(hosts).is_some() && (1..=8).contains(&self.body.len())
+            && self.body.iter().all(|(key, value)| {
+                valid_exchange_key(key) && value.len() <= 256 && !value.chars().any(char::is_control)
+            })
+            && self.body.values().filter(|value| value.as_str() == "$raw").count() == 1
+            && self.token_path != self.expires_in_path
+            && [&self.token_path, &self.expires_in_path].into_iter().all(|path| {
+                path.split('.').count() <= 8 && path.split('.').all(valid_exchange_key)
+            })
+    }
+
+    fn body(&self, raw: &str) -> io::Result<String> {
+        let fields: BTreeMap<_, _> = self.body.iter().map(|(key, value)| {
+            (key.as_str(), if value == "$raw" { raw } else { value.as_str() })
+        }).collect();
+        serde_json::to_string(&fields).map_err(|_| io::Error::other("无法构建凭据换取请求"))
+    }
+
+    fn token(&self, body: &str) -> io::Result<(String, Duration)> {
+        let invalid = || io::Error::other("凭据换取响应缺少有效令牌或有效期");
+        let payload: Value = serde_json::from_str(body).map_err(|_| invalid())?;
+        let field = |path: &str| path.split('.').try_fold(&payload, |value, key| value.as_object()?.get(key));
+        let token = field(&self.token_path).and_then(Value::as_str)
+            .filter(|token| validate_secret(token).is_ok()).ok_or_else(invalid)?;
+        let ttl = field(&self.expires_in_path).and_then(Value::as_u64)
+            .filter(|ttl| (1..=EXCHANGE_TTL_MAX).contains(ttl)).ok_or_else(invalid)?;
+        Ok((token.into(), Duration::from_secs(ttl)))
+    }
+
+    fn read(&self, hosts: &[String], raw: &str, deadline: Instant, cancelled: &AtomicBool) -> io::Result<(String, Duration)> {
+        check_cancelled(cancelled)?;
+        let url = self.address(hosts).ok_or_else(|| io::Error::other(ADDRESS_ERROR))?;
+        let body = self.body(raw)?;
+        let remaining = request_budget(deadline)?;
+        let agent = https_agent(deadline, false);
+        let response = agent.post(url.as_str()).timeout(remaining)
+            .set("Accept", "application/json")
+            .set("Content-Type", "application/json")
+            .set("Accept-Encoding", "identity")
+            .send_string(&body).map_err(|_| io::Error::other("HTTPS 凭据换取失败"))?;
+        if !(200..300).contains(&response.status()) {
+            return Err(io::Error::other("换取地址未直接返回令牌"));
+        }
+        self.token(&read_text(response.into_reader(), cancelled, EXCHANGE_LIMIT)?)
+    }
+}
+
+fn valid_exchange_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    key.len() <= 40 && bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 fn valid_host(host: &str) -> bool {
@@ -700,7 +901,7 @@ mod tests {
         let mut fx_reads = 0;
         for seconds in (0..=180).step_by(60) {
             let now = start + Duration::from_secs(seconds);
-            let input = state.read_sources(&sources, || now, interval, |source| {
+            let input = state.read_sources(&sources, || now, interval, |source, _| {
                 if source.key == "fx" {
                     fx_reads += 1;
                     if seconds < 180 {
@@ -729,7 +930,7 @@ mod tests {
         let clock = std::cell::Cell::new(start);
         let mut state = FetchState::default();
 
-        state.read_sources(&sources, || clock.get(), interval, |source| {
+        state.read_sources(&sources, || clock.get(), interval, |source, _| {
             if source.key == "gold" {
                 clock.set(start + Duration::from_secs(10));
             }
@@ -737,7 +938,7 @@ mod tests {
         });
         clock.set(start + interval);
         let mut queried = Vec::new();
-        state.read_sources(&sources, || clock.get(), interval, |source| {
+        state.read_sources(&sources, || clock.get(), interval, |source, _| {
             queried.push(source.key.clone());
             Ok("ready".into())
         });
@@ -840,6 +1041,7 @@ mod tests {
             label: "密钥".into(),
             header: "X-Service-Key".into(),
             prefix: Some("Bearer ".into()),
+            exchange: None,
         };
         assert!(config.valid());
         assert!(config.header_value("abc\r\nHost: other.example").is_err());
@@ -851,5 +1053,96 @@ mod tests {
         assert!(!debug.contains("example-private-value"));
         config.header = "hOsT".into();
         assert!(!config.valid());
+    }
+
+    fn exchange_fixture() -> Value {
+        serde_json::json!({
+            "hosts": ["openapi.wps.cn", "account.wps.cn"],
+            "url": "https://openapi.wps.cn/v7/calendars",
+            "credential": {
+                "label": "API 密钥", "header": "Authorization", "prefix": "Bearer ",
+                "exchange": {
+                    "url": "https://account.wps.cn/api/authorization/agent/v1/token",
+                    "method": "POST",
+                    "body": {"grant_type": "api_key", "api_key": "$raw"},
+                    "token_path": "data.access_token", "expires_in_path": "data.expires_in"
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn exchange_validates_destination_fields_and_secret_placement() {
+        let network: Network = serde_json::from_value(exchange_fixture()).unwrap();
+        assert!(network.valid(&Values::new()));
+        let credential = network.credential.as_ref().unwrap();
+        let exchange = credential.exchange.as_ref().unwrap();
+        let raw = "apik:synthetic-\"quoted\"";
+        let body: Value = serde_json::from_str(&exchange.body(raw).unwrap()).unwrap();
+        assert_eq!(body, serde_json::json!({"grant_type": "api_key", "api_key": raw}));
+
+        for (key, value) in [
+            ("url", serde_json::json!("http://account.wps.cn/token")),
+            ("url", serde_json::json!("https://another.example/token")),
+            ("url", serde_json::json!("https://account.wps.cn/token?secret=$raw")),
+            ("url", serde_json::json!("https://account.wps.cn/token?constant=1")),
+            ("url", serde_json::json!("https://account.wps.cn/{settings.key}")),
+            ("method", serde_json::json!("GET")),
+            ("body", serde_json::json!({"key": "$raw", "duplicate": "$raw"})),
+            ("body", serde_json::json!({"key": "prefix-$raw"})),
+            ("body", serde_json::json!({"nested": {"key": "$raw"}})),
+            ("body", serde_json::json!({"key.with.dot": "$raw"})),
+            ("token_path", serde_json::json!("data..access_token")),
+            ("token_path", serde_json::json!("data.expires_in")),
+        ] {
+            let mut invalid = exchange_fixture();
+            invalid["credential"]["exchange"][key] = value;
+            assert!(serde_json::from_value::<Network>(invalid).map_or(true, |network| !network.valid(&Values::new())), "{key}");
+        }
+
+        let mut changed = exchange_fixture();
+        changed["credential"]["exchange"]["url"] = serde_json::json!("https://account.wps.cn/v2/token");
+        let changed: Network = serde_json::from_value(changed).unwrap();
+        assert!(changed.valid(&Values::new()));
+        assert!(!changed.same_authorization(&network));
+    }
+
+    #[test]
+    fn exchange_validates_response_expiry_and_redacts_both_credentials() {
+        let network: Network = serde_json::from_value(exchange_fixture()).unwrap();
+        let credential = network.credential.as_ref().unwrap();
+        let exchange = credential.exchange.as_ref().unwrap();
+        let payload = r#"{"result":"ok","data":{"access_token":"test.bearer.token","expires_in":43200}}"#;
+        let (token, ttl) = exchange.token(payload).unwrap();
+        assert_eq!(ttl, Duration::from_secs(12 * 3600));
+        assert_eq!(credential.header_value(&token).unwrap(), "Bearer test.bearer.token");
+        for invalid in [
+            r#"{"data":{"access_token":"example","expires_in":0}}"#,
+            r#"{"data":{"access_token":"example","expires_in":604801}}"#,
+            r#"{"data":{"access_token":"example","expires_in":"43200"}}"#,
+            r#"{"data":{"access_token":"bad\r\nheader","expires_in":100}}"#,
+            r#"{"data":["example",100]}"#,
+        ] {
+            assert!(exchange.token(invalid).is_err(), "{invalid}");
+        }
+        assert!(contains_secret(r#"{"value":"apik:\u0066ixture"}"#, "apik:fixture"));
+        assert!(contains_secret(r#"{"test.bearer\u002etoken":true}"#, &token));
+        assert!(!contains_secret(r#"{"calendar":"demo"}"#, &token));
+    }
+
+    #[test]
+    fn exchange_cache_renews_early_and_only_reuses_unexpired_tokens() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let issue = |value: &str| Ok((value.to_owned(), Duration::from_secs(100)));
+        let skip = || panic!("不应再次换取");
+        let mut cache = ExchangeCache::default();
+        assert_eq!(cache.token("key-a", at(0), || issue("token-1")).unwrap(), "token-1");
+        assert_eq!(cache.token("key-a", at(89), skip).unwrap(), "token-1");
+        assert_eq!(cache.token("key-a", at(90), || Err(io::Error::other("模拟换取失败"))).unwrap(), "token-1");
+        assert!(cache.token("key-a", at(100), skip).is_err());
+        assert_eq!(cache.token("key-a", at(150), || issue("token-2")).unwrap(), "token-2");
+        assert_eq!(cache.token("key-b", at(151), || issue("token-for-other-key")).unwrap(), "token-for-other-key");
+        assert_eq!(ExchangeCache::default().token("key-b", at(151), || issue("token-for-other-plugin")).unwrap(), "token-for-other-plugin");
     }
 }

@@ -32,6 +32,52 @@ fn showing(h:&mut H,media:&NowPlaying,lrc:&str){
     h.frame(vec![]);
 }
 
+#[cfg(feature="sdk-js")]
+#[test]
+fn music_page_applies_only_the_selected_lyrics_palette() {
+    use crate::sdk_spike::local::appearance_assets::Kind;
+    use eframe::egui::Color32;
+    use std::fs;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let dir = crate::model::config_dir().join("test-lyrics-palette");
+    let manifest = dir.join("plugin.json");
+    let id = "test.music-palette";
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("cover.png"), include_bytes!("../spike/examples/celadon-skin/cover.png")).unwrap();
+    fs::write(dir.join("lyrics.json"), r##"{"active":"#FFC069","inactive":"#9EA8B5"}"##).unwrap();
+    fs::write(&manifest, serde_json::json!({
+        "id": id, "name": "示例歌词配色", "author": "验收", "version": "1.0.0", "api": 1,
+        "runtime": "assets", "owner": "appearance", "entry": "lyrics.json", "cover": "cover.png",
+        "capabilities": ["appearance.lyrics"], "dataVersion": 1, "permissions": {}, "settings": [],
+    }).to_string()).unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable(id, true).unwrap();
+    h.app.show_page(crate::app::MUSIC_PAGE);
+    showing(
+        &mut h, &song("QQMusic.exe", "试听", "验收", 180.0),
+        "[00:05]当前歌词\n[00:09]下一句歌词",
+    );
+    h.hover(H::local(250.0, 65.0), 0.65);
+    let color = |h: &H, line: &str| -> Color32 {
+        h.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == line => {
+                Some(text.override_text_color.unwrap_or(text.fallback_color))
+            }
+            _ => None,
+        }).unwrap_or_else(|| panic!("未绘制歌词 {line}"))
+    };
+    assert_eq!(color(&h, "当前歌词"), crate::theme::WHITE);
+    h.app.plugins.select_appearance(Kind::Lyrics, Some(id)).unwrap();
+    h.frame(vec![]);
+    assert_eq!(color(&h, "当前歌词"), Color32::from_rgb(255, 192, 105));
+    assert_eq!(color(&h, "下一句歌词"), Color32::from_rgb(158, 168, 181).gamma_multiply(0.65));
+    h.app.plugins.select_appearance(Kind::Lyrics, None).unwrap();
+    h.frame(vec![]);
+    assert_eq!(color(&h, "当前歌词"), crate::theme::WHITE);
+}
+
 #[test]
 fn switching_songs_clears_old_lyrics_immediately_even_while_a_request_is_running(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();lyrics_on(&mut h);

@@ -1584,6 +1584,10 @@ impl LocalPlugins {
                             ui.label(&credential.label);
                             ui.add(egui::TextEdit::singleline(&mut dialog.secret)
                                 .password(true).char_limit(2048).desired_width(385.0));
+                            if let Some(url) = credential.exchange_url() {
+                                settings_hint(ui, "API 密钥用于向此地址换取并自动续期访问令牌。");
+                                ui.add(egui::Label::new(url).truncate()).on_hover_text(url);
+                            }
                         }
                         if grant.is_none() || !multiple || network.credential.is_some() {
                             let label = if grant.is_some() { "更新授权" }

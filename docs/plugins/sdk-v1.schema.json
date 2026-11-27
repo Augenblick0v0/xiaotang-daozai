@@ -115,7 +115,8 @@
           "file.read",
           "appearance.pet",
           "appearance.icon",
-          "appearance.font"
+          "appearance.font",
+          "appearance.lyrics"
         ]
       },
       "maxItems": 32,
@@ -152,7 +153,23 @@
           "properties": {
             "label": {"type": "string", "minLength": 1, "maxLength": 80},
             "header": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9!#$%&'*+.^_\u0060|~-]+$"},
-            "prefix": {"type": "string", "maxLength": 80, "pattern": "^[ -~]*$"}
+            "prefix": {"type": "string", "maxLength": 80, "pattern": "^[ -~]*$"},
+            "exchange": {
+              "description": "由宿主用已授权凭据换取短效令牌。URL 须使用 network.hosts 中的固定 HTTPS 地址。body 中恰有一个值为 $raw。",
+              "type": "object", "additionalProperties": false,
+              "required": ["url", "method", "body", "token_path", "expires_in_path"],
+              "properties": {
+                "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/?#!@]+(?:/[^?#]*)?$"},
+                "method": {"const": "POST"},
+                "body": {
+                  "type": "object", "minProperties": 1, "maxProperties": 8,
+                  "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,39}$"},
+                  "additionalProperties": {"type": "string", "maxLength": 256, "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"}
+                },
+                "token_path": {"$ref": "#/$defs/credentialExchangePath"},
+                "expires_in_path": {"$ref": "#/$defs/credentialExchangePath"}
+              }
+            }
           },
           "required": ["label", "header"],
           "additionalProperties": false
@@ -278,10 +295,15 @@
     },
     "fileDrop": {
       "type": "object", "required": ["extensions"], "additionalProperties": false,
-      "properties": {"extensions": {
-        "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
-        "items": {"type": "string", "pattern": "^[a-z0-9]{1,10}$"}
-      }}
+      "properties": {
+        "mode": {"enum": ["text", "image"], "default": "text"},
+        "extensions": {
+          "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9]{1,10}$"}
+        }
+      },
+      "if": {"required": ["mode"], "properties": {"mode": {"const": "image"}}},
+      "then": {"properties": {"extensions": {"items": {"enum": ["png", "jpg", "jpeg", "webp"]}}}}
     },
     "actions": {
       "description": "待宿主实现。列出可供用户点击或提交的动作名称。",
@@ -441,6 +463,18 @@
           "maxLength": 8,
           "not": {"pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"}
         }
+      }
+    },
+    "credentialExchangePath": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,39}(?:\\.[A-Za-z_][A-Za-z0-9_-]{0,39}){0,7}$"
+    },
+    "lyricsPackEntry": {
+      "description": "lyrics.json 的当前句和其他歌词颜色。",
+      "type": "object", "minProperties": 1, "additionalProperties": false,
+      "properties": {
+        "active": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+        "inactive": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}
       }
     },
     "fontPackEntry": {
@@ -1043,7 +1077,7 @@
     {
       "if": {
         "properties": {
-          "capabilities": {"contains": {"enum": ["appearance.skin", "appearance.pet", "appearance.icon", "appearance.font"]}}
+          "capabilities": {"contains": {"enum": ["appearance.skin", "appearance.pet", "appearance.icon", "appearance.font", "appearance.lyrics"]}}
         }
       },
       "then": {
@@ -1074,6 +1108,10 @@
           {
             "if": {"properties": {"capabilities": {"const": ["appearance.font"]}}},
             "then": {"properties": {"entry": {"const": "fonts.json"}}}
+          },
+          {
+            "if": {"properties": {"capabilities": {"const": ["appearance.lyrics"]}}},
+            "then": {"properties": {"entry": {"const": "lyrics.json"}}}
           }
         ]
       }
@@ -1081,7 +1119,7 @@
     {
       "if": {"properties": {"runtime": {"const": "assets"}}},
       "then": {"properties": {"capabilities": {"contains": {
-        "enum": ["appearance.skin", "appearance.pet", "appearance.icon", "appearance.font", "navigation.shortcuts", "wireless.receivers"]
+        "enum": ["appearance.skin", "appearance.pet", "appearance.icon", "appearance.font", "appearance.lyrics", "navigation.shortcuts", "wireless.receivers"]
       }}}}
     },
     {
