@@ -671,14 +671,13 @@ impl App {
     // ---------- 常驻：顶部岛 ----------
 
     pub(crate) fn paint_performance_bar(&self, c: &Card, x: f32) {
-        self.paint_performance_style(c, x, self.settings.performance_bar);
+        self.paint_performance_style(c, x, self.settings.performance_bar, &self.settings.performance_metric_order);
     }
-    fn paint_performance_style(&self, c: &Card, x: f32, style: BarStyle) {
+    fn paint_performance_style(&self, c: &Card, x: f32, style: BarStyle, order: &[Metric]) {
         let r = &self.performance.latest;
         match style {
             BarStyle::Custom => {
                 let mask = self.settings.performance_metrics;
-                let order = &self.settings.performance_metric_order;
                 let stacked = mask.count_ones() > 3;
                 let start = x - style.width(mask, order) / 2.;
                 let mut left = start;
@@ -705,7 +704,7 @@ impl App {
             }
             BarStyle::Gauges | BarStyle::Dashboard => {
                 let dashboard = style == BarStyle::Dashboard;
-                let left_edge = x - style.width(self.settings.performance_metrics, &self.settings.performance_metric_order) / 2.;
+                let left_edge = x - style.width(self.settings.performance_metrics, order) / 2.;
                 if dashboard {
                     self.plot(c, |s| s.cpu, [left_edge, 8., 26., 14.], 16., 100., CPU_COLOR, 1.4, 0.35, false, false);
                     for (j, rates) in Metric::RATE_PAIRS.into_iter().enumerate() {
@@ -1430,8 +1429,8 @@ impl App {
     // ---------- 设置页 ----------
 
     /// 设置里的样式缩略：一段岛身，里面直接画常驻样式本身，宽的样式整体缩小。
-    fn performance_style_preview(&self, ui: &egui::Ui, style: BarStyle, rect: egui::Rect) {
-        let width = style.width(self.settings.performance_metrics, &self.settings.performance_metric_order).max(40.);
+    fn performance_style_preview(&self, ui: &egui::Ui, style: BarStyle, rect: egui::Rect, order: &[Metric]) {
+        let width = style.width(self.settings.performance_metrics, order).max(40.);
         let body_w = width + 18.;
         let scale = (rect.width() / body_w).min(1.);
         let body = egui::Rect::from_center_size(rect.center(), egui::vec2(body_w * scale, 30. * scale));
@@ -1442,7 +1441,77 @@ impl App {
         }
         let mut card = Card::new(ui, Pos2::new(body.left(), body.top()), body);
         card.s = scale;
-        self.paint_performance_style(&card.ghost(), body_w / 2., style);
+        self.paint_performance_style(&card.ghost(), body_w / 2., style, order);
+    }
+
+    fn performance_metric_settings(&mut self, ui: &mut egui::Ui) -> Vec<Metric> {
+        const GAP: f32 = 6.;
+        const CHIP_HEIGHT: f32 = 28.;
+        let mut order: Vec<_> = Metric::ordered(&self.settings.performance_metric_order).collect();
+        let width = ui.available_width();
+        let columns = (((width + GAP) / (84. + GAP)) as usize).clamp(1, 5);
+        let rows = order.len().div_ceil(columns);
+        let size = egui::vec2((width + GAP) / columns as f32 - GAP, CHIP_HEIGHT);
+        let stride = size + egui::vec2(GAP, GAP);
+        let (grid, _) = ui.allocate_exact_size(egui::vec2(width, stride.y * rows as f32 - GAP), egui::Sense::hover());
+        let slot = |index: usize| {
+            let offset = egui::vec2((index % columns) as f32 * stride.x, (index / columns) as f32 * stride.y);
+            egui::Rect::from_min_size(grid.min + offset, size)
+        };
+        let ctx = ui.ctx().clone();
+        let released = ctx.drag_stopped_id().filter(|_| ui.input(|i| {
+            i.pointer.button_released(egui::PointerButton::Primary) && !i.key_pressed(egui::Key::Escape)
+        }));
+        let dragged = ctx.dragged_id().filter(|_| ui.input(|i| i.pointer.primary_down()));
+        let source = order.iter().position(|&m| Some(metric_chip_id(m)) == dragged.or(released));
+        let mut floating = None;
+        if let (Some(from), Some(pointer)) = (source.filter(|_| ui.is_enabled()), ctx.pointer_interact_pos()) {
+            let metric = order[from];
+            if grid.expand(GAP / 2.).intersect(ui.clip_rect()).contains(pointer) {
+                let delta = pointer - grid.min + egui::vec2(GAP / 2., GAP / 2.);
+                let col = ((delta.x / stride.x) as usize).min(columns - 1);
+                let to = ((delta.y / stride.y) as usize * columns + col).min(order.len() - 1);
+                order.remove(from);
+                order.insert(to, metric);
+                if released.is_some() && from != to {
+                    self.settings.performance_metric_order.clone_from(&order);
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            }
+            if dragged.is_some() {
+                let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                floating = Some((metric, slot(from).translate(pointer - origin)));
+            }
+        }
+        let drag_edge = crate::settings_theme::color(&ctx, Color32::from_rgb(92, 160, 240), Color32::from_rgb(62, 132, 230));
+        for (index, &metric) in order.iter().enumerate() {
+            let rect = slot(index);
+            let response = ui.interact(rect, metric_chip_id(metric), egui::Sense::click_and_drag())
+                .on_hover_cursor(egui::CursorIcon::Grab);
+            if response.clicked() {
+                self.settings.performance_metrics ^= metric.bit();
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+            let on = self.settings.performance_metrics & metric.bit() != 0;
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, metric.label()));
+            if let Some((_, ghost)) = floating.filter(|(m, _)| *m == metric) {
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                ui.painter().rect_filled(rect, 14., alpha(drag_edge, 0.16));
+                ui.painter().rect_stroke(rect, 14., egui::Stroke::new(1.5, drag_edge), egui::StrokeKind::Inside);
+                let layer = egui::LayerId::new(egui::Order::Tooltip, metric_chip_id(metric));
+                let painter = ctx.layer_painter(layer);
+                paint_metric_chip(&painter, ui.visuals().dark_mode, ghost, metric, on, true);
+                painter.rect_stroke(ghost, 14., egui::Stroke::new(1.5, drag_edge), egui::StrokeKind::Inside);
+            } else {
+                paint_metric_chip(ui.painter(), ui.visuals().dark_mode, rect, metric, on, response.hovered());
+            }
+        }
+        crate::extras::settings_hint(ui, if self.settings.performance_metrics == 0 {
+            "勾选指标后显示在岛上。"
+        } else {
+            "拖动调整顺序，预览显示已勾选的指标。"
+        });
+        order
     }
 
     pub(crate) fn performance_settings(&mut self, ui: &mut egui::Ui) {
@@ -1480,51 +1549,26 @@ impl App {
                     ui.painter().text(rect.left_top() + egui::vec2(12., 15.), egui::Align2::LEFT_CENTER, style.label(), egui::FontId::proportional(13.), ink);
                     ui.painter().text(rect.left_top() + egui::vec2(12., 32.), egui::Align2::LEFT_CENTER, style.summary(), egui::FontId::proportional(11.), weak);
                     let preview = egui::Rect::from_min_max(egui::pos2(rect.left() + 128., rect.top() + 6.), egui::pos2(rect.right() - 10., rect.bottom() - 6.));
-                    if preview.width() > 40. {
-                        self.performance_style_preview(ui, style, preview);
-                    }
                     if response.clicked() && !selected {
                         self.settings.performance_bar = style;
                     }
-                    if style == BarStyle::Custom && self.settings.performance_bar == BarStyle::Custom {
-                        let mut order: Vec<_> = Metric::ordered(&self.settings.performance_metric_order).collect();
-                        let mut movement = None;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(6., 6.);
-                            ui.add_space(4.);
-                            for (index, &m) in order.iter().enumerate() {
-                                let checked = self.settings.performance_metrics & m.bit() != 0;
-                                let chip = metric_chip(ui, m, checked);
-                                if chip.clicked() {
-                                    self.settings.performance_metrics ^= m.bit();
-                                }
-                                if let Some(from) = chip.dnd_release_payload::<Metric>() {
-                                    movement = Some((*from, index));
-                                }
-                            }
-                        });
-                        if let Some((metric, to)) = movement {
-                            if let Some(from) = order.iter().position(|&m| m == metric).filter(|&from| from != to) {
-                                order.remove(from);
-                                order.insert(to, metric);
-                                self.settings.performance_metric_order = order;
-                                ui.ctx().request_repaint();
-                            }
-                        }
-                        ui.add_space(4.);
+                    let order = (style == BarStyle::Custom && self.settings.performance_bar == BarStyle::Custom)
+                        .then(|| self.performance_metric_settings(ui));
+                    if preview.width() > 40. {
+                        self.performance_style_preview(ui, style, preview, order.as_deref().unwrap_or(&self.settings.performance_metric_order));
                     }
                 }
                 let hint = match self.settings.performance_bar {
-                    BarStyle::Custom => {
-                        if self.settings.performance_metrics == 0 { "未选择指标，常驻区已收起。" } else { "点击选择指标，按住拖动可调整顺序。" }
-                    }
+                    BarStyle::Custom => "",
                     BarStyle::Gauges => "依次显示 CPU、显卡和内存占用率。",
                     BarStyle::Cores => "显示处理器占用率，每个逻辑处理器一根柱，按负载升高；核心较多时相邻的合成一根。",
                     BarStyle::Pulse => "显示 CPU 占用率和最近 16 秒的负载曲线。",
                     BarStyle::Dashboard => "横向并排显示负载曲线、三项占用率、网速和磁盘读写；侧边停靠时同样的内容竖着排。",
                     BarStyle::Network => "分别显示物理网卡的下载与上传速度。",
                 };
-                crate::extras::settings_hint(ui, hint);
+                if !hint.is_empty() {
+                    crate::extras::settings_hint(ui, hint);
+                }
             });
         });
         settings_label(ui, "展开页");
@@ -1537,51 +1581,43 @@ impl App {
     }
 }
 
-/// 自由搭配的指标胶囊，支持点击开关和拖动排序。
-fn metric_chip(ui: &mut egui::Ui, metric: Metric, on: bool) -> egui::Response {
+fn metric_chip_id(metric: Metric) -> egui::Id {
+    egui::Id::new(("performance-metric", metric.bit()))
+}
+
+fn paint_metric_chip(painter: &egui::Painter, dark: bool, rect: egui::Rect, metric: Metric, on: bool, hovered: bool) {
     use crate::settings_theme::color as theme_color;
-    let ctx = ui.ctx().clone();
+    let ctx = painter.ctx();
     let label = metric.label();
     let color = metric_color(metric);
     let font = egui::FontId::proportional(12.);
-    let text_w = ctx.fonts(|f| f.layout_no_wrap(label.into(), font.clone(), Color32::WHITE).size().x);
-    let (_, rect) = ui.allocate_space(egui::vec2(text_w + 30., 26.));
-    let response = ui.interact(rect, egui::Id::new(("performance-metric", metric.bit())), egui::Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::Grab);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, label));
-    response.dnd_set_drag_payload(metric);
-    let drop_target = response.dnd_hover_payload::<Metric>().is_some_and(|from| *from != metric);
-    let dark = ui.visuals().dark_mode;
-    let base = theme_color(&ctx, Color32::from_rgb(29, 29, 32), Color32::from_rgb(242, 244, 247));
+    let base = theme_color(ctx, Color32::from_rgb(29, 29, 32), Color32::from_rgb(242, 244, 247));
     let fill = if on {
         mix(base, color, if dark { 0.22 } else { 0.28 })
-    } else if response.hovered() || drop_target {
-        theme_color(&ctx, Color32::from_rgb(44, 44, 48), Color32::from_rgb(232, 235, 240))
+    } else if hovered {
+        theme_color(ctx, Color32::from_rgb(44, 44, 48), Color32::from_rgb(232, 235, 240))
     } else {
         base
     };
-    ui.painter().rect_filled(rect, 13., fill);
-    let edge = if drop_target {
-        theme_color(&ctx, Color32::from_rgb(92, 160, 240), Color32::from_rgb(62, 132, 230))
-    } else if on {
+    painter.rect_filled(rect, 14., fill);
+    let edge = if on {
         alpha(color, 0.8)
     } else {
-        theme_color(&ctx, Color32::from_rgb(58, 58, 63), Color32::from_rgb(214, 218, 224))
+        theme_color(ctx, Color32::from_rgb(58, 58, 63), Color32::from_rgb(214, 218, 224))
     };
-    ui.painter().rect_stroke(rect, 13., egui::Stroke::new(if drop_target { 2. } else { 1. }, edge), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, 14., egui::Stroke::new(1., edge), egui::StrokeKind::Inside);
     let dot = rect.left_center() + egui::vec2(12., 0.);
     if on {
-        ui.painter().circle_filled(dot, 3., color);
+        painter.circle_filled(dot, 3., color);
     } else {
-        ui.painter().circle_stroke(dot, 2.6, egui::Stroke::new(1.1, theme_color(&ctx, Color32::from_gray(120), Color32::from_gray(150))));
+        painter.circle_stroke(dot, 2.6, egui::Stroke::new(1.1, theme_color(ctx, Color32::from_gray(120), Color32::from_gray(150))));
     }
     let ink = theme_color(
-        &ctx,
+        ctx,
         if on { Color32::WHITE } else { Color32::from_gray(200) },
         if on { Color32::from_rgb(30, 34, 41) } else { Color32::from_gray(80) },
     );
-    ui.painter().text(rect.left_center() + egui::vec2(20., 0.), egui::Align2::LEFT_CENTER, label, font, ink);
-    response
+    painter.text(rect.left_center() + egui::vec2(20., 0.), egui::Align2::LEFT_CENTER, label, font, ink);
 }
 
 #[cfg(test)]

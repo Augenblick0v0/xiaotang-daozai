@@ -11726,41 +11726,84 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
 }
 
 #[test]
-fn performance_custom_chips_drag_without_toggling_their_selection() {
+fn performance_custom_chips_reorder_and_preview_during_drag() {
     use crate::performance::{BarStyle, Metric};
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.settings.performance_bar=BarStyle::Custom;
-    let mask=Metric::Cpu.bit() | Metric::Download.bit() | Metric::Upload.bit();
+    let mask=Metric::Cpu.bit() | Metric::Gpu.bit() | Metric::Upload.bit();
     h.app.settings.performance_metrics=mask;
     let draw=|h:&mut H,events|{
         h.t+=0.02;
-        let _=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(440.,720.))),time:Some(h.t),events,..Default::default()},|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui|h.app.performance_settings(ui));
+        let mut centers=[Pos2::ZERO;Metric::ALL.len()];
+        let out=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(440.,720.))),time:Some(h.t),events,..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                h.app.performance_settings(ui);
+                for (point,metric) in centers.iter_mut().zip(Metric::ALL) {
+                    *point=ctx.read_response(egui::Id::new(("performance-metric",metric.bit()))).unwrap().rect.center();
+                }
+            });
         });
+        h.shapes=out.shapes;
+        centers
     };
-    let center=|h:&H,metric:Metric|h.ctx.read_response(egui::Id::new(("performance-metric",metric.bit()))).unwrap().rect.center();
+    let center=|points:&[Pos2],metric:Metric|points[Metric::ALL.iter().position(|&m|m==metric).unwrap()];
     let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
-    draw(&mut h,vec![]);
-    let (from,to)=(center(&h,Metric::Upload),center(&h,Metric::Cpu));
+    let positions=draw(&mut h,vec![]);
+    let (from,to)=(center(&positions,Metric::Gpu),center(&positions,Metric::Cpu));
+    let label=|h:&H,metric:Metric,preview:bool|h.shapes.iter().find_map(|s|match &s.shape {
+        egui::Shape::Text(t) if t.galley.text()==metric.label() => {
+            let point=t.visual_bounding_rect().center();
+            ((point.y < to.y-14.)==preview).then_some(point)
+        }
+        _=>None,
+    });
+    let preview_x=|h:&H,metric:Metric|label(h,metric,true).unwrap().x;
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Gpu),"无实时读数时也应显示实际排列的指标");
+    let grip=label(&h,Metric::Gpu,false).unwrap()-from;
+
     draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
-    draw(&mut h,vec![egui::Event::PointerMoved(to)]);
-    draw(&mut h,vec![button(to,false)]);
-    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Upload));
+    let positions=draw(&mut h,vec![egui::Event::PointerMoved(to)]);
+    assert_eq!(center(&positions,Metric::Gpu),to,"拖动期间指标已经移入目标位置");
+    assert_eq!(center(&positions,Metric::Cpu),from,"其余指标在松手前让位");
+    assert!(preview_x(&h,Metric::Gpu)<preview_x(&h,Metric::Cpu),"预览在当帧同步暂时顺序");
+    assert!(h.app.settings.performance_metric_order.is_empty(),"松手前不写入顺序");
+
+    let between=to+egui::vec2(10.,8.);
+    draw(&mut h,vec![egui::Event::PointerMoved(between)]);
+    assert!(label(&h,Metric::Gpu,false).unwrap().distance(between+grip)<1.,"拖动指标跟随指针，而非停在槽位中心");
+
+    draw(&mut h,vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Gpu),"取消后预览恢复");
+    draw(&mut h,vec![button(between,false)]);
+    assert!(h.app.settings.performance_metric_order.is_empty());
     assert_eq!(h.app.settings.performance_metrics,mask);
 
-    draw(&mut h,vec![]);
-    draw(&mut h,vec![]);
-    let point=center(&h,Metric::Upload);
-    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
-    draw(&mut h,vec![button(point,false)]);
-    assert_eq!(h.app.settings.performance_metrics,mask & !Metric::Upload.bit());
-    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Upload));
+    draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
+    draw(&mut h,vec![egui::Event::PointerMoved(to)]);
+    let outside=egui::pos2(to.x,to.y+280.);
+    draw(&mut h,vec![egui::Event::PointerMoved(outside),button(outside,false)]);
+    assert!(h.app.settings.performance_metric_order.is_empty(),"在指标区域外释放会取消拖动");
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Gpu));
 
-    let point=center(&h,Metric::CpuTemp);
+    draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
+    draw(&mut h,vec![egui::Event::PointerMoved(to)]);
+    let positions=draw(&mut h,vec![button(to,false)]);
+    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Gpu));
+    assert!(preview_x(&h,Metric::Gpu)<preview_x(&h,Metric::Cpu));
+    assert_eq!(h.app.settings.performance_metrics,mask);
+
+    let point=center(&positions,Metric::Gpu);
+    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
+    let positions=draw(&mut h,vec![button(point,false)]);
+    assert_eq!(h.app.settings.performance_metrics,mask & !Metric::Gpu.bit());
+    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Gpu));
+    assert!(label(&h,Metric::Gpu,true).is_none());
+
+    let point=center(&positions,Metric::CpuTemp);
     draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
     draw(&mut h,vec![button(point,false)]);
-    assert_eq!(h.app.settings.performance_metrics,(mask & !Metric::Upload.bit()) | Metric::CpuTemp.bit());
+    assert_eq!(h.app.settings.performance_metrics,(mask & !Metric::Gpu.bit()) | Metric::CpuTemp.bit());
     h.app.settings.save();
     let loaded=crate::model::Settings::load();
     assert_eq!(loaded.performance_metrics,h.app.settings.performance_metrics);
