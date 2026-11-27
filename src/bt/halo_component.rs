@@ -17,6 +17,7 @@ const MANIFEST_LIMIT: u64 = 1024;
 const MAX_SIZE: u64 = 96 * 1024 * 1024;
 const RECEIPT: &str = "component.json";
 const CHOICE: &str = "enabled";
+const AIRPODS_TARGET: &str = "airpods-target";
 const TEST_FEED: &str = "wireless-battery-test.json";
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -29,6 +30,7 @@ pub(crate) struct Component {
 #[derive(Default)]
 struct State {
     enabled: bool,
+    airpods_target: Option<String>,
     work: Option<Arc<AtomicBool>>,
     active: Option<PathBuf>,
     error: Option<String>,
@@ -53,10 +55,19 @@ impl Component {
                 Ok(choice == b"1")
             })
             .unwrap_or(false);
+        let airpods_target = File::open(directory.join(AIRPODS_TARGET))
+            .and_then(|file| {
+                let mut target = String::new();
+                file.take(512).read_to_string(&mut target)?;
+                Ok(target)
+            })
+            .ok()
+            .filter(|target| valid_airpods_target(target));
         let component = Self {
             directory,
             state: Arc::new(Mutex::new(State {
                 enabled,
+                airpods_target,
                 ..State::default()
             })),
         };
@@ -82,9 +93,35 @@ impl Component {
         state.active.clone().filter(|_| state.enabled)
     }
 
+    pub(super) fn enabled_airpods_target(&self) -> Option<String> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.airpods_target.clone().filter(|_| state.enabled)
+    }
+
+    pub(crate) fn airpods_target(&self) -> Option<String> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner()).airpods_target.clone()
+    }
+
+    pub(crate) fn set_airpods_target(&self, target: Option<&str>) -> Result<(), String> {
+        if target.is_some_and(|target| !valid_airpods_target(target)) {
+            return Err("AirPods 设备标识无效".into());
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.airpods_target.as_deref() != target {
+            fs::create_dir_all(&self.directory)
+                .and_then(|_| crate::model::atomic_write(
+                    &self.directory.join(AIRPODS_TARGET), target.unwrap_or_default().as_bytes()
+                ))
+                .map_err(|_| "无法保存 AirPods 设备")?;
+            state.airpods_target = target.map(str::to_owned);
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_enabled(
         &self,
         enabled: bool,
+        download_usb: bool,
         wake: impl FnOnce() + Send + 'static,
     ) -> Result<(), String> {
         {
@@ -111,7 +148,7 @@ impl Component {
             }
         }
         if enabled {
-            self.begin(true, false, wake);
+            self.begin(download_usb, false, wake);
         }
         Ok(())
     }
@@ -185,6 +222,10 @@ impl Component {
             state.error = Some("无法启动组件安装任务".into());
         }
     }
+}
+
+fn valid_airpods_target(target: &str) -> bool {
+    !target.is_empty() && target.len() < 512 && !target.chars().any(char::is_control)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -502,6 +543,30 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn airpods_target_survives_restart_and_respects_enhancement_switch() {
+        let directory=std::env::temp_dir().join(format!(
+            "daozai-airpods-target-{}-{}",std::process::id(),NEXT_TEMP.fetch_add(1,Ordering::Relaxed),
+        ));
+        let component=Component::load(directory.clone());
+        let selected="mac:AABBCCDDEE01";
+        assert!(component.set_airpods_target(Some("\n")).is_err());
+        component.set_airpods_target(Some(selected)).unwrap();
+        assert_eq!(component.enabled_airpods_target(),None);
+
+        let reloaded=Component::load(directory.clone());
+        assert_eq!(reloaded.airpods_target().as_deref(),Some(selected));
+        let (finished,ready)=std::sync::mpsc::channel();
+        reloaded.set_enabled(true,false,move||{let _=finished.send(());}).unwrap();
+        ready.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        assert_eq!(reloaded.enabled_airpods_target().as_deref(),Some(selected));
+        reloaded.set_airpods_target(None).unwrap();
+        assert_eq!(reloaded.enabled_airpods_target(),None);
+        fs::remove_file(directory.join(AIRPODS_TARGET)).unwrap();
+        fs::remove_file(directory.join(CHOICE)).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
     fn optional_battery_validates_bounded_gitee_manifest() {
         let value = json!({
             "version": "1.19.1", "size": 30, "sha256": "A".repeat(64)
@@ -722,7 +787,7 @@ mod tests {
         assert!(!directory.exists());
         let (finished, ready) = mpsc::channel();
         component
-            .set_enabled(true, move || {
+            .set_enabled(true, true, move || {
                 let _ = finished.send(());
             })
             .unwrap();
@@ -750,7 +815,7 @@ mod tests {
         assert!(status.error.is_none(), "{:?}", status.error);
         assert_eq!(status.update_message, Some("已是最新版"));
         assert_eq!(component.executable().as_ref(), Some(&path));
-        component.set_enabled(false, || {}).unwrap();
+        component.set_enabled(false, false, || {}).unwrap();
         assert_eq!(component.status().update_message, None);
         remove_test_installation(&path);
     }
@@ -778,7 +843,7 @@ mod tests {
         };
         assert_eq!(snapshot.generation, 1);
         assert!(snapshot.devices.is_empty());
-        component.set_enabled(false, || {}).unwrap();
+        component.set_enabled(false, false, || {}).unwrap();
         worker.shutdown().unwrap().join().unwrap();
         assert!(component.executable().is_none());
         assert!(

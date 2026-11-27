@@ -135,6 +135,34 @@ fn wireless_detail_explains_which_battery_data_is_missing() {
 }
 
 #[test]
+fn wireless_airpods_detail_shows_case_without_headphone_levels() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let now=std::time::Instant::now();
+    let mut case=BatteryReading::new(40,BatterySource::AirPods,now,Some(true));
+    case.approximate=true;
+    h.bt=vec![Device{
+        id:"mac:001122334455".into(),name:"AirPods Pro".into(),kind:DeviceKind::EarbudsStemTips,
+        airpods_supported:true,
+        airpods:Some(crate::bt::AirPodsBattery{left:None,right:None,case:Some(case),headset:None}),
+        ..Device::default()
+    }];
+    open_page(&mut h);
+    let labels=texts(&h);
+    for label in ["左耳","右耳","充电盒","≈40%","常驻显示"] {
+        assert!(labels.iter().any(|text|text==label),"缺少 {label}");
+    }
+    assert_eq!(labels.iter().filter(|text|text.as_str()=="未知").count(),2);
+    assert!(h.app.wireless_devices[0].battery.is_none(),"盒电量不能充当耳机电量");
+
+    h.bt[0].airpods.as_mut().unwrap().case.as_mut().unwrap().observed=now-crate::bt::FRESH_FOR-std::time::Duration::from_secs(1);
+    h.frame(vec![]);
+    let labels=texts(&h);
+    assert!(!labels.iter().any(|text|text=="≈40%"));
+    assert_eq!(labels.iter().filter(|text|text.as_str()=="未知").count(),3);
+}
+
+#[test]
 fn wireless_receiver_shows_presence_and_stays_out_of_resident_controls() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
@@ -513,6 +541,7 @@ fn wireless_compat_settings_follow_install_and_switch() {
         for _ in 0..3 {frame(h,tab);}
         let labels=texts(h);
         let expected=version.is_some();
+        assert_eq!(labels.iter().any(|s|s=="启用电量增强"),tab==wireless);
         for label in ["设备兼容","启用兼容包","反馈设备适配"] {
             assert_eq!(labels.iter().any(|s|s==label),expected,"设置页 {tab} 的 {label}");
         }

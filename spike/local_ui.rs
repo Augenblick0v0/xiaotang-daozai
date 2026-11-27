@@ -804,7 +804,6 @@ impl LocalPlugins {
         let version = format!("{} v{}", package.manifest.name, package.manifest.version);
         let error_id = ui.id().with("wireless-compat-enable-error");
         let mut toggle = false;
-        let mut enhancement_toggle = false;
         let mut enhancement_update = false;
         let component = enhancement.status();
         let can_start = enabled && wireless_on;
@@ -814,27 +813,22 @@ impl LocalPlugins {
             toggle = plugin_setting_switch_row(
                 ui, WIRELESS_PLUGIN_ID, "启用兼容包", &version, enabled, true,
             );
-            ui.add_enabled_ui(can_start || component.enabled, |ui| {
-                enhancement_toggle = plugin_setting_switch_row(
-                    ui, "wireless-battery-component", "电量增强",
-                    if component.busy { "正在准备 HaloBattery 采集组件…" }
-                    else if component.installed { "HaloBattery 采集组件已就绪" }
-                    else { "首次开启时单独下载 HaloBattery 采集组件" },
-                    component.enabled, true,
-                );
-            });
-            if let Some(error) = &component.error {
-                settings_hint(ui, error);
-            }
-            if can_start && component.enabled && !component.busy {
-                ui.horizontal_wrapped(|ui| {
-                    enhancement_update = ui.small_button(
-                        if component.installed { "检查组件更新" } else { "重试下载" }
-                    ).clicked();
-                    if let Some(message) = component.update_message {
-                        settings_hint(ui, message);
-                    }
-                });
+            if can_start && component.enabled {
+                if let Some(error) = &component.error {
+                    settings_hint(ui, error);
+                }
+                if component.busy {
+                    settings_hint(ui, "正在准备 HaloBattery 采集组件…");
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        enhancement_update = ui.small_button(
+                            if component.installed { "检查组件更新" } else { "重试下载" }
+                        ).clicked();
+                        if let Some(message) = component.update_message {
+                            settings_hint(ui, message);
+                        }
+                    });
+                }
             }
             egui::CollapsingHeader::new(egui::RichText::new("兼容接收器").size(12.5))
                 .id_salt("wireless-compat-receivers")
@@ -877,17 +871,10 @@ impl LocalPlugins {
             ui.data_mut(|data| data.insert_temp(error_id, error));
             ui.ctx().request_repaint();
         }
-        if enhancement_toggle || enhancement_update {
+        if enhancement_update {
             let ctx = ui.ctx().clone();
             let viewport = ctx.viewport_id();
-            let wake = move || ctx.request_repaint_of(viewport);
-            if enhancement_toggle {
-                if let Err(error) = enhancement.set_enabled(!component.enabled, wake) {
-                    ui.data_mut(|data| data.insert_temp(error_id, Some(error)));
-                }
-            } else {
-                enhancement.check_update(wake);
-            }
+            enhancement.check_update(move || ctx.request_repaint_of(viewport));
             ui.ctx().request_repaint();
         }
     }

@@ -1,7 +1,8 @@
 use super::*;
 
 fn endpoint(id:&str,address:&str,container:Option<&str>)->Endpoint {
-    Endpoint {id:id.into(),address:normalize_address(address),container:container.map(str::to_owned),name:"同名耳机".into(),kind:DeviceKind::Earbuds,ble:false}
+    Endpoint {id:id.into(),address:normalize_address(address),container:container.map(str::to_owned),name:"同名耳机".into(),kind:DeviceKind::Earbuds,ble:false,
+        #[cfg(windows)] airpods_model:None, #[cfg(windows)] paired_address_type:None}
 }
 fn sample(key:&str,session:u64,source:BatterySource,percent:u8,at:Instant)->Sample {
     Sample {key:key.into(),session,reading:BatteryReading::new(percent,source,at,None)}
