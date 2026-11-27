@@ -2061,6 +2061,10 @@ impl App {
                 #[cfg(feature="sdk-js")]
                 let scroll = if let Some((id, _)) = plugin { scroll.id_salt(("settings-plugin-scroll", id)) }
                     else { scroll.id_salt(("settings-scroll",tab)) };
+                #[cfg(all(windows, feature="sdk-js"))]
+                let scroll = if tab == SETTINGS_TAB_PLUGINS && plugin.is_none() {
+                    scroll.id_salt(self.plugins.settings_scroll_id(ui))
+                } else { scroll };
                 #[cfg(not(feature="sdk-js"))]
                 let scroll = scroll.id_salt(("settings-scroll",tab));
                 scroll.show(ui,|ui|{

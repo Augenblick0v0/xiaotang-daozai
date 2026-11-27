@@ -1158,7 +1158,8 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
         "空闲集市无需定时刷新"
     );
     click_button(&mut host, "收藏 0");
-    click_button(&mut host, "全部");
+    assert!(has_text(&frame(&ctx, vec![], |ui| draw(&mut host, ui)), "全部 0"));
+    click_button(&mut host, "收藏 0");
     click_button(&mut host, "已安装");
     click_button(&mut host, "去插件集市");
     click_button(&mut host, "本地测试");
@@ -1422,12 +1423,16 @@ fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result
         ("example.quota", "额度样例", "quota"),
         ("example.wireless", "无线样例", "wireless"),
     ]
-    .map(|(id, name, owner)| {
+    .into_iter()
+    .enumerate()
+    .map(|(index, (id, name, owner))| {
         serde_json::json!({
             "id": id, "name": name, "author": "示例作者", "version": "1.0.0",
             "owner": owner, "size": 1, "sha256": "0".repeat(64),
+            "presentation": {"updated_on": format!("2026-11-{:02}", index + 1)},
         })
-    });
+    })
+    .collect::<Vec<_>>();
     fs::write(&catalog, serde_json::to_vec(&serde_json::json!({
         "format": 1, "plugins": entries,
     }))?)?;
@@ -1461,14 +1466,64 @@ fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result
     };
     let online = if option_env!("DAOZAI_TEST_BUILD").is_some() { "预览集市" } else { "官方" };
     let channel_bottom = bounds(online).bottom().max(bounds("本地测试").bottom());
-    for label in ["全部", "外观", "页面管理", "独立功能", "日程", "待办与置物", "AI 额度", "无线设备"] {
+    for label in ["全部 7", "日常工具 3", "行情资讯 0", "AI 额度 1", "外观与交互 2", "设备适配 1"] {
         assert!(bounds(label).top() > channel_bottom, "{label} 与频道工具行重叠");
     }
+    assert!(has_text(&output, "搜索插件名称、作者或用途"));
+    assert!(has_text(&output, "最近更新"));
 
-    click_in(&ctx, size, "独立功能", &mut draw);
+    click_in(&ctx, size, "日常工具 3", &mut draw);
     let filtered = frame_in(&ctx, size, vec![], &mut draw);
-    assert!(has_text(&filtered, "功能样例"));
+    assert!(has_text(&filtered, "待办样例"));
     assert!(!has_text(&filtered, "外观样例"));
+
+    click_in(&ctx, WINDOW, "全部 7", &mut draw);
+    let first_page = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    assert!(has_text(&first_page, "显示 1–6，共 7 款插件"));
+    assert!(has_text(&first_page, "无线样例"));
+    assert!(!has_text(&first_page, "外观样例"));
+    assert!(has_text(&first_page, "2"));
+
+    click_in(&ctx, WINDOW, "下一页", &mut draw);
+    let last_page = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    assert!(has_text(&last_page, "显示第 7 款，共 7 款插件"));
+    assert!(has_text(&last_page, "外观样例"));
+    assert!(!has_text(&last_page, "无线样例"));
+    click_in(&ctx, WINDOW, "上一页", &mut draw);
+    assert!(has_text(
+        &frame_in(&ctx, WINDOW, vec![], &mut draw),
+        "显示 1–6，共 7 款插件",
+    ));
+
+    click_in(&ctx, WINDOW, "2", &mut draw);
+    click_in(&ctx, WINDOW, "日常工具 3", &mut draw);
+    click_in(&ctx, WINDOW, "全部 7", &mut draw);
+    assert!(has_text(
+        &frame_in(&ctx, WINDOW, vec![], &mut draw),
+        "显示 1–6，共 7 款插件",
+    ));
+
+    click_in(&ctx, WINDOW, "2", &mut draw);
+    click_in(&ctx, WINDOW, "搜索插件名称、作者或用途", &mut draw);
+    let searched = frame_in(
+        &ctx,
+        WINDOW,
+        vec![egui::Event::Text("示例作者".into())],
+        &mut draw,
+    );
+    // 作者匹配全部七条，回到第一页是搜索交互触发，第二页仍可用。
+    assert!(has_text(&searched, "显示 1–6，共 7 款插件"));
+    assert!(has_text(&searched, "2"));
+    let narrowed = frame_in(
+        &ctx,
+        WINDOW,
+        vec![egui::Event::Text(" 无线".into())],
+        &mut draw,
+    );
+    assert!(has_text(&narrowed, "无线样例"));
+    assert!(!has_text(&narrowed, "功能样例"));
+    assert!(!has_text(&narrowed, "上一页"));
+    assert!(!has_text(&narrowed, "下一页"));
     fs::remove_dir_all(dir)?;
     Ok(())
 }
