@@ -104,7 +104,7 @@ fn frame(
                             interactive: true,
                             pinned_elapsed: None,
                         },
-                        |_| None,
+                        |_, _, _| None,
                     );
                 });
         },
@@ -316,7 +316,7 @@ fn plugin_canvas_host_pet_uses_installed_sheet_and_sleep_stays_idle() {
                                 pinned_elapsed: None,
                             },
                             Some(Arc::clone(&sheets)),
-                            |_| None,
+                            |_, _, _| None,
                         );
                     });
             },
