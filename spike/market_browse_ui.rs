@@ -462,6 +462,14 @@ impl LocalPlugins {
         let available = ui.available_width();
         let previous_order = state.order;
 
+        if online {
+            if plugin_guide_ui::guide_banner(ui) {
+                close_detail(ui);
+                plugin_guide_ui::open_guide(ui);
+            }
+            ui.add_space(14.0);
+        }
+
         let mut search = |ui: &mut egui::Ui, width: f32| {
             if ui
                 .add_sized(
@@ -500,10 +508,6 @@ impl LocalPlugins {
                 if let Err(error) = self.load_market_view(view, true) {
                     self.notice = error.to_string();
                 }
-            }
-            if online && ui.button(crate::tr!("看教程", "Guide")).clicked() {
-                close_detail(ui);
-                plugin_guide_ui::open_guide(ui);
             }
             let preview_build = self.has_stable_market_view();
             if preview_build || has_test {

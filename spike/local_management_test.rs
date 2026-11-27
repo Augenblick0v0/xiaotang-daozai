@@ -1580,9 +1580,12 @@ fn guide_opens_from_the_market_copies_a_prompt_and_stacks_the_template_form() {
         );
     };
     let market = frame_in(&ctx, WINDOW, vec![], |ui| draw(&mut host, ui));
+    let banner_title = "把你做的功能变成插件，放到集市给大家用";
+    assert!(has_text(&market, banner_title));
+    assert!(has_text(&market, "不会写代码也能跟着做，已经做好的功能也能搬进来"));
     assert!(has_text(&market, "看教程"));
     assert!(!has_text(&market, "做一个岛仔插件"));
-    click_in(&ctx, WINDOW, "看教程", |ui| draw(&mut host, ui));
+    click_in(&ctx, WINDOW, banner_title, |ui| draw(&mut host, ui));
     let guide = frame_in(&ctx, WINDOW, vec![], |ui| draw(&mut host, ui));
     let capabilities_title = "当前版本已开放的 SDK 能力";
     for expected in [
