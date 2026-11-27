@@ -218,6 +218,7 @@ pub(super) fn run(tx:SyncSender<Vec<super::Device>>,stop:Arc<AtomicBool>,store:c
     let mut state=State::default();let mut nodes=vec![];let mut schedule=PollSchedule::default();
     let mut airpods=airpods_monitor::Monitor::default();
     let component=store.component();
+    let mut published_airpods=false;
     while !stop.load(Ordering::Relaxed){
         let now=Instant::now();
         let due=schedule.due(now);
@@ -241,9 +242,23 @@ pub(super) fn run(tx:SyncSender<Vec<super::Device>>,stop:Arc<AtomicBool>,store:c
             let mut devices=state.devices(now);
             let chosen=component.filter(|_|enhanced&&airpods_active.load(Ordering::Relaxed)).and_then(|component|component.enabled_airpods_target());
             airpods.update(chosen.as_deref(),&targets,&mut devices,&stop,now);
-            if matches!(tx.try_send(devices),Err(mpsc::TrySendError::Disconnected(_))){break;}
+            let has_airpods=devices.iter().any(|device|device.airpods.is_some());
+            match tx.try_send(devices) {
+                Ok(())=>published_airpods=has_airpods,
+                Err(mpsc::TrySendError::Disconnected(_))=>break,
+                Err(mpsc::TrySendError::Full(_))=>{}
+            }
         } else {
-            airpods.update(None,&[],&mut [],&stop,Instant::now());
+            let now=Instant::now();
+            airpods.update(None,&[],&mut [],&stop,now);
+            // 保留最近一次连接态，枚举失败时也要撤掉已经停止采集的增强读数。
+            if published_airpods {
+                match tx.try_send(state.devices(now)) {
+                    Ok(())=>published_airpods=false,
+                    Err(mpsc::TrySendError::Disconnected(_))=>break,
+                    Err(mpsc::TrySendError::Full(_))=>{}
+                }
+            }
         }
         for _ in 0..20 {if stop.load(Ordering::Relaxed){break;}std::thread::sleep(Duration::from_millis(100));}
     }

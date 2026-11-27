@@ -168,6 +168,14 @@ fn ring(c:&Card,cx:f32,cy:f32,spec:&RingSpec,device:&Device,fx:Option<&WirelessF
     }
 }
 
+fn battery_percent(percent:u8,reading:Option<&BatteryReading>)->String {
+    let marker=if reading.is_some_and(|reading|reading.approximate) {"≈"} else {""};
+    format!("{marker}{percent}%")
+}
+fn battery_label(device:&Device)->String {
+    device.battery.map_or_else(||"未上报电量".into(),|percent|battery_percent(percent,device.reading.as_ref()))
+}
+
 /// 百分比（充电时前面带闪电）。centered 时整组以 x 居中，否则从 x 左对齐。返回总宽。
 fn reading(c:&Card,x:f32,cy:f32,size:f32,device:&Device,fx:Option<&WirelessFx>,t:f64,live:bool,enter:f32,centered:bool,linked:bool)->f32 {
     if linked&&device.battery.is_none() {
@@ -185,8 +193,7 @@ fn reading(c:&Card,x:f32,cy:f32,size:f32,device:&Device,fx:Option<&WirelessFx>,t
                 let k=anim::clamp01(((t-at)/0.8) as f32);shown=from as f32+(level as f32-from as f32)*anim::ease_out_cubic(k);
             }
             let progress=if device.kind==DeviceKind::Receiver24G {1.0} else {anim::ease_out_cubic(enter)};
-            let marker=if device.reading.as_ref().is_some_and(|reading| reading.approximate) {"≈"} else {""};
-            format!("{marker}{}%",(shown*progress).round() as u8)
+            battery_percent((shown*progress).round() as u8,device.reading.as_ref())
         }
     };
     let weight=if device.battery.is_some()&&!stale(device) {W::Bold} else {W::Semibold};
@@ -221,7 +228,7 @@ fn reading_age(reading:&BatteryReading)->String {
 }
 
 fn unavailable_note(device:&Device)->&'static str {
-    if device.airpods_supported {"电量未知"} else {NO_BATTERY_NOTE}
+    if device.airpods_target.is_some() {"电量未知"} else {NO_BATTERY_NOTE}
 }
 
 impl App {
@@ -292,7 +299,7 @@ impl App {
         let Some(level)=device.battery else {return};
         self.enqueue_alert(crate::extras::Alert{
             source:crate::extras::AlertSource::Internal,title:"蓝牙设备".into(),
-            body:format!("{} · {event} · {level}%",device.name),page:BLUETOOTH_PAGE,at:self.t,duration:2.6,
+            body:format!("{} · {event} · {}",device.name,battery_percent(level,device.reading.as_ref())),page:BLUETOOTH_PAGE,at:self.t,duration:2.6,
             bluetooth:Some((device.kind,true)),meeting:None,unread:None,
         },false);
     }
@@ -332,7 +339,7 @@ impl App {
             let fx=self.wireless_fx.get(&device.id);
             ring(c,left+9.0,15.0,&spec,device,fx,self.t);
             if self.resident_value(device) {reading(c,left+21.0+(w-21.0)/2.0,15.5,9.5,device,fx,self.t,false,1.0,true,false);}
-            let tip=format!("{} · {}",device.name,device.battery.map_or("未上报电量".into(),|b|format!("{b}%")));
+            let tip=format!("{} · {}",device.name,battery_label(device));
             let hit=c.hit(left-2.0,2.0,w+4.0,26.0,("wireless-resident",&device.id));
             if crate::quota_ui::bar_tooltip(hit,tip).clicked(){self.wireless_focus=Some(device.id.clone());self.show_page(BLUETOOTH_PAGE);}
             left+=w+8.0;
@@ -347,7 +354,12 @@ impl App {
         ring(c,cx,ring_y,&spec,&device,fx,self.t);
         if value {reading(c,cx,y+14.0,8.5,&device,fx,self.t,false,1.0,true,false);}
         let hit=c.hit(cx-17.0,y-18.0,34.0,37.0,"wireless-side");
-        if crate::quota_ui::bar_tooltip(hit,device.name.clone()).clicked(){self.wireless_focus=Some(device.id.clone());self.show_page(BLUETOOTH_PAGE);}
+        let tip=if device.reading.as_ref().is_some_and(|reading|reading.source==BatterySource::AirPods) {
+            format!("{} · {}",device.name,battery_label(&device))
+        } else {
+            device.name.clone()
+        };
+        if crate::quota_ui::bar_tooltip(hit,tip).clicked(){self.wireless_focus=Some(device.id.clone());self.show_page(BLUETOOTH_PAGE);}
     }
 
     pub(crate) fn page_wireless(&mut self,c:&Card,env:&Env) {
@@ -439,7 +451,7 @@ impl App {
                 };
                 if latest.is_none_or(|previous|reading.observed>previous.observed) {latest=Some(reading);}
                 let col=level_color(reading.percent);
-                let pct=format!("{}{}%",if reading.approximate {"≈"} else {""},reading.percent);
+                let pct=battery_percent(reading.percent,Some(reading));
                 let text_x=if reading.charging==Some(true) {bolt(c,left+3.0,111.0,10.0,col);left+8.0} else {left};
                 c.centered_text(text_x,111.0,&pct,14.0,W::Bold,col,H::Left);
             }
@@ -519,16 +531,18 @@ impl App {
             if enabled {
                 let current=enhancement.airpods_target();
                 let mut selected=current.as_deref();
-                let devices=self.wireless_devices.iter().filter(|device|device.connected&&device.airpods_supported);
-                let label=selected.map_or("未选择",|id|{
-                    devices.clone().find(|device|device.id==id).map_or("已选设备未连接",|device|device.name.as_str())
+                let mut devices=self.wireless_devices.iter().filter(|device|device.connected)
+                    .filter_map(|device|Some((device.airpods_target.as_deref()?,device.name.as_str()))).peekable();
+                let has_devices=devices.peek().is_some();
+                let label=selected.map_or("未选择",|selected|{
+                    devices.clone().find_map(|(target,name)|(target==selected).then_some(name)).unwrap_or("已选设备未连接")
                 });
                 settings_control_row_right(ui,"AirPods",|ui|{
                     egui::ComboBox::from_id_salt("airpods-battery-target").selected_text(label).width(180.0).truncate()
                         .show_ui(ui,|ui|{
                             ui.selectable_value(&mut selected,None,"未选择");
-                            for device in devices {
-                                ui.selectable_value(&mut selected,Some(device.id.as_str()),&device.name);
+                            for (target,name) in devices {
+                                ui.selectable_value(&mut selected,Some(target),name);
                             }
                         });
                 });
@@ -536,7 +550,7 @@ impl App {
                     let error=enhancement.set_airpods_target(selected).err();
                     ui.data_mut(|data|data.insert_temp(error_id,error));
                 }
-                if !self.wireless_devices.iter().any(|device|device.connected&&device.airpods_supported) {
+                if !has_devices {
                     settings_hint(ui,"连接支持的 AirPods 后可以选择设备");
                 }
             }
@@ -563,7 +577,7 @@ impl App {
             if devices.peek().is_none() {settings_hint(ui,"连接蓝牙设备后可以在这里勾选");}
             for device in devices {
                 let mut on=self.settings.bluetooth_pinned.contains(&device.id);
-                let label=match device.battery {Some(level)=>format!("{} · {level}%",device.name),None=>format!("{} · 未上报电量",device.name)};
+                let label=format!("{} · {}",device.name,battery_label(device));
                 if ui.checkbox(&mut on,label).changed() {
                     if on {self.settings.bluetooth_pinned.push(device.id.clone());} else {self.settings.bluetooth_pinned.retain(|id|id!=&device.id);}
                 }
