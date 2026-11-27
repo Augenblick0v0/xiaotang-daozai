@@ -2261,6 +2261,8 @@ impl App {
                             settings_card(ui,|ui|{
                                 setting_row(ui,crate::tr!("岛上提示", "Island Alerts"),crate::tr!("接上电源、充满或电量偏低时提醒", "Show alerts when plugged in, fully charged, or low"),&mut self.settings.bluetooth_battery_notifications);
                             });
+                            #[cfg(windows)]
+                            self.wireless_enhancement_settings(ui);
                         });
                     }
                     #[cfg(feature="sdk-js")]
