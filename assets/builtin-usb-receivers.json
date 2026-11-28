@@ -25,5 +25,6 @@
   { "vid": "373B", "pid": "12E9", "name": "ATK A9 Mini+ 2.4G 接收器" },
   { "vid": "258A", "pid": "01BB", "name": "RK R87 Pro 2.4G 接收器" },
   { "vid": "373B", "pid": "11D9", "name": "ATK A9 系列 8K 2.4G 接收器" },
+  { "vid": "391D", "pid": "1A01", "name": "VGN 蜻蜓 3 SE 2.4G 接收器" },
   { "vid": "37D7", "pid": "2501", "name": "飞智 APEX5" }
 ]
