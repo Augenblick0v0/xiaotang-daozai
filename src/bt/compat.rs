@@ -194,7 +194,7 @@ fn valid_text(text: &str, max: usize) -> bool {
         && !text.chars().any(char::is_control)
 }
 
-/// 供 USB 枚举线程读取当前启用的插件数据。安装状态由集市保存。
+/// 供无线设备采集线程读取当前启用的插件数据。安装状态由集市保存。
 #[derive(Clone, Default)]
 pub struct Store(
     Arc<Mutex<Option<Arc<Package>>>>,
@@ -211,6 +211,11 @@ impl Store {
     #[cfg(windows)]
     pub(super) fn component(&self) -> Option<&super::halo_component::Component> {
         self.1.as_ref()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn airpods_enabled(&self) -> bool {
+        self.package().is_some() && self.component().is_some_and(|component| component.status().enabled)
     }
 
     #[cfg(any(test, all(windows, feature = "sdk-js")))]

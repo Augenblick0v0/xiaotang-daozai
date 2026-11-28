@@ -143,7 +143,7 @@ fn wireless_airpods_detail_shows_case_without_headphone_levels() {
     case.approximate=true;
     h.bt=vec![Device{
         id:"mac:001122334455".into(),name:"AirPods Pro".into(),kind:DeviceKind::EarbudsStemTips,
-        airpods_target:Some("airpods:001122334455".into()),
+        airpods_supported:true,
         airpods:Some(crate::bt::AirPodsBattery{left:None,right:None,case:Some(case),headset:None}),
         ..Device::default()
     }];
@@ -511,6 +511,7 @@ fn wireless_compat_settings_follow_install_and_switch() {
     let events=std::sync::Arc::new(Mutex::new(Vec::new()));
     let input=events.clone();
     let switch_id=egui::Id::new(("settings-plugin-switch","daozai.wireless-receivers"));
+    let enhancement_id=egui::Id::new(("settings-plugin-switch","wireless-battery-component"));
     let preview=std::env::var_os("DAOZAI_BLUETOOTH_PREVIEW_DIR").map(|dest|{
         let dest=std::path::PathBuf::from(dest);
         std::fs::create_dir_all(&dest).unwrap();
@@ -525,43 +526,46 @@ fn wireless_compat_settings_follow_install_and_switch() {
             ..Default::default()
         };
         let mut switch=None;
+        let mut enhancement_switch=None;
         let frame=ctx.run(raw,|ctx|{
             (viewport.viewport_ui_cb)(ctx);
             switch=ctx.read_response(switch_id).map(|response|response.rect.center());
+            enhancement_switch=ctx.read_response(enhancement_id).map(|response|response.rect.center());
         });
-        *capture.lock().unwrap()=Some((frame,switch));
+        *capture.lock().unwrap()=Some((frame,switch,enhancement_switch));
     });
     let wireless=crate::extras::SETTINGS_TAB_WIRELESS;
     let frame=|h:&mut H,tab|{
         h.app.settings_tab=tab;
         let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));
-        let (frame,switch)=output.lock().unwrap().take().unwrap();
+        let (frame,switch,enhancement_switch)=output.lock().unwrap().take().unwrap();
         if let Some((_,raster))=&preview {raster.borrow_mut().update_textures(&frame.textures_delta);}
         h.shapes=frame.shapes;
-        switch
+        (switch,enhancement_switch)
     };
     let check=|h:&mut H,tab,version:Option<&str>|{
         for _ in 0..3 {frame(h,tab);}
         let labels=texts(h);
         let expected=version.is_some();
-        assert_eq!(labels.iter().any(|s|s=="启用电量增强"),tab==wireless);
-        for label in ["设备兼容","启用兼容包","反馈设备适配"] {
+        for label in ["设备兼容","启用兼容包","电量增强","反馈设备适配"] {
             assert_eq!(labels.iter().any(|s|s==label),expected,"设置页 {tab} 的 {label}");
         }
         assert_eq!(labels.iter().find(|s|s.starts_with("无线设备兼容包 v")).map(String::as_str),
             version,"设置页 {tab} 显示的兼容包版本");
         assert_eq!(labels.iter().any(|s|s.starts_with("兼容接收器")),expected,"设置页 {tab} 的名单入口");
-        assert!(!labels.iter().any(|s|matches!(s.as_str(),"本地插件"|"安装兼容包…"|"卸载")));
-        let title=h.shapes.iter().find_map(|shape|match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text()=="启用兼容包"=>Some(text.visual_bounding_rect()),
-            _=>None,
-        });
-        let has_plugin_tag=title.is_some_and(|title|h.shapes.iter().any(|shape| {
-            matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()=="插件"
-                && text.visual_bounding_rect().left()>=title.right()
-                && (text.visual_bounding_rect().center().y-title.center().y).abs()<8.0)
-        }));
-        assert_eq!(has_plugin_tag,expected,"设置页 {tab} 的兼容包标题旁应有插件小标");
+        assert!(!labels.iter().any(|s|matches!(s.as_str(),"本地插件"|"安装兼容包…"|"卸载"|"AirPods"|"未选择")));
+        for label in ["启用兼容包","电量增强"] {
+            let title=h.shapes.iter().find_map(|shape|match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text()==label=>Some(text.visual_bounding_rect()),
+                _=>None,
+            });
+            let has_plugin_tag=title.is_some_and(|title|h.shapes.iter().any(|shape| {
+                matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()=="插件"
+                    && text.visual_bounding_rect().left()>=title.right()
+                    && (text.visual_bounding_rect().center().y-title.center().y).abs()<8.0)
+            }));
+            assert_eq!(has_plugin_tag,expected,"设置页 {tab} 的 {label} 标题旁应有插件小标");
+        }
     };
     let click=|h:&mut H,pos:Pos2|{
         for pressed in [true,false] {
@@ -573,7 +577,7 @@ fn wireless_compat_settings_follow_install_and_switch() {
         }
     };
     let switch=|h:&mut H|{
-        let pos=frame(h,wireless).expect("已安装兼容包应显示启停开关");
+        let pos=frame(h,wireless).0.expect("已安装兼容包应显示启停开关");
         click(h,pos);
     };
     let toggle_receivers=|h:&mut H|{
@@ -608,6 +612,9 @@ fn wireless_compat_settings_follow_install_and_switch() {
     let store=h.app.wireless_compat_store();
     assert!(store.package().is_none(),"安装后的插件默认停用");
     check(&mut h,wireless,Some("无线设备兼容包 v1.0.1"));
+    let enhancement_pos=frame(&mut h,wireless).1.expect("兼容包应显示电量增强开关");
+    click(&mut h,enhancement_pos);
+    assert!(!h.app.wireless_enhancement.status().enabled,"兼容包停用时不能开启增强");
     check_receiver(&h,"罗技 Nano 接收器","046D:C542",false);
     save_preview(&h,"wireless-compat-collapsed.png");
     check(&mut h,0,None);
@@ -619,11 +626,18 @@ fn wireless_compat_settings_follow_install_and_switch() {
     toggle_receivers(&mut h);
     switch(&mut h);
     assert_eq!(store.package().unwrap().version(),"1.0.1");
+    h.app.wireless_enhancement.set_enabled(true,false,||{}).unwrap();
+    check(&mut h,wireless,Some("无线设备兼容包 v1.0.1"));
     for _ in 0..16 {frame(&mut h,wireless);}
-    let pos=frame(&mut h,wireless).expect("开关应仍可见");
-    assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(rect)
-        if rect.fill==egui::Color32::from_rgb(140,127,208) && rect.rect.center().distance(pos)<0.1)),
-        "已启用的兼容包开关应为紫色");
+    let (compat_pos,enhancement_pos)=frame(&mut h,wireless);
+    let enhancement_pos=enhancement_pos.expect("开关应仍可见");
+    for pos in [compat_pos.expect("开关应仍可见"),enhancement_pos] {
+        assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(rect)
+            if rect.fill==egui::Color32::from_rgb(140,127,208) && rect.rect.center().distance(pos)<0.1)),
+            "已启用的插件开关应为紫色");
+    }
+    click(&mut h,enhancement_pos);
+    assert!(!h.app.wireless_enhancement.status().enabled,"电量增强应可在插件卡内关闭");
     switch(&mut h);
     assert!(store.package().is_none(),"停用后收回兼容数据");
     check(&mut h,wireless,Some("无线设备兼容包 v1.0.1"));
