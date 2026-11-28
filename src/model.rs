@@ -345,7 +345,7 @@ pub struct Settings {
     pub clock_12h: bool,
     pub clock_period: u8,
     pub clock_seconds: bool,
-    pub resident_order: Vec<usize>,
+    pub(crate) resident_order: Vec<crate::bar_layout::ResidentItem>,
     pub system_hud: bool,
     pub bluetooth_notifications: bool,
     pub show_bluetooth: bool,
@@ -496,14 +496,7 @@ impl Settings {
                 "browser_minimal" => s.browser_minimal = v == "1",
                 "avoid_browsers" => s.avoid_browsers = v != "0",
                 "avoid_apps" => s.avoid_apps = serde_json::from_str(&v).unwrap_or_default(),
-                "resident_order" => {
-                    let mut order:Vec<usize>=v.split(',').filter_map(|n|n.parse().ok()).collect();
-                    if order.len()==6 && !order.contains(&crate::bar_layout::WEATHER) {
-                        if let Some(clock)=order.iter().position(|slot|*slot==crate::bar_layout::CLOCK){order.insert(clock+1,crate::bar_layout::WEATHER);}
-                    }
-                    if order.len()==7 && !order.contains(&crate::bar_layout::PERFORMANCE) {order.push(crate::bar_layout::PERFORMANCE);}
-                    if crate::bar_layout::valid_order(&order){s.resident_order=order;}
-                }
+                "resident_order" => s.resident_order = crate::bar_layout::ResidentItem::parse_order(&v),
                 "show_page_shortcuts" => s.show_page_shortcuts = v == "1",
                 "hide_page_arrows" => s.hide_page_arrows = v == "1",
                 "page_order" => {
@@ -658,7 +651,7 @@ impl Settings {
                 ("performance_temperature".into(),u8::from(self.performance_temperature).to_string()),
                 ("performance_metric_order".into(),self.performance_metric_order.iter().map(|m| m.bit().to_string()).collect::<Vec<_>>().join(",")),
                 ("performance_view".into(),self.performance_view.key().into()),
-                ("resident_order".into(),self.resident_order.iter().map(usize::to_string).collect::<Vec<_>>().join(",")),
+                ("resident_order".into(),self.resident_order.iter().map(crate::bar_layout::ResidentItem::key).collect::<Vec<_>>().join(",")),
                 ("clock_period".into(), self.clock_period.to_string()),
                 ("clock_12h".into(), (self.clock_12h as u8).to_string()),
                 ("clock_seconds".into(), (self.clock_seconds as u8).to_string()),

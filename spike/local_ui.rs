@@ -2476,23 +2476,4 @@ impl LocalPlugins {
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         }
     }
-
-    pub(crate) fn pinned_order_settings(&mut self, ui: &mut egui::Ui) {
-        if self.pinned.order.is_empty() { return; }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| { ui.strong(crate::tr!("岛上常驻插件", "Pinned plugins")); plugin_tag(ui); });
-        let order = self.pinned.order.clone();
-        for (index, id) in order.iter().enumerate() {
-            ui.push_id(id, |ui| ui.horizontal(|ui| {
-                ui.label(self.pinned_name(id).unwrap_or(id));
-                let earlier = ui.add_enabled(index > 0, egui::Button::new(crate::tr!("上移", "Move up"))).clicked();
-                let later = ui.add_enabled(index + 1 < order.len(), egui::Button::new(crate::tr!("下移", "Move down"))).clicked();
-                if earlier || later {
-                    let target = if earlier { index - 1 } else { index + 1 };
-                    if let Err(error) = self.move_pinned(index, target) { self.notice = error.to_string(); }
-                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-                }
-            }));
-        }
-    }
 }

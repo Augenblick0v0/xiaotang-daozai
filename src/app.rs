@@ -2437,7 +2437,6 @@ impl App {
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
         if performance_bar {layout.add_performance(self.settings.performance_bar.width(self.settings.performance_visible_metrics(),&self.settings.performance_metric_order));}
-        layout.reorder(&self.settings.resident_order);
         for (position,extra) in self.quota_balance_layout(&ctx){layout.balance_tail(position,extra);}
         let resident_day=if self.settings.resident_date==model::ResidentDate::Off {None}else{
             chrono::NaiveDate::parse_from_str(&env.today,"%Y-%m-%d").ok()
@@ -2486,6 +2485,17 @@ impl App {
             }
             self.pinned_displays = displays;
             self.visible_plugin_pins.clear();
+        }
+        if !self.settings.resident_order.is_empty() {
+            let order: Vec<_> = self.settings.resident_order.iter().filter_map(|item| match item {
+                bar::ResidentItem::Builtin(slot) => Some(*slot),
+                #[cfg(feature="sdk-js")]
+                bar::ResidentItem::Plugin(id) => layout.pinned_slots().zip(&self.pinned_displays)
+                    .find_map(|(slot, display)| (display.plugin == *id).then_some(slot)),
+                #[cfg(not(feature="sdk-js"))]
+                bar::ResidentItem::Plugin(_) => None,
+            }).collect();
+            layout.reorder(&order);
         }
         if self.pet_enabled() {
             if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
