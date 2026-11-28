@@ -727,6 +727,22 @@ pub(crate) struct CalendarForm {
     pub guide_open: bool,
     /// 设置页的「添加日历」弹窗是否打开。
     pub open: bool,
+    /// 当前弹窗发起的保存成功后才自动关闭；手动关闭/重新打开会撤销。
+    pub close_after_save: bool,
+}
+
+impl CalendarForm {
+    pub(crate) fn show_add_dialog(&mut self) {
+        // 重复打开同一个仍在显示的弹窗时，不丢失它自己的保存请求。
+        if !self.open { self.close_after_save = false; }
+        self.open = true;
+        self.guide_open = true;
+    }
+
+    pub(crate) fn dismiss_add_dialog(&mut self) {
+        self.open = false;
+        self.close_after_save = false;
+    }
 }
 
 impl CalendarState {
@@ -1395,6 +1411,7 @@ impl App {
         match ev {
             calendar::Event::Test { ok, message, count, config } => {
                 self.calendar.testing = false;
+                let close_after_save = std::mem::take(&mut self.calendar.form.close_after_save);
                 if !ok {
                     self.calendar.note = message;
                     self.calendar.note_error = true;
@@ -1437,6 +1454,7 @@ impl App {
                 self.calendar.error.clear();
                 self.calendar.test_password.clear();
                 self.calendar.form.password.clear();
+                if close_after_save { self.calendar.form.dismiss_add_dialog(); }
                 self.pending.push(Cmd::CalendarSync);
                 self.request_calendar_month(true);
             }
@@ -1548,7 +1566,7 @@ impl App {
         self.calendar.failures=feed.map(|feed|feed.failures).unwrap_or_default();
         self.calendar.error=feed.map(|feed|feed.error.clone()).unwrap_or_default();
         self.calendar.warning=feed.map(|feed|feed.warning.clone()).unwrap_or_default();
-        self.calendar.form=CalendarForm{provider,username:self.calendar.config.as_ref().map(|cfg|cfg.username.clone()).unwrap_or_default(),
+        self.calendar.form=CalendarForm{provider,open:self.calendar.form.open,guide_open:self.calendar.form.guide_open,username:self.calendar.config.as_ref().map(|cfg|cfg.username.clone()).unwrap_or_default(),
             server:self.calendar.config.as_ref().filter(|cfg|cfg.provider.custom_server()).and_then(|cfg|cfg.server.clone()).unwrap_or_default(),..Default::default()};
         self.calendar.note.clear();self.calendar.note_error=false;
     }
@@ -1906,7 +1924,7 @@ impl App {
                     for feed in &mut self.calendar.feeds {feed.month.loading=false;}
                     self.calendar.testing=false;
                     self.calendar.test_password.clear();
-                    self.calendar.form.open=false;
+                    self.calendar.form.dismiss_add_dialog();
                     self.pending.retain(|cmd|!matches!(cmd,Cmd::CalendarTest(..)|Cmd::CalendarSync|Cmd::CalendarMonth(_)|Cmd::CalendarForget|Cmd::CalendarImport));
                 }
                 BLUETOOTH_PAGE=>{
