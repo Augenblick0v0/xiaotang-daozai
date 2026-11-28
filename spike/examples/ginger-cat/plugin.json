@@ -1,0 +1,15 @@
+{
+  "id": "example.ginger-cat",
+  "name": "橘猫",
+  "author": "岛仔",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "assets",
+  "entry": "body.json",
+  "cover": "cover.png",
+  "owner": "appearance",
+  "capabilities": ["appearance.pet-body"],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": []
+}

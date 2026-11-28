@@ -58,6 +58,7 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "appearance.skin", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
     Capability { name: "appearance.icon", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
     Capability { name: "appearance.pet", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
+    Capability { name: "appearance.pet-body", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
     Capability { name: "appearance.font", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
     Capability {
         name: "navigation.shortcuts",

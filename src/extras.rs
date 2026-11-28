@@ -2522,7 +2522,13 @@ impl App {
                             setting_row(ui,crate::tr!("岛仔吉祥物", "Daozai Mascot"),crate::tr!("收起时常驻，播放音乐时一起唱歌", "Show the mascot when collapsed and animate it during music playback"),&mut pet);
                             if pet!=self.settings.pet {self.set_pet(pet);}
                             #[cfg(feature="sdk-js")]
-                            self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Pet,None);
+                            {
+                                use crate::sdk_spike::local::appearance_assets::Kind;
+                                self.plugins.appearance_picker(ui, Kind::PetBody, None);
+                                if self.plugins.appearance_id(Kind::PetBody).is_none() {
+                                    self.plugins.appearance_picker(ui, Kind::Pet, None);
+                                }
+                            }
                             settings_advanced(ui,"settings-appearance-advanced",|ui|{
                                 setting_row(ui,crate::tr!("OLED 像素偏移", "OLED Pixel Shift"),crate::tr!("防止 OLED 屏幕烧屏：收起静止时让岛体缓慢移动几个像素，不改动你保存的位置", "Move the collapsed island a few pixels to reduce OLED burn-in. Your saved position is preserved."),&mut self.settings.oled_shift);
                             });

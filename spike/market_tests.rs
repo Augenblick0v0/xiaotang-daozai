@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn pet_body_example_survives_local_and_market_install_and_draws_the_png() -> Result<()> {
+    use super::super::appearance_assets::Kind;
+    use eframe::egui;
+    const ID: &str = "example.ginger-cat";
+    let fixture = Fixture::new()?;
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/ginger-cat/plugin.json");
+    let local = fixture.0.join("local");
+    let mut host = LocalPlugins::open(local);
+    host.install(&manifest)?;
+    host.enable(ID, true)?;
+    host.select_appearance(Kind::PetBody, Some(ID))?;
+    assert!(host.appearance_pet_body().is_some());
+
+    let archive = fixture.0.join("body.zip");
+    let catalog = fixture.0.join("catalog.json");
+    pack(&manifest, &archive)?;
+    submit(&archive, &catalog)?;
+    let storage = fixture.0.join("market");
+    let mut host = LocalPlugins::open(storage.clone());
+    host.set_market_catalog(&catalog)?;
+    host.market_action(false, ID)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while host.market_busy() {
+        host.poll_market();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    host.enable(ID, true)?;
+    host.select_appearance(Kind::PetBody, Some(ID))?;
+
+    let mut host = LocalPlugins::open(storage);
+    let body = host.appearance_pet_body().expect("重启后恢复已选角色");
+    assert_eq!(body.files().next(), Some(("mascot.png", include_bytes!("examples/ginger-cat/mascot.png").as_slice())));
+    let mut pet = crate::pet::Pet::default();
+    pet.set_body(Some(body));
+    pet.step(crate::pet::PetState::Sleeping, 2.0, 0.1, [0.0; 2], true);
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 50.0));
+    let ctx = egui::Context::default();
+    let output = ctx.run(egui::RawInput { screen_rect: Some(bounds), ..Default::default() }, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let card = crate::paint::Card::new(ui, bounds.min, bounds);
+            pet.draw(&card, 50.0, 0.0, None);
+        });
+    });
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh)
+        if mesh.texture_id != egui::TextureId::default()
+            && mesh.calc_bounds().center() == egui::pos2(50.0, 15.0)
+            && (mesh.calc_bounds().height() - 30.0).abs() < 0.01)));
+    host.enable(ID, false)?;
+    assert!(host.appearance_pet_body().is_none());
+    Ok(())
+}
+
+#[test]
 fn market_package_preserves_declared_data() -> Result<()> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/holidays/plugin.json");
     let zip = std::env::temp_dir().join(format!("daozai-package-data-{}.zip", std::process::id()));

@@ -583,13 +583,14 @@ fn decode_zip(raw: &[u8], allow_material: bool) -> Result<Package> {
     supported(&manifest, allow_material)?;
     let canvas = manifest.has_capability("status.canvas");
     let font = manifest.has_capability("appearance.font");
+    let pet_body = manifest.has_capability("appearance.pet-body");
     if canvas && raw.len() as u64 > CANVAS_ZIP_LIMIT {
         return Err(fail("画布插件 ZIP 超过大小限制"));
     }
     if !canvas && !font && raw.len() as u64 > ZIP_LIMIT {
         return Err(fail("插件 ZIP 超过 832 KiB"));
     }
-    if !canvas && !font && zip.len() != 3 + manifest.data.len() {
+    if !canvas && !font && !pet_body && zip.len() != 3 + manifest.data.len() {
         return Err(fail("插件 ZIP 只能包含清单、入口、封面和声明的数据文件"));
     }
     let mut images = Vec::new();
@@ -610,6 +611,10 @@ fn decode_zip(raw: &[u8], allow_material: bool) -> Result<Package> {
     })?;
     let mut package = Package::from_entry(manifest, source, cover)?;
     package.data = data;
+    package.read_pet_body(|name, limit| zip_bytes(&mut zip, name, limit))?;
+    if pet_body && zip.len() != 3 + package.pet_body_images.len() {
+        return Err(fail("吉祥物 ZIP 包含未声明的文件"));
+    }
     package.canvas_images = super::canvas_images::decode_all(images, |name, remaining| {
         zip_bytes(&mut zip, name, remaining)
     })?;
@@ -960,6 +965,12 @@ pub(super) fn pack(manifest_path: &Path, output: &Path) -> Result<()> {
     for (name, font) in &package.font_assets {
         zip.start_file(name, options)?;
         zip.write_all(font.bytes())?;
+    }
+    if let Some(super::appearance_assets::Pack::PetBody(body)) = package.appearance.get() {
+        for (name, bytes) in body.files() {
+            zip.start_file(name, options)?;
+            zip.write_all(bytes)?;
+        }
     }
     let raw = zip.finish()?.into_inner();
     decode_zip(&raw, true)?;

@@ -113,6 +113,7 @@
           "network",
           "file.read",
           "appearance.pet",
+          "appearance.pet-body",
           "appearance.icon",
           "appearance.font"
         ]
@@ -916,7 +917,7 @@
     {
       "if": {
         "properties": {
-          "capabilities": {"contains": {"enum": ["appearance.skin", "appearance.pet", "appearance.icon", "appearance.font"]}}
+          "capabilities": {"contains": {"enum": ["appearance.skin", "appearance.pet", "appearance.pet-body", "appearance.icon", "appearance.font"]}}
         }
       },
       "then": {
@@ -945,6 +946,10 @@
             "then": {"properties": {"entry": {"const": "expressions.json"}}}
           },
           {
+            "if": {"properties": {"capabilities": {"const": ["appearance.pet-body"]}}},
+            "then": {"properties": {"entry": {"const": "body.json"}}}
+          },
+          {
             "if": {"properties": {"capabilities": {"const": ["appearance.font"]}}},
             "then": {"properties": {"entry": {"const": "fonts.json"}}}
           }
@@ -954,7 +959,7 @@
     {
       "if": {"properties": {"runtime": {"const": "assets"}}},
       "then": {"properties": {"capabilities": {"contains": {
-        "enum": ["appearance.skin", "appearance.pet", "appearance.icon", "appearance.font", "navigation.shortcuts", "mail.view", "wireless.receivers"]
+        "enum": ["appearance.skin", "appearance.pet", "appearance.pet-body", "appearance.icon", "appearance.font", "navigation.shortcuts", "mail.view", "wireless.receivers"]
       }}}}
     },
     {
