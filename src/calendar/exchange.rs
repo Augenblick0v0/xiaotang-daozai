@@ -1,7 +1,7 @@
 //! Exchange ActiveSync 14.0（企业微信、自建或第三方 Exchange）：只读取日历，不发送日程修改命令。
 //! 服务器要求设备策略时只如实回报「部分执行」：岛仔不执行锁屏密码、远程擦除等管控。
 use super::{Config, Failure, Fetched, Provider};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Duration, Utc};
 use std::io::Read;
 
 // MS-ASWBXML 的 AirSync、Calendar、FolderHierarchy 代码页。
@@ -266,7 +266,7 @@ fn date(value: &str) -> Result<DateTime<Utc>, Failure> {
     chrono::NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%SZ").map(|d| d.and_utc()).map_err(|_| invalid())
 }
 fn escaped(value: &str) -> String { value.replace('\\', "\\\\").replace('\r', "").replace('\n', "\\n").replace(';', "\\;").replace(',', "\\,") }
-fn recurrence(n: &Node) -> Result<String, Failure> {
+fn recurrence(n: &Node, utc_start_without_timezone: Option<DateTime<Utc>>) -> Result<String, Failure> {
     let kind = n.required(CAL, 0x1c)?;
     let freq = match kind { "0" => "DAILY", "1" => "WEEKLY", "2" | "3" => "MONTHLY", "5" | "6" => "YEARLY", _ => return Err(Failure::text("暂不支持返回的重复日程类型")) };
     if !matches!(n.text(CAL, 0x37), "" | "0" | "1") { return Err(Failure::text("暂不支持非公历的重复日程")); }
@@ -280,7 +280,14 @@ fn recurrence(n: &Node) -> Result<String, Failure> {
     }
     if !n.text(CAL, 0x1d).is_empty() { rule.push_str(&format!(";UNTIL={}", date(n.text(CAL, 0x1d))?.format("%Y%m%dT%H%M%SZ"))); }
     if !n.text(CAL, 0x20).is_empty() {
-        let bits = n.text(CAL, 0x20).parse::<u8>().map_err(|_| invalid())?;
+        let mut bits = n.text(CAL, 0x20).parse::<u8>().map_err(|_| invalid())?;
+        if let Some(start) = utc_start_without_timezone.filter(|_| kind == "1") {
+            // 每周一次且缺少时区时，若重复星期可由首场会议跨日得到，就用首场会议的 UTC 星期展开。
+            let weekday_mask = |at: DateTime<Utc>| 1u8 << at.weekday().num_days_from_sunday();
+            if [start - Duration::hours(12), start + Duration::hours(14)].into_iter().any(|at| bits == weekday_mask(at)) {
+                bits = weekday_mask(start);
+            }
+        }
         let days: Vec<_> = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"].into_iter().enumerate().filter_map(|(i, day)| (bits & (1 << i) != 0).then_some(day)).collect();
         if days.is_empty() { return Err(invalid()); }
         rule.push_str(&format!(";BYDAY={}", days.join(",")));
@@ -323,7 +330,9 @@ fn event_ics(item: &Node, fallback_uid: &str) -> Result<String, Failure> {
         else { format!("{name}:{}\n", at.format("%Y%m%dT%H%M%SZ")) }
     };
     let mut result = format!("BEGIN:VEVENT\nUID:{}\nSUMMARY:{}\n{}{}", escaped(uid), escaped(item.text(CAL, 0x26)), time_line("DTSTART", start), time_line("DTEND", end));
-    if let Some(rule) = item.child(CAL, 0x1b) { result.push_str(&recurrence(rule)?); }
+    if let Some(rule) = item.child(CAL, 0x1b) {
+        result.push_str(&recurrence(rule, (timezone.is_empty() && !all_day).then_some(start))?);
+    }
     result.push_str("END:VEVENT\n");
     if let Some(exceptions) = item.child(CAL, 0x14) {
         for exception in &exceptions.children {
@@ -499,6 +508,37 @@ mod tests {
         node(AIR, 5, "", vec![node(AIR, 0x1c, "", vec![node(AIR, 0x0f, "", children)])])
     }
     fn custom(base: &str) -> Config { Config { provider: Provider::Exchange, username: "me@example.com".into(), href: None, server: Some(base.into()) } }
+
+    #[test]
+    fn weekly_meetings_without_timezone_keep_their_utc_times() {
+        let mut changes = Vec::new();
+        // UTC 周六晚在东八区是周日，UTC 周日凌晨在西五区是周六。
+        for (id, start, end, day) in [
+            ("east", "20261031T173000Z", "20261031T183000Z", "1"),
+            ("west", "20261101T040000Z", "20261101T050000Z", "64"),
+        ] {
+            let item = node(AIR, 0x1d, "", vec![node(CAL, 0x27, start, vec![]), node(CAL, 0x12, end, vec![]),
+                node(CAL, 0x1b, "", vec![node(CAL, 0x1c, "1", vec![]), node(CAL, 0x20, day, vec![]), node(CAL, 0x1e, "2", vec![])])]);
+            changes.push(node(AIR, 7, "", vec![node(AIR, 0x0d, id, vec![]), item]));
+        }
+        let mut response = sync_page("2", false);
+        response.children[0].children[0].children.push(node(AIR, 0x16, "", changes));
+        for provider in [Provider::WeCom, Provider::Exchange] {
+            let response = response.clone();
+            let (base, worker) = mock(vec![
+                Box::new(|_| (200, Some(folders()))),
+                Box::new(|_| (200, Some(sync_page("1", false)))),
+                Box::new(move |_| (200, Some(response.clone()))),
+            ]);
+            let cfg = Config { provider, ..custom(&base) };
+            let fetched = super::super::fetch_range(&cfg, "test", date("20261107T150000Z").unwrap(), date("20261108T150000Z").unwrap()).unwrap();
+            worker.join().unwrap();
+            assert_eq!(fetched.events.iter().map(|event| event.start).collect::<Vec<_>>(),
+                ["20261107T173000Z", "20261108T040000Z"].map(|at| date(at).unwrap().timestamp()), "{provider:?}");
+            assert!(fetched.events.iter().all(|event| event.end == Some(event.start + 3600)));
+            assert_eq!((fetched.report.received, fetched.report.outside, fetched.report.invalid), (2, 0, 0));
+        }
+    }
 
     #[test]
     fn exchange_connection_test_accepts_unparseable_items() {
