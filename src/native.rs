@@ -511,6 +511,10 @@ enum Layering {
 }
 
 /// 本机验证分层显示的开关：None 不启用；Some(false) 按需要分层的显卡处理；Some(true) 另外假装读回的画面没有透明通道。
+fn layering_disabled()->bool {
+    std::env::var("DAOZAI_LAYERED").is_ok_and(|value|value.trim()=="0")
+}
+
 fn outline_test()->Option<bool> {
     static VALUE:std::sync::OnceLock<Option<bool>>=std::sync::OnceLock::new();
     *VALUE.get_or_init(||match std::env::var("DAOZAI_OUTLINE_TEST").ok()?.trim().to_ascii_lowercase().as_str() {
@@ -713,8 +717,10 @@ impl Window {
         // 收紧外框只走 OpenGL 前缓冲读回；GPU 材质的透明交换链不收紧。
         let crop=Crop{supported:cc.gl.is_some() && !opaque_surface && !direct_composition,gl:cc.gl.clone(),..Default::default()};
         watch_drag(hwnd,cc.egui_ctx.clone(),Arc::clone(&crop.drag_wake));
-        let layering=if direct_composition {Layering::Unavailable}
+        // 排障用：DAOZAI_LAYERED=0 不读回画面，直接走轮廓裁剪，用来区分内存问题出在读回还是图形后端本身。
+        let layering=if direct_composition || layering_disabled() {Layering::Unavailable}
             else if backend==Some(eframe::wgpu::Backend::Dx12) {Layering::Starting(None)} else {Layering::Pending};
+        if opaque_surface && layering_disabled() {glass_diagnostic("渲染兼容：排障开关已关闭分层窗口，按轮廓裁剪显示");}
         Some(Self { hwnd, capture_exclusion: capture::Exclusion::default(), crop, layering, region: (i32::MIN, 0, 0, 0), expanded: false, hook, page_wheel_hook:None, browser_state:(None,PollClock::default()), drag_capture:DragCapture::default(), glass:None, backdrop:None, blur:false, blur_unavailable:false, opaque_surface, outline:ShapeAlpha::default() })
     }
 

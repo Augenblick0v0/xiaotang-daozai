@@ -11,13 +11,18 @@ fn compatible(mut options:eframe::NativeOptions,backends:eframe::wgpu::Backends)
     if backends!=eframe::wgpu::Backends::DX12 {options.wgpu_options.direct_composition=false;}
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=&mut options.wgpu_options.wgpu_setup {
         setup.instance_descriptor.backends=backends;
-        setup.power_preference=eframe::wgpu::PowerPreference::LowPower;
+        setup.power_preference=power_preference(std::env::var("DAOZAI_GPU").ok().as_deref());
         // 默认的 Performance 让 DX12 分配器按 256MB 显存块 + 64MB 上传块预留。核显没有独立显存，
         // 这些都算进岛仔进程内存（实测 60MB → 530MB）。岛仔的纹理只有几 MB，按小块分配即可。
         let base=setup.device_descriptor.clone();
         setup.device_descriptor=std::sync::Arc::new(move|adapter|small_memory_blocks(base(adapter)));
     }
     options
+}
+/// 排障用：`DAOZAI_GPU=high` 在双显卡电脑上改用独立显卡，其余情况沿用低功耗显卡。
+fn power_preference(value:Option<&str>)->eframe::wgpu::PowerPreference {
+    if value.is_some_and(|value|value.trim().eq_ignore_ascii_case("high")) {eframe::wgpu::PowerPreference::HighPerformance}
+    else {eframe::wgpu::PowerPreference::LowPower}
 }
 /// 岛仔同时存在的纹理只有几十张。DX12 会按绑定上限预建整张描述符表：
 /// 默认 100 万项约 61MB，65536 项约 4MB，仍有上千倍余量。
@@ -141,6 +146,15 @@ mod tests {
         });
         assert!(result.is_ok());
         assert_eq!(backends,[eframe::wgpu::Backends::DX12,eframe::wgpu::Backends::VULKAN],"先 Direct3D 12，失败再 Vulkan");
+    }
+
+    #[test]
+    fn gpu_override_only_switches_to_high_performance(){
+        use eframe::wgpu::PowerPreference::{HighPerformance,LowPower};
+        assert_eq!(power_preference(None),LowPower);
+        assert_eq!(power_preference(Some(" High ")),HighPerformance);
+        assert_eq!(power_preference(Some("low")),LowPower);
+        assert_eq!(power_preference(Some("nvidia")),LowPower,"无法识别的值沿用默认");
     }
 
     #[cfg(all(windows, feature = "sdk-material"))]

@@ -600,6 +600,14 @@ impl eframe::App for Shell {
             daozai::resources::TEXTURES.store(count,std::sync::atomic::Ordering::Relaxed);
             daozai::resources::TEXTURE_BYTES.store(bytes,std::sync::atomic::Ordering::Relaxed);
             daozai::resources::GALLEYS.store(ctx.fonts(|fonts|fonts.num_galleys_in_cache()),std::sync::atomic::Ordering::Relaxed);
+            if let Some(report)=_frame.wgpu_render_state().and_then(|state|state.device.generate_allocator_report()) {
+                let values=[report.total_allocated_bytes as usize,report.total_reserved_bytes as usize,report.allocations.len(),report.blocks.len()];
+                for (slot,value) in daozai::resources::GPU_ALLOCATOR.iter().zip(values) {slot.store(value,std::sync::atomic::Ordering::Relaxed);}
+            }
+            #[cfg(windows)]
+            if let Some(usage)=_frame.wgpu_render_state().and_then(|state|dxgi_memory_usage(&state.adapter)) {
+                for (slot,value) in daozai::resources::GPU_SEGMENTS.iter().zip(usage) {slot.store(value,std::sync::atomic::Ordering::Relaxed);}
+            }
             self.resource_at=PollClock::now();
         }
         let music_on=self.app.module_on(app::MUSIC_PAGE);
@@ -1527,6 +1535,20 @@ fn main() -> std::process::ExitCode {
 }
 
 // 性能复测使用独立数据目录，避开日常岛仔的托盘和安装信息。
+/// 本进程在 DX12 适配器上的显存（本地段）与共享内存（非本地段）占用，由系统按进程统计，含驱动内部分配。
+#[cfg(windows)]
+fn dxgi_memory_usage(adapter:&eframe::wgpu::Adapter)->Option<[usize;2]> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::{IDXGIAdapter3,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL};
+    let raw=unsafe{adapter.as_hal::<eframe::wgpu::hal::api::Dx12,_,_>(|hal|hal.map(|adapter|adapter.raw_dxgi_adapter().clone()))}?;
+    let adapter:IDXGIAdapter3=raw.cast().ok()?;
+    let query=|group|{
+        let mut info=windows::Win32::Graphics::Dxgi::DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        unsafe{adapter.QueryVideoMemoryInfo(0,group,&mut info)}.ok().map(|()|info.CurrentUsage as usize)
+    };
+    Some([query(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?,query(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)?])
+}
+
 fn profiling_island()->bool {
     cfg!(feature="sdk-js") && std::env::var_os("DAOZAI_DATA_DIR").is_some() && std::env::args().any(|a|a=="--sdk-profile-island")
 }
