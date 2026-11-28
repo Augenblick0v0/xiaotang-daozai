@@ -862,7 +862,7 @@ fn v0649_settings_and_mail_accounts_survive_upgrade(){
     assert_eq!(upgraded.clock_period,0);assert_eq!(upgraded.mail_code_hide_seconds,60);
     for _ in 0..2 {
         crate::model::Settings::load().save();
-        let saved=std::fs::read_to_string(directory.join("settings.txt")).unwrap();
+        let saved=std::fs::read_to_string(directory.join("settings.txt")).unwrap();println!("SAVED_SETTINGS={}",saved);
         for line in legacy.lines().filter(|line|!line.starts_with("visible_pages=")&&!line.starts_with("page_order=")){assert!(saved.lines().any(|value|value==line),"升级保存不能改变旧设置：{line}");}
         assert!(saved.lines().any(|value|value=="visible_pages=10111111111101"),"旧页面开关应保留，上游性能页默认关闭、无线页默认开启");
         assert!(saved.lines().any(|value|value=="page_order=5,2,0,1,3,4,6,7,8,12,13,9,10,11"),"旧顺序应保留，上游性能/无线页后移，新页面补在末尾");
@@ -3108,7 +3108,7 @@ fn arrows_and_dots_switch_pages() {
 #[test]
 fn wheel_navigation_reaches_every_page_in_both_directions(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.shelf.items.clear();h.app.todos.items.clear();
+    h.app.shelf.items.clear();h.app.todos.items.clear();h.app.settings.visible_pages.fill(true);
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     h.hover(H::local(210.0,18.0),0.3);
     for (delta,pages) in [(-40.0,[1,2,3,4,5,6,7,8,9,10,11,12,13,0]),(40.0,[13,12,11,10,9,8,7,6,5,4,3,2,1,0])] {
@@ -4039,16 +4039,16 @@ fn page_visibility_is_saved_and_sets_the_starting_page() {
     h.app.settings.save();
     let settings=crate::model::Settings::load();
     assert!(!settings.show_battery);
-    assert_eq!(settings.visible_pages,[false,true,true,true,true,true,true,true,true,true,true,true,false,true]);
+    assert_eq!(settings.visible_pages,[false,true,true,false,true,true,true,true,true,true,true,true,false,true]);
     let restarted=App::new(&h.ctx,Options{fetch_lyrics:false,pet_idle:1e9});
     assert_eq!(restarted.page(),1);
     assert_eq!(restarted.settings.visible_pages,settings.visible_pages);
     assert!(!restarted.settings.show_battery);
     std::fs::write(crate::model::config_dir().join("settings.txt"),"visible_pages=000000\n").unwrap();
-    assert_eq!(crate::model::Settings::load().visible_pages,[false,false,false,false,false,false,true,true,true,true,true,true,true,true],"旧版存档全关时，新增页面按默认开启，已有页面可见");
+    assert_eq!(crate::model::Settings::load().visible_pages,[false,false,false,false,false,false,true,true,true,true,true,true,false,true],"旧版存档全关时，新增页面按默认开启，已有页面可见");
     std::fs::write(crate::model::config_dir().join("settings.txt"),"visible_pages=1000000\n").unwrap();
     let legacy=crate::model::Settings::load();
-    assert_eq!(legacy.visible_pages,[true,false,false,false,false,false,false,true,true,true,true,true,true,true],"旧版页面开关应保留，并开启新增的日程页与天气页");
+    assert_eq!(legacy.visible_pages,[true,false,false,false,false,false,false,true,true,true,true,true,false,true],"旧版页面开关应保留，并开启新增的日程页与天气页");
     assert_eq!(legacy.hidden_settings_pages,[false;14],"旧版关闭的页面应保留设置入口");
     std::fs::write(crate::model::config_dir().join("settings.txt"),"visible_pages=invalid\n").unwrap();
     assert_eq!(crate::model::Settings::load().visible_pages,[true,true,true,true,true,true,true,true,true,true,true,true,false,true]);
@@ -7616,7 +7616,7 @@ fn draw_page_management(h:&mut H,events:Vec<egui::Event>){
     let output=std::sync::Arc::new(Mutex::new(None));let capture=output.clone();h.t+=0.02;let time=h.t;
     egui::Context::set_immediate_viewport_renderer(move|ctx,mut viewport|{
         let id=viewport.ids.this;
-        let raw=egui::RawInput{viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(690.0,1500.0))),time:Some(time),events:events.clone(),viewports:std::iter::once((id,egui::ViewportInfo::default())).collect(),..Default::default()};
+        let raw=egui::RawInput{viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(690.0,1900.0))),time:Some(time),events:events.clone(),viewports:std::iter::once((id,egui::ViewportInfo::default())).collect(),..Default::default()};
         *capture.lock().unwrap()=Some(ctx.run(raw,|ctx|(viewport.viewport_ui_cb)(ctx)));
     });
     let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));
@@ -7812,7 +7812,7 @@ fn page_management_resident_switches_follow_their_modules(){
     h.app.settings.show_clock=true;
     h.app.settings.show_battery=true;
     h.app.settings.show_weather=true;
-    h.app.settings.visible_pages=[true;11];
+    h.app.settings.visible_pages=[true;14];
     h.app.settings.show_bluetooth=false;
     h.app.quota.config.compact=true;
     h.app.quota.config.save();
@@ -8087,7 +8087,7 @@ fn old_ten_page_order_gains_the_download_page() {
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("settings.txt"),"visible_pages=1011111111\npage_order=5,2,0,1,3,4,6,7,8,9\n").unwrap();
     let upgraded=crate::model::Settings::load();
-    assert_eq!(upgraded.page_order,[5,2,0,1,3,4,6,7,8,9,10,11],"旧顺序应原样保留，下载页与字幕页接在最后");
+    assert_eq!(upgraded.page_order,[5,2,0,1,3,4,6,7,8,12,13,9,10,11],"旧顺序应原样保留，系统性能与无线设备后移，任务/下载/字幕页接在后面");
     let mut sorted=upgraded.page_order.to_vec();sorted.sort();sorted.dedup();
     assert_eq!(sorted.len(),crate::app::PAGE_NAMES.len(),"迁移后每个页面恰好出现一次");
     assert!(upgraded.page_order.contains(&crate::app::DOWNLOAD_PAGE),"迁移后应包含下载页");
@@ -11804,8 +11804,8 @@ fn ai_task_page_renders_and_maps_to_its_settings_tab(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     assert_eq!(crate::app::PAGE_NAMES[crate::app::TASK_PAGE],"AI 任务");
-    assert_eq!(crate::app::PAGE_SETTINGS_TABS[crate::app::TASK_PAGE],15);
-    assert_eq!(crate::extras::settings_tab_module(15),Some(crate::app::TASK_PAGE));
+    assert_eq!(crate::app::PAGE_SETTINGS_TABS[crate::app::TASK_PAGE],19);
+    assert_eq!(crate::extras::settings_tab_module(19),Some(crate::app::TASK_PAGE));
     assert!(h.app.settings.visible_pages[crate::app::TASK_PAGE],"AI 任务页默认开启");
     // 测试不碰本机真实的会话目录：三个来源全关，扫描直接返回空。
     h.app.settings.task_sources=[false;3];
@@ -11817,7 +11817,7 @@ fn ai_task_page_renders_and_maps_to_its_settings_tab(){
     h.app.task_tick();
     assert!(h.app.task.items().is_empty(),"来源全关时不该产出任务");
     // 设置分页 15 得真能画出来：模块标题与三个来源开关都在。
-    h.app.settings_tab=15;h.app.open_settings();h.ctx.set_embed_viewports(false);
+    h.app.settings_tab=crate::extras::SETTINGS_TAB_TASK;h.app.open_settings();h.ctx.set_embed_viewports(false);
     let output=std::sync::Arc::new(Mutex::new(None));let capture=output.clone();
     egui::Context::set_immediate_viewport_renderer(move|ctx,mut viewport|{
         let id=viewport.ids.this;
@@ -11839,8 +11839,8 @@ fn download_page_renders_and_maps_to_its_settings_tab(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     assert_eq!(crate::app::PAGE_NAMES[crate::app::DOWNLOAD_PAGE],"下载");
-    assert_eq!(crate::app::PAGE_SETTINGS_TABS[crate::app::DOWNLOAD_PAGE],16);
-    assert_eq!(crate::extras::settings_tab_module(16),Some(crate::app::DOWNLOAD_PAGE));
+    assert_eq!(crate::app::PAGE_SETTINGS_TABS[crate::app::DOWNLOAD_PAGE],20);
+    assert_eq!(crate::extras::settings_tab_module(20),Some(crate::app::DOWNLOAD_PAGE));
     assert!(h.app.settings.visible_pages[crate::app::DOWNLOAD_PAGE],"下载页默认开启");
     // 三个来源全关：扫描直接返回空，页面走空状态，不去读本机真实下载记录。
     h.app.settings.download_sources=[false;3];
@@ -11852,7 +11852,7 @@ fn download_page_renders_and_maps_to_its_settings_tab(){
     h.app.download_tick();
     assert!(h.app.download.items().is_empty(),"来源全关时不该产出下载");
     // 设置分页 16 得真能画出来：模块标题、三个来源开关、上岛与删除开关都在。
-    h.app.settings_tab=16;h.app.open_settings();h.ctx.set_embed_viewports(false);
+    h.app.settings_tab=crate::extras::SETTINGS_TAB_DOWNLOAD;h.app.open_settings();h.ctx.set_embed_viewports(false);
     let output=std::sync::Arc::new(Mutex::new(None));let capture=output.clone();
     egui::Context::set_immediate_viewport_renderer(move|ctx,mut viewport|{
         let id=viewport.ids.this;

@@ -4714,9 +4714,9 @@ impl App {
         let current=all_pages.iter().position(|&page|page==self.page).unwrap_or_default();
         let start=current.saturating_sub(max_slots/2).min(all_pages.len().saturating_sub(max_slots));
         let pages=&all_pages[start..(start+max_slots).min(all_pages.len())];
-        let dot_width=|page:usize|self.dots.get(page).map_or(if page==self.page {16.0}else{4.0},|dot|dot.pos);
-        let gap = if shortcuts { 3.0 } else { 4.0 };
-        let dot_scale = if shortcuts { 0.75 } else { 1.0 };
+        let dot_width=|page:usize|self.dots.get(page).map_or(if page==self.page {16.0}else{4.0},|dot|dot.pos).min(if shortcuts {8.0} else {f32::MAX});
+        let gap = if shortcuts { 1.0 } else { 4.0 };
+        let dot_scale = if shortcuts { 0.55 } else { 1.0 };
         let dot_size = 4.0 * dot_scale;
         let dot_y = if shortcuts {
             self.page_height.pos - PAGE_SHORTCUT_ROW_H / 2.0
@@ -4726,8 +4726,8 @@ impl App {
         // 图标和页码点共用底部一行，按可见页面的数量整体居中。
         let dots_width = pages.iter().copied().map(dot_width).sum::<f32>() * dot_scale
             + gap * (pages.len() - 1) as f32;
-        let shortcut_slot = 26.0;
-        let group_gap = 14.0;
+        let shortcut_slot = if shortcuts { 25.0 } else { 26.0 };
+        let group_gap = 6.0;
         let shortcut_width = if shortcuts { shortcut_slot * pages.len() as f32 + group_gap } else { 0.0 };
         let mut x = (PW - dots_width - shortcut_width) / 2.0;
         let mut clicked = None;

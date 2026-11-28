@@ -489,6 +489,8 @@ fn migrate_page_order(order:&[usize],from_upstream:bool)->[usize;14]{
         let page=if from_upstream {match page {9=>12,10=>13,_=>page}} else {page};
         if page<14 && !out.contains(&page) {out.push(page);}
     }
+    let fill:[usize;6]=if from_upstream {[8,12,13,9,10,11]} else {[12,13,99,99,99,99]};
+    for page in fill {if page<14 && !out.contains(&page){out.push(page);}}
     for page in 0..14 {if !out.contains(&page){out.push(page);}}
     out.try_into().expect("14 pages")
 }
@@ -532,7 +534,9 @@ impl Settings {
         let kv=read_kv(&config_dir().join("settings.txt"));
         // 旧分支配置带实时字幕键；据此区分「旧分支 12 页」与「上游 11 页」两套历史页序，
         // 两者长度可能同为 11，仅靠长度无法判断。
-        let branch_layout=kv.iter().any(|(k,_)|k=="caption_enabled");
+        let current_layout=kv.iter().find(|(k,_)|k=="visible_pages").map_or(false,|(_,v)| v.len()>=13);
+        let branch_layout=kv.iter().any(|(k,_)|k=="caption_enabled") && !current_layout
+            && kv.iter().find(|(k,_)|k=="page_order").map_or(true,|(_,v)| v.split(',').count()<=12);
         for (k, v) in kv {
             match k.as_str() {
                 "settings_theme" => s.settings_theme=crate::settings_theme::SettingsTheme::parse(&v),
@@ -566,7 +570,7 @@ impl Settings {
                 "page_order" => {
                     if let Ok(order)=v.split(',').map(str::parse::<usize>).collect::<Result<Vec<_>,_>>() {
                         if (8..=14).contains(&order.len()) && (0..order.len()).all(|page|order.contains(&page)) {
-                            s.page_order=migrate_page_order(&order,!branch_layout);
+                            s.page_order=migrate_page_order(&order,!branch_layout && !current_layout);
                         }
                     }
                 }
@@ -588,9 +592,9 @@ impl Settings {
                 "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics) & 0x1ff,
                 "performance_view" => s.performance_view = crate::performance::View::parse(&v),
                 "visible_pages" if (6..=14).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
-                    let mut flags=[true;14];
+                    let mut flags=Self::default().visible_pages;
                     for (index,value) in v.bytes().enumerate() {
-                        let index=if branch_layout {index}else{match index {9=>12,10=>13,_=>index}};
+                        let index=if branch_layout||current_layout {index}else{match index {9=>12,10=>13,_=>index}};
                         if let Some(enabled)=flags.get_mut(index) { *enabled=value==b'1'; }
                     }
                     s.visible_pages=flags;
@@ -598,7 +602,7 @@ impl Settings {
                 "hidden_settings_pages" if v.len()<=14 && v.bytes().all(|b| b==b'0' || b==b'1') => {
                     let mut flags=[false;14];
                     for (index,value) in v.bytes().enumerate() {
-                        let index=if branch_layout {index}else{match index {9=>12,10=>13,_=>index}};
+                        let index=if branch_layout||current_layout {index}else{match index {9=>12,10=>13,_=>index}};
                         if let Some(hidden)=flags.get_mut(index) { *hidden=value==b'1'; }
                     }
                     s.hidden_settings_pages=flags;

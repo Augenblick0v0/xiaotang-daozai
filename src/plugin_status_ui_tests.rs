@@ -245,7 +245,7 @@ fn plugin_page_order_drag_persists_across_restart_and_visibility() {
     h.app.settings_tab = crate::extras::SETTINGS_TAB_PAGES;
     h.app.open_settings();
 
-    let size = egui::vec2(690.0, 1500.0);
+    let size = egui::vec2(690.0, 1900.0);
     for _ in 0..2 {
         render_settings(&mut h, size, vec![]);
     }
@@ -502,7 +502,7 @@ fn settled(h: &mut H, id: &str, expected: StatusHealth) {
         {
             return;
         }
-        assert!(Instant::now() < deadline, "状态未就绪：{id} / {expected:?}");
+        assert!(Instant::now() < deadline, "状态未就绪：{id} / {expected:?} / 实际 {:?}", h.app.plugins.status_page(id).map(|(_,_,health)|health));
         std::thread::sleep(Duration::from_millis(4));
     }
 }

@@ -1112,6 +1112,7 @@ mod tests {
             bluetooth: None,
             meeting: None,
             unread: None,
+            download: None,
         });
         assert!(!has_pinned(frame(&mut app, 1.1)), "通知弹窗优先显示");
         assert!(app.notice.is_some());
