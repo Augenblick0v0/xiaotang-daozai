@@ -228,7 +228,7 @@ fn reading_age(reading:&BatteryReading)->String {
 }
 
 fn unavailable_note(device:&Device)->&'static str {
-    if device.airpods_target.is_some() {"电量未知"} else {NO_BATTERY_NOTE}
+    if device.airpods_supported {"电量未知"} else {NO_BATTERY_NOTE}
 }
 
 impl App {
@@ -508,58 +508,6 @@ impl App {
 }
 
 impl App {
-    #[cfg(windows)]
-    pub(crate) fn wireless_enhancement_settings(&self,ui:&mut eframe::egui::Ui) {
-        use crate::extras::{setting_row,settings_card,settings_control_row_right,settings_hint,settings_label};
-        use eframe::egui;
-
-        let enhancement=&self.wireless_enhancement;
-        let status=enhancement.status();
-        let mut enabled=status.enabled;
-        let error_id=ui.id().with("wireless-enhancement-error");
-        settings_label(ui,"电量增强");
-        settings_card(ui,|ui|{
-            setting_row(ui,"启用电量增强","读取 AirPods 电量，为兼容接收器补充电量读取",&mut enabled);
-            if enabled!=status.enabled {
-                let ctx=ui.ctx().clone();
-                let viewport=ctx.viewport_id();
-                let download_usb=self.wireless_compat_store().package().is_some();
-                let result=enhancement.set_enabled(enabled,download_usb,move||ctx.request_repaint_of(viewport));
-                if result.is_err() {enabled=status.enabled;}
-                ui.data_mut(|data|data.insert_temp(error_id,result.err()));
-            }
-            if enabled {
-                let current=enhancement.airpods_target();
-                let mut selected=current.as_deref();
-                let mut devices=self.wireless_devices.iter().filter(|device|device.connected)
-                    .filter_map(|device|Some((device.airpods_target.as_deref()?,device.name.as_str()))).peekable();
-                let has_devices=devices.peek().is_some();
-                let label=selected.map_or("未选择",|selected|{
-                    devices.clone().find_map(|(target,name)|(target==selected).then_some(name)).unwrap_or("已选设备未连接")
-                });
-                settings_control_row_right(ui,"AirPods",|ui|{
-                    egui::ComboBox::from_id_salt("airpods-battery-target").selected_text(label).width(180.0).truncate()
-                        .show_ui(ui,|ui|{
-                            ui.selectable_value(&mut selected,None,"未选择");
-                            for (target,name) in devices {
-                                ui.selectable_value(&mut selected,Some(target),name);
-                            }
-                        });
-                });
-                if selected!=current.as_deref() {
-                    let error=enhancement.set_airpods_target(selected).err();
-                    ui.data_mut(|data|data.insert_temp(error_id,error));
-                }
-                if !has_devices {
-                    settings_hint(ui,"连接支持的 AirPods 后可以选择设备");
-                }
-            }
-            if let Some(error)=ui.data(|data|data.get_temp::<Option<String>>(error_id).flatten()) {
-                settings_hint(ui,&error);
-            }
-        });
-    }
-
     /// 无线设备设置中的常驻样式与设备选择。
     pub(crate) fn wireless_resident_settings(&mut self,ui:&mut eframe::egui::Ui) {
         use crate::extras::{settings_control_row_right,settings_segmented,settings_hint};

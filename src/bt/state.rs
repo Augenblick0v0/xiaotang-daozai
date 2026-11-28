@@ -56,11 +56,11 @@ pub struct Device {
     pub reading:Option<BatteryReading>,
     pub charging_only:Option<(bool,Instant)>,
     pub connected:bool,
-    pub airpods_target:Option<String>,
+    pub airpods_supported:bool,
     pub airpods:Option<AirPodsBattery>,
 }
 impl Default for Device {
-    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,reading:None,charging_only:None,connected:true,airpods_target:None,airpods:None}}
+    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,reading:None,charging_only:None,connected:true,airpods_supported:false,airpods:None}}
 }
 impl Device {
     pub fn stale_at(&self,now:Instant)->bool {!self.connected||self.reading.as_ref().is_some_and(|r|now.saturating_duration_since(r.observed)>FRESH_FOR)}

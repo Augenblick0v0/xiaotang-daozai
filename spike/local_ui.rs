@@ -804,6 +804,7 @@ impl LocalPlugins {
         let version = format!("{} v{}", package.manifest.name, package.manifest.version);
         let error_id = ui.id().with("wireless-compat-enable-error");
         let mut toggle = false;
+        let mut enhancement_toggle = false;
         let mut enhancement_update = false;
         let component = enhancement.status();
         let can_start = enabled && wireless_on;
@@ -813,6 +814,13 @@ impl LocalPlugins {
             toggle = plugin_setting_switch_row(
                 ui, WIRELESS_PLUGIN_ID, "启用兼容包", &version, enabled, true,
             );
+            ui.add_enabled_ui(can_start, |ui| {
+                enhancement_toggle = plugin_setting_switch_row(
+                    ui, "wireless-battery-component", "电量增强",
+                    "自动读取已连接的 AirPods 和兼容接收器电量",
+                    can_start && component.enabled, true,
+                );
+            });
             if can_start && component.enabled {
                 if let Some(error) = &component.error {
                     settings_hint(ui, error);
@@ -871,10 +879,20 @@ impl LocalPlugins {
             ui.data_mut(|data| data.insert_temp(error_id, error));
             ui.ctx().request_repaint();
         }
-        if enhancement_update {
+        if enhancement_toggle || enhancement_update {
             let ctx = ui.ctx().clone();
             let viewport = ctx.viewport_id();
-            enhancement.check_update(move || ctx.request_repaint_of(viewport));
+            let wake = move || {
+                ctx.request_repaint_of(viewport);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            };
+            if enhancement_toggle {
+                let error = enhancement.set_enabled(!component.enabled, true, wake).err();
+                ui.data_mut(|data| data.insert_temp(error_id, error));
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            } else {
+                enhancement.check_update(wake);
+            }
             ui.ctx().request_repaint();
         }
     }

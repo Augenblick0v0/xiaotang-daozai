@@ -2044,8 +2044,6 @@ impl App {
                             settings_card(ui,|ui|{
                                 setting_row(ui,"岛上提示","接上电源、充满或电量偏低时提醒",&mut self.settings.bluetooth_battery_notifications);
                             });
-                            #[cfg(windows)]
-                            self.wireless_enhancement_settings(ui);
                         });
                     }
                     #[cfg(feature="sdk-js")]

@@ -1,4 +1,4 @@
-//! 只为用户选中的已配对设备监听电量广播。
+//! 监听已连接且通过 Windows 配对身份核验的 AirPods。
 use super::super::{
     airpods::{self, Batteries, Battery},
     AirPodsBattery, BatteryReading, BatterySource, Device, FRESH_FOR,
@@ -24,7 +24,7 @@ use windows::{
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Selected {
+struct PairedAirPods {
     key: String,
     session: u64,
     model: u16,
@@ -32,32 +32,20 @@ struct Selected {
     ble_ids: Vec<String>,
 }
 
-impl Selected {
-    fn from_targets(
-        key: &str,
-        targets: &[Target],
-        configured: Option<&str>,
-    ) -> Option<(String, Self)> {
-        let apple = targets
-            .iter()
-            .filter(|target| target.key == key && target.endpoint.airpods_model.is_some());
-        // 列表键由最先发现的端点决定，配对偏好独立保存经典地址或 Windows 容器。
+impl PairedAirPods {
+    fn from_targets(key: &str, targets: &[Target]) -> Option<Self> {
+        let apple = targets.iter().filter(|target| {
+            target.key == key
+                && target.endpoint.airpods_model.is_some()
+                && target.endpoint.paired_address_type.is_some()
+        });
+        // 优先使用已验证的经典端点。跨端点关联还需 Windows 设备容器一致。
         let classic = apple.clone().find(|target| {
             !target.endpoint.ble
                 && target.endpoint.address.is_some()
                 && target.endpoint.paired_address_type == Some(BluetoothAddressType::Public)
         });
-        let selected = classic.or_else(|| {
-            apple
-                .filter(|target| target.endpoint.container.is_some())
-                .min_by_key(|target| target.endpoint.ble)
-        })?;
-        let container = selected
-            .endpoint
-            .container
-            .as_ref()
-            .filter(|id| !id.is_empty())
-            .map(|id| format!("container:{}", id.to_ascii_uppercase()));
+        let selected = classic.or_else(|| apple.min_by_key(|target| target.endpoint.ble))?;
         let model = selected.endpoint.airpods_model?;
         let mut addresses = Vec::new();
         let mut ble_ids = Vec::new();
@@ -102,95 +90,107 @@ impl Selected {
         addresses.dedup();
         ble_ids.sort_unstable();
         ble_ids.dedup();
-        if addresses.is_empty() && ble_ids.is_empty() {
-            return None;
-        }
-        let saved = configured.filter(|value| {
-            container
-                .as_ref()
-                .is_some_and(|id| id.eq_ignore_ascii_case(value))
-                || value
-                    .strip_prefix("mac:")
-                    .filter(|mac| mac.len() == 12)
-                    .and_then(|mac| u64::from_str_radix(mac, 16).ok())
-                    .is_some_and(|mac| addresses.contains(&(mac, BluetoothAddressType::Public)))
-        });
-        let setting_id = saved
-            .map(str::to_owned)
-            .or_else(|| {
-                classic
-                    .and_then(|target| target.endpoint.address.as_ref())
-                    .map(|mac| format!("mac:{mac}"))
-            })
-            .or(container)?;
-        Some((
-            setting_id,
-            Self {
-                key: key.to_owned(),
-                session: selected.session,
-                model,
-                addresses,
-                ble_ids,
-            },
-        ))
-    }
-
-    fn read(
-        &self,
-        args: &BluetoothLEAdvertisementReceivedEventArgs,
-    ) -> Option<(Observation, bool)> {
-        // Windows 10 旧版可能不给出地址类型，无法确认时保留未知电量。
-        let address = args.BluetoothAddress().ok()?;
-        let kind = args.BluetoothAddressType().ok()?;
-        let matched = self.addresses.contains(&(address, kind));
-        if !matched && (self.ble_ids.is_empty() || !is_resolvable_address(address, kind)) {
-            return None;
-        }
-        let data = args.Advertisement().ok()?.ManufacturerData().ok()?;
-        for section in data {
-            if section.CompanyId().ok() != Some(airpods::APPLE_COMPANY_ID) {
-                continue;
-            }
-            let buffer = section.Data().ok()?;
-            let length = buffer.Length().ok()? as usize;
-            let mut bytes = [0; 64];
-            let bytes = bytes.get_mut(..length)?;
-            DataReader::FromBuffer(&buffer)
-                .ok()?
-                .ReadBytes(bytes)
-                .ok()?;
-            if let Some(message) =
-                airpods::parse(bytes).filter(|message| same_model(self.model, message.model))
-            {
-                return Some((
-                    Observation {
-                        address,
-                        batteries: message.batteries,
-                        observed: Instant::now(),
-                    },
-                    matched,
-                ));
-            }
-        }
-        None
-    }
-
-    fn accepts_resolution(&self, operation: &IAsyncOperation<BluetoothLEDevice>) -> bool {
-        let Ok(device) = operation.GetResults() else {
-            return false;
-        };
-        let paired_id = (|| {
-            let info = device.DeviceInformation().ok()?;
-            info.Pairing().ok()?.IsPaired().ok()?.then_some(())?;
-            Some(info.Id().ok()?.to_string())
-        })();
-        let _ = device.Close();
-        paired_id.is_some_and(|id| {
-            self.ble_ids
-                .iter()
-                .any(|known| id.eq_ignore_ascii_case(known))
+        (!addresses.is_empty() || !ble_ids.is_empty()).then(|| Self {
+            key: key.to_owned(),
+            session: selected.session,
+            model,
+            addresses,
+            ble_ids,
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Known(usize),
+    Resolve,
+}
+
+fn address_route(
+    groups: &[PairedAirPods],
+    address: u64,
+    kind: BluetoothAddressType,
+) -> Option<Route> {
+    let mut matching = groups
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| group.addresses.contains(&(address, kind)));
+    match (matching.next(), matching.next()) {
+        (Some((index, _)), None) => Some(Route::Known(index)),
+        (None, None)
+            if is_resolvable_address(address, kind)
+                && groups.iter().any(|group| !group.ble_ids.is_empty()) =>
+        {
+            Some(Route::Resolve)
+        }
+        _ => None,
+    }
+}
+
+fn resolved_group(groups: &[PairedAirPods], paired_id: &str, model: u16) -> Option<usize> {
+    let mut matching = groups.iter().enumerate().filter(|(_, group)| {
+        group
+            .ble_ids
+            .iter()
+            .any(|known| paired_id.eq_ignore_ascii_case(known))
+    });
+    let (index, group) = matching.next()?;
+    (matching.next().is_none() && same_model(group.model, model)).then_some(index)
+}
+
+fn read_advertisement(
+    groups: &[PairedAirPods],
+    args: &BluetoothLEAdvertisementReceivedEventArgs,
+) -> Option<(Observation, Route)> {
+    // Windows 10 旧版可能不给出地址类型，无法确认时保留未知电量。
+    let address = args.BluetoothAddress().ok()?;
+    let route = address_route(groups, address, args.BluetoothAddressType().ok()?)?;
+    let data = args.Advertisement().ok()?.ManufacturerData().ok()?;
+    for section in data {
+        if section.CompanyId().ok() != Some(airpods::APPLE_COMPANY_ID) {
+            continue;
+        }
+        let buffer = section.Data().ok()?;
+        let length = buffer.Length().ok()? as usize;
+        let mut bytes = [0; 64];
+        let bytes = bytes.get_mut(..length)?;
+        DataReader::FromBuffer(&buffer)
+            .ok()?
+            .ReadBytes(bytes)
+            .ok()?;
+        let Some(message) = airpods::parse(bytes) else {
+            continue;
+        };
+        let model_matches = match route {
+            Route::Known(index) => same_model(groups[index].model, message.model),
+            Route::Resolve => groups
+                .iter()
+                .any(|group| !group.ble_ids.is_empty() && same_model(group.model, message.model)),
+        };
+        if model_matches {
+            return Some((
+                Observation {
+                    address,
+                    model: message.model,
+                    batteries: message.batteries,
+                    observed: Instant::now(),
+                },
+                route,
+            ));
+        }
+    }
+    None
+}
+
+fn resolved_paired_id(operation: &IAsyncOperation<BluetoothLEDevice>) -> Option<String> {
+    let device = operation.GetResults().ok()?;
+    let paired_id = (|| {
+        let info = device.DeviceInformation().ok()?;
+        info.Pairing().ok()?.IsPaired().ok()?.then_some(())?;
+        Some(info.Id().ok()?.to_string())
+    })();
+    let _ = device.Close();
+    paired_id
 }
 
 fn same_model(first: u16, second: u16) -> bool {
@@ -210,27 +210,30 @@ fn is_resolvable_address(address: u64, kind: BluetoothAddressType) -> bool {
 #[derive(Clone, Copy)]
 struct Observation {
     address: u64,
+    model: u16,
     batteries: Batteries,
     observed: Instant,
 }
 
-#[derive(Default)]
 struct Inbox {
-    matched: Option<Observation>,
+    matched: Vec<Option<Observation>>,
     unresolved: Option<Observation>,
 }
 
 impl Inbox {
-    fn record(&mut self, observation: Observation, matched: bool) {
+    fn record(&mut self, observation: Observation, route: Route) {
         // 未识别广播不会覆盖已经确认归属的读数。
-        let slot = if matched {
-            &mut self.matched
-        } else {
-            &mut self.unresolved
+        let slot = match route {
+            Route::Known(index) => &mut self.matched[index],
+            Route::Resolve => &mut self.unresolved,
         };
-        if slot.is_none_or(|previous| observation.observed >= previous.observed) {
-            *slot = Some(observation);
-        }
+        record_latest(slot, observation);
+    }
+}
+
+fn record_latest(slot: &mut Option<Observation>, observation: Observation) {
+    if slot.is_none_or(|previous| observation.observed >= previous.observed) {
+        *slot = Some(observation);
     }
 }
 
@@ -241,19 +244,24 @@ struct Watcher {
 }
 
 impl Watcher {
-    fn start(selected: Selected) -> windows::core::Result<Self> {
+    fn start(groups: Vec<PairedAirPods>) -> windows::core::Result<Self> {
         let native = BluetoothLEAdvertisementWatcher::new()?;
         native.SetScanningMode(BluetoothLEScanningMode::Passive)?;
-        let latest = Arc::new(Mutex::new(Inbox::default()));
+        let latest = Arc::new(Mutex::new(Inbox {
+            matched: vec![None; groups.len()],
+            unresolved: None,
+        }));
         let inbox = latest.clone();
         let handler = TypedEventHandler::<
             BluetoothLEAdvertisementWatcher,
             BluetoothLEAdvertisementReceivedEventArgs,
         >::new(move |_, args| {
-            if let Some((observation, matched)) = args.as_ref().and_then(|args| selected.read(args))
+            if let Some((observation, route)) = args
+                .as_ref()
+                .and_then(|args| read_advertisement(&groups, args))
             {
                 if let Ok(mut pending) = inbox.lock() {
-                    pending.record(observation, matched);
+                    pending.record(observation, route);
                 }
             }
             Ok(())
@@ -297,10 +305,10 @@ struct Resolver {
 impl Resolver {
     fn update(
         &mut self,
-        selected: &Selected,
+        groups: &[PairedAirPods],
         unresolved: Option<Observation>,
         now: Instant,
-    ) -> Option<Observation> {
+    ) -> Option<(usize, Observation)> {
         let mut accepted = None;
         if let Some(pending) = &self.pending {
             let status = pending.operation.Status().ok();
@@ -309,10 +317,12 @@ impl Resolver {
             {
                 return None;
             }
-            if status == Some(AsyncStatus::Completed)
-                && selected.accepts_resolution(&pending.operation)
-            {
-                accepted = Some(pending.observation);
+            if status == Some(AsyncStatus::Completed) {
+                let observation = pending.observation;
+                accepted = resolved_paired_id(&pending.operation).and_then(|paired_id| {
+                    resolved_group(groups, &paired_id, observation.model)
+                        .map(|index| (index, observation))
+                });
             }
             self.pending = None;
         }
@@ -344,81 +354,81 @@ impl Resolver {
 
 #[derive(Default)]
 pub(super) struct Monitor {
-    selected: Option<Selected>,
+    groups: Vec<PairedAirPods>,
     watcher: Option<Watcher>,
     retry_after: Option<Instant>,
-    reading: Option<Observation>,
+    readings: Vec<Option<Observation>>,
     resolver: Resolver,
 }
 
 impl Monitor {
     pub(super) fn update(
         &mut self,
-        configured: Option<&str>,
+        enabled: bool,
         targets: &[Target],
         devices: &mut [Device],
         stop: &AtomicBool,
         now: Instant,
     ) {
-        let mut selected = None;
-        let mut matched = 0;
-        for device in devices.iter_mut().filter(|device| device.connected) {
-            device.airpods_target = Selected::from_targets(&device.id, targets, configured).map(
-                |(setting_id, group)| {
-                    if configured == Some(setting_id.as_str()) {
-                        matched += 1;
-                        selected = Some(group);
-                    }
-                    setting_id
-                },
-            );
+        let enabled = enabled && !stop.load(Ordering::Relaxed);
+        let mut groups = Vec::new();
+        for device in devices.iter_mut() {
+            let group = (enabled && device.connected)
+                .then(|| PairedAirPods::from_targets(&device.id, targets))
+                .flatten();
+            device.airpods_supported = group.is_some();
+            groups.extend(group);
         }
-        if matched != 1 || stop.load(Ordering::Relaxed) {
-            selected = None;
-        }
-        if self.selected != selected {
+        if self.groups != groups {
             *self = Self {
-                selected,
+                readings: vec![None; groups.len()],
+                groups,
                 ..Self::default()
             };
         }
-        let Some(selected) = &self.selected else {
+        if self.groups.is_empty() {
             return;
-        };
+        }
         if self.watcher.as_ref().is_some_and(|watcher| {
             watcher.native.Status().ok() != Some(BluetoothLEAdvertisementWatcherStatus::Started)
         }) {
             self.watcher = None;
             self.resolver = Resolver::default();
-            self.reading = None;
+            self.readings.fill(None);
         }
         if self.watcher.is_none()
             && self
                 .retry_after
                 .is_none_or(|retry_after| now >= retry_after)
         {
-            self.watcher = Watcher::start(selected.clone()).ok();
+            self.watcher = Watcher::start(self.groups.clone()).ok();
             self.retry_after = Some(now + Duration::from_secs(10));
         }
-        let inbox = self
-            .watcher
-            .as_ref()
-            .and_then(|watcher| {
-                let mut inbox = watcher.latest.lock().ok()?;
-                Some(std::mem::take(&mut *inbox))
-            })
-            .unwrap_or_default();
-        let resolved = self.resolver.update(selected, inbox.unresolved, now);
-        self.reading = [self.reading, inbox.matched, resolved]
-            .into_iter()
-            .flatten()
-            .filter(|sample| now.saturating_duration_since(sample.observed) <= FRESH_FOR)
-            .max_by_key(|sample| sample.observed);
-        if let Some(device) = devices
-            .iter_mut()
-            .find(|device| device.connected && device.id == selected.key)
-        {
-            device.airpods = self.reading.map(battery_snapshot);
+        let unresolved = self.watcher.as_ref().and_then(|watcher| {
+            let mut inbox = watcher.latest.lock().ok()?;
+            for (reading, matched) in self.readings.iter_mut().zip(&mut inbox.matched) {
+                if let Some(observation) = matched.take() {
+                    record_latest(reading, observation);
+                }
+            }
+            inbox.unresolved.take()
+        });
+        if let Some((index, observation)) = self.resolver.update(&self.groups, unresolved, now) {
+            record_latest(&mut self.readings[index], observation);
+        }
+        for (group, reading) in self.groups.iter().zip(&mut self.readings) {
+            if reading
+                .is_some_and(|sample| now.saturating_duration_since(sample.observed) > FRESH_FOR)
+            {
+                *reading = None;
+            }
+            let Some(device) = devices
+                .iter_mut()
+                .find(|device| device.connected && device.id == group.key)
+            else {
+                continue;
+            };
+            device.airpods = reading.map(battery_snapshot);
             if let Some(reading) = device.airpods.as_ref().and_then(summary) {
                 if device.reading.as_ref().is_none_or(|reading| {
                     now.saturating_duration_since(reading.observed) > FRESH_FOR
@@ -464,10 +474,7 @@ fn summary(reading: &AirPodsBattery) -> Option<&BatteryReading> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{
-        state::{Endpoint, State},
-        DeviceKind,
-    };
+    use super::super::super::{state::Endpoint, DeviceKind};
     use super::*;
 
     fn target(id: &str, address: &str, container: &str, model: Option<u16>, ble: bool) -> Target {
@@ -498,8 +505,8 @@ mod tests {
         let other = target("other-le", "4123456789AC", "different", None, true);
         let mut unpaired = target("unpaired", "4123456789AD", "same", None, true);
         unpaired.endpoint.paired_address_type = None;
-        let (_, selected) =
-            Selected::from_targets("selected", &[classic, ble, other, unpaired], None).unwrap();
+        let selected =
+            PairedAirPods::from_targets("selected", &[classic, ble, other, unpaired]).unwrap();
         assert_eq!(
             selected.addresses,
             [
@@ -508,43 +515,46 @@ mod tests {
             ]
         );
         assert_eq!(selected.ble_ids, ["paired-le"]);
-        assert!(Selected::from_targets("not-selected", &[], None).is_none());
+        assert!(PairedAirPods::from_targets("not-selected", &[]).is_none());
     }
 
     #[test]
-    fn airpods_monitor_saved_selection_survives_a_different_endpoint_discovery_order() {
-        let classic = target("classic", "123456789ABC", "same", Some(0x2024), false).endpoint;
-        let ble = target("paired-le", "4123456789AB", "same", Some(0x2024), true).endpoint;
-        let now = Instant::now();
-        let mut state = State::default();
-        state.discover(vec![ble.clone()], now);
-        let targets = state.targets();
-        let transient = targets[0].key.clone();
-        let (fallback, _) = Selected::from_targets(&transient, &targets, Some(&transient)).unwrap();
-        assert_eq!(fallback, "container:SAME");
-
-        let endpoints = vec![classic, ble];
-        state.discover(endpoints.clone(), now);
-        let (saved, _) = Selected::from_targets(&transient, &state.targets(), None).unwrap();
-        assert_eq!(saved, "mac:123456789ABC");
-
-        let mut restarted = State::default();
-        restarted.discover(endpoints, now);
-        let targets = restarted.targets();
-        let key = &targets[0].key;
-        assert_ne!(key, &transient);
+    fn airpods_monitor_routes_two_paired_sets_without_accepting_a_nearby_set() {
+        let left = target("left", "123456789ABC", "left", Some(0x2024), false);
+        let mut right = target("right", "123456789ABD", "right", Some(0x2024), false);
+        right.key = "right".into();
+        let mut left_ble = target("left-le", "4123456789AB", "left", None, true);
+        left_ble.key = left.key.clone();
+        let mut right_ble = target("right-le", "4123456789AC", "right", None, true);
+        right_ble.key = right.key.clone();
+        let mut groups = [
+            PairedAirPods::from_targets("selected", &[left, left_ble]).unwrap(),
+            PairedAirPods::from_targets("right", &[right, right_ble]).unwrap(),
+        ];
+        let public = BluetoothAddressType::Public;
         assert_eq!(
-            Selected::from_targets(key, &targets, Some(&saved))
-                .unwrap()
-                .0,
-            saved
+            address_route(&groups, 0x123456789ABC, public),
+            Some(Route::Known(0))
         );
         assert_eq!(
-            Selected::from_targets(key, &targets, Some(&fallback))
-                .unwrap()
-                .0,
-            fallback
+            address_route(&groups, 0x123456789ABD, public),
+            Some(Route::Known(1))
         );
+        assert_eq!(address_route(&groups, 0x123456789ABE, public), None);
+        assert_eq!(address_route(&groups, 0x4123456789AB, public), None);
+        assert_eq!(
+            address_route(&groups, 0x4123456789AD, BluetoothAddressType::Random),
+            Some(Route::Resolve)
+        );
+        assert_eq!(resolved_group(&groups, "LEFT-LE", 0x2024), Some(0));
+        assert_eq!(resolved_group(&groups, "right-le", 0x2024), Some(1));
+        assert_eq!(resolved_group(&groups, "nearby-le", 0x2024), None);
+        assert_eq!(resolved_group(&groups, "left-le", 0x2014), None);
+
+        groups[1].addresses.push((0x123456789ABC, public));
+        groups[1].ble_ids.push("left-le".into());
+        assert_eq!(address_route(&groups, 0x123456789ABC, public), None);
+        assert_eq!(resolved_group(&groups, "left-le", 0x2024), None);
     }
 
     #[test]
@@ -571,6 +581,7 @@ mod tests {
     fn airpods_monitor_reports_available_parts_and_excludes_case_from_summary() {
         let sample = Observation {
             address: 0x123456789ABC,
+            model: 0x2024,
             batteries: Batteries {
                 case: Some(Battery {
                     percent: 20,

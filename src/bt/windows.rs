@@ -217,14 +217,14 @@ pub(super) fn run(tx:SyncSender<Vec<super::Device>>,stop:Arc<AtomicBool>,store:c
     }).ok();
     let mut state=State::default();let mut nodes=vec![];let mut schedule=PollSchedule::default();
     let mut airpods=airpods_monitor::Monitor::default();
-    let component=store.component();
+    let airpods_enabled=||airpods_active.load(Ordering::Relaxed)&&store.airpods_enabled();
     let mut published_airpods=false;
     while !stop.load(Ordering::Relaxed){
         let now=Instant::now();
         let due=schedule.due(now);
         let mut fresh_nodes=if due {pnp_nodes()}else{None};
         if let Some(found)=&fresh_nodes {nodes=found.clone();}
-        let enhanced=airpods_active.load(Ordering::Relaxed)&&component.is_some_and(|component|component.status().enabled);
+        let enhanced=airpods_enabled();
         if let Some(found)=discover(&state.targets(),&nodes,&stop,enhanced){
             state.discover(found,now);let targets=state.targets();
             let ids:Vec<_>=targets.iter().map(|t|(t.endpoint.id.clone(),t.session)).collect();
@@ -240,8 +240,7 @@ pub(super) fn run(tx:SyncSender<Vec<super::Device>>,stop:Arc<AtomicBool>,store:c
             while let Ok(reading)=readings.try_recv(){state.ingest(reading);}
             let now=Instant::now();
             let mut devices=state.devices(now);
-            let chosen=component.filter(|_|enhanced&&airpods_active.load(Ordering::Relaxed)).and_then(|component|component.enabled_airpods_target());
-            airpods.update(chosen.as_deref(),&targets,&mut devices,&stop,now);
+            airpods.update(enhanced&&airpods_enabled(),&targets,&mut devices,&stop,now);
             let has_airpods=devices.iter().any(|device|device.airpods.is_some());
             match tx.try_send(devices) {
                 Ok(())=>published_airpods=has_airpods,
@@ -250,7 +249,7 @@ pub(super) fn run(tx:SyncSender<Vec<super::Device>>,stop:Arc<AtomicBool>,store:c
             }
         } else {
             let now=Instant::now();
-            airpods.update(None,&[],&mut [],&stop,now);
+            airpods.update(false,&[],&mut [],&stop,now);
             // 保留最近一次连接态，枚举失败时也要撤掉已经停止采集的增强读数。
             if published_airpods {
                 match tx.try_send(state.devices(now)) {
