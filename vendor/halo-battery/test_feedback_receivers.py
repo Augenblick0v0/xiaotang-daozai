@@ -22,12 +22,16 @@ def report(hex_prefix, size):
 
 
 def row(provider, path=b"control", **changes):
-    string_key, expected_string = provider.identity_string
-    return {
+    metadata = {
         "path": path, "vendor_id": provider.receiver[0], "product_id": provider.receiver[1],
-        "interface_number": provider.interfaces[0], "usage_page": provider.usage[0],
-        "usage": provider.usage[1], string_key: expected_string.upper(), **changes,
+        "interface_number": provider.interfaces[0] if provider.interfaces else 1,
+        "usage_page": (provider.usage or (0xFF00, 1))[0], "usage": (provider.usage or (0xFF00, 1))[1],
     }
+    if identity := provider.identity_string:
+        metadata[identity[0]] = identity[1].upper()
+    if proof := getattr(provider, "report_proof", None):
+        metadata[proof] = True
+    return {**metadata, **changes}
 
 
 class FakeDevice:
@@ -157,6 +161,268 @@ class FeedbackReceiversTests(unittest.TestCase):
         device = FakeDevice((0, 0, 65), [b""] * 3 + [valid])
         self.assertEqual(self.poll(EK87, device, row(EK87)), [])
         self.assertEqual(len(device.writes), 3)
+
+    def test_ipi_qi_pro_checks_online_and_reads_only_matching_battery_response(self):
+        provider = readers.IpiQiProProvider
+
+        def frame(prefix):
+            body = report(prefix, 16)
+            return body + bytes(((0x55 - sum(body)) & 0xFF,))
+
+        online_request = frame("08 03")
+        power_request = frame("08 04")
+        asleep = FakeDevice((17, 17, 0), [online_request])
+        self.assertEqual(self.poll(provider, asleep, row(provider)), [])
+        self.assertEqual(asleep.writes, [("output", online_request)])
+
+        level = frame("08 04 00 00 00 00 53 01 0F B4")
+        device = FakeDevice((17, 17, 0), [
+            online_request, frame("08 03 00 00 00 00 01 00 02 03"),
+            power_request, frame("08 04 01 00 00 00 53 01 0F B4"),
+            level[:-1] + bytes((level[-1] ^ 1,)), level,
+        ])
+        status, = self.poll(provider, device, row(provider),
+                            row(provider, b"feature-only", usage_page=0xFF04))
+        self.assertEqual((status.level, status.charging, status.charging_known), (83, True, True))
+        self.assertEqual(device.writes, [("output", online_request), ("output", power_request)])
+        self.assertEqual(device.opened, [b"control"])
+
+    def test_dragonfly_se_rejects_echo_and_wired_report_and_never_infers_charging(self):
+        provider = readers.VgnDragonfly3SeProvider
+        request = report("00 55 30", 65)
+        device = FakeDevice((65, 65, 0), [
+            request[1:],
+            report("AA 30 A5 2E 0A 00 00 00 4A 01", 64),
+            report("AA 30 A5 2E 0A 00 00 00 65 00", 64),
+            report("AA 30 A5 2E 0A 00 00 00 4A 00", 64),
+        ])
+        status, = self.poll(provider, device, row(provider), row(DRAGONFLY, b"pro"))
+        self.assertEqual((status.level, status.charging_known), (74, False))
+        self.assertEqual(device.writes, [("output", request)])
+
+    def test_apex5_displays_battery_tiers_and_charging_sentinel(self):
+        provider = readers.FlydigiApex5Provider
+        motion = report("04 5A A5 EF", 32)
+        for raw, expected in (("05", (100, False, "about 100%")),
+                              ("04", (80, False, "about 80%")),
+                              ("16", (None, True, ""))):
+            with self.subTest(raw=raw):
+                device = FakeDevice((32, 32, 0), [motion] * 20 + [
+                    report("04 5A A5 01 02 00 80 02 00 00 00 00 04", 32),
+                    report("04 5A A5 01 01 00 82 02 00 00 00 00 04", 32),
+                    report("04 5A A5 01 01 00 80 02 00 00 00 00 06", 32),
+                    report(f"04 5A A5 01 01 00 80 02 00 00 00 00 {raw}", 32),
+                ], pending=[motion] * 20)
+                status, = self.poll(provider, device, row(provider),
+                                    row(provider, b"dock", usage_page=0xFFEE))
+                self.assertEqual((status.level, status.charging, status.approx), expected)
+                self.assertEqual(device.opened, [b"control"])
+                self.assertEqual(device.writes, [("output", report("03 5A A5 01 02 03", 32))])
+
+    def test_delta_ii_reads_battery_and_charging_separately(self):
+        provider = readers.RogDeltaIiProvider
+        offline = report("CC 12 07 00 00 FF AA", 64)
+        level = report("CC 12 07 00 00 05 4F 1E 01 00", 64)
+        for charge_reply, expected in ((report("CC 12 08 00 00 01", 64), (True, True)),
+                                       (report("CC 12 08 00 00 00", 64), (False, True)),
+                                       (report("CC 12 08 00 00 FF AA", 64), (False, False))):
+            with self.subTest(charge_reply=charge_reply):
+                device = FakeDevice((64, 64, 0), [level, charge_reply])
+                status, = self.poll(provider, device, row(provider))
+                self.assertEqual(status.level, 79)
+                self.assertEqual((status.charging, status.charging_known), expected)
+                self.assertEqual(device.writes, [("output", report("CC 12 07", 64)),
+                                                 ("output", report("CC 12 08", 64))])
+        device = FakeDevice((64, 64, 0), [offline])
+        self.assertEqual(self.poll(provider, device, row(provider)), [])
+        self.assertEqual(len(device.writes), 1)
+
+    def test_xiaomi_mouse_uses_unnumbered_reports_and_rejects_sleep(self):
+        reader = readers.XiaomiMouse4ProProvider
+        device = FakeDevice((33, 33, 0), [
+            report("00 16 02 01 00", 32),
+            report("00 16 01 01 64", 32),
+            report("00 16 02 01 55", 32),
+        ])
+        status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging_known), (85, False))
+        self.assertEqual(device.writes, [("output", report("00 00 16", 33))])
+
+    def test_cetra_uses_lower_earbud_reading_and_ignores_case_capacity(self):
+        reader = readers.RogCetraSpeedNovaProvider
+        device = FakeDevice((64, 64, 0), [
+            report("CC 12 07 00 00 FF AA", 64),
+            report("CC 12 07 00 00 05 50 42 11", 64),
+            report("CC 12 08 00 00 02", 64),
+        ])
+        status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging, status.charging_known), (66, True, True))
+        self.assertEqual(device.writes, [("output", report("CC 12 07", 64)),
+                                         ("output", report("CC 12 08", 64))])
+
+    def test_atk_headset_checks_input_length_and_rejects_disconnected(self):
+        reader = readers.AtkN9V2UltraProvider
+        device = FakeDevice((22, 64, 0), [
+            report("55 65 64 1A", 22), report("55 65 4A 03", 64), report("55 65 49 03", 22),
+        ])
+        status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging), (73, True))
+        self.assertEqual(device.writes, [("output", report("55 65 01", 64))])
+
+    def test_s9_pro_uses_feature_reply_with_ack_and_charging_bit(self):
+        reader = readers.EweadnS9ProProvider
+        request = report("03 20 50 00 00 4F 81", 64)
+        for reply, expected in ((report("03 50 00 00 00 01 C9", 16), (73, True)),
+                                (report("03 50 00 07 00 01 49", 64), (73, False)),
+                                (report("03 50 01 07 00 01 49", 64), None),
+                                (request, None)):
+            with self.subTest(reply=reply):
+                device = FakeDevice((0, 0, 64), [reply])
+                with patch.object(readers.time, "sleep"):
+                    statuses = self.poll(reader, device, row(reader, usage_page=0xFF06, usage=1))
+                self.assertEqual([(s.level, s.charging) for s in statuses], [expected] if expected else [])
+                self.assertEqual(device.writes, [("feature", request)])
+                self.assertEqual(device.reads, [("feature", 3, 64)])
+
+    def test_stinger_core_rejects_offline_receiver_and_estimates_voltage(self):
+        reader = readers.HyperXStingerCoreProvider
+        request = report("FF 07 00 FD 04 00 00 02 82 03 05 29 0F 00 00 03 68 10 00 00", 32)
+        offline = FakeDevice((0, 0, 32), [report("FF 05", 32)])
+        with patch.object(readers.time, "sleep"):
+            self.assertEqual(self.poll(reader, offline, row(reader)), [])
+        self.assertEqual(offline.writes, [("feature", request)])
+        device = FakeDevice((0, 0, 32), [
+            request, report("FF 01 00", 32),
+            report("FF 05 00 00 00 00 00 00 00 00 00 01", 32),
+            report("FF 12 05 00 00 00 00 00 00 03 00 FF FF", 32),
+            report("FF 12 05 00 00 00 00 00 00 03 00 42 0F", 32),
+        ])
+        with patch.object(readers.time, "sleep"):
+            status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging, status.approx), (70, False, "about 70%"))
+        self.assertEqual(device.writes, [("feature", request),
+                                         ("feature", report("FF 07 00 FD 04 0C F1 02 01 04 F0 0C", 32))])
+
+    def test_vgn_s99_reads_only_the_s99_on_its_shared_receiver_id(self):
+        reader = readers.VgnS99Provider
+        request = report("04 00 00 1A 06", 64)
+        device = FakeDevice((64, 64, 0), [request, report("04 00 00 1A 06 00 00 00 5D", 64)])
+        other = row(reader, b"other-keyboard", product_string="VGN N75 PRO 2.4G Dongle")
+        status, = self.poll(reader, device, other, row(reader))
+        self.assertEqual((status.level, status.charging_known), (93, False))
+        self.assertEqual(device.opened, [b"control"])
+        self.assertEqual(device.writes, [("output", request)])
+
+    def test_k7_ultra_requires_two_matching_short_report_replies(self):
+        reader = readers.MchoseK7UltraProvider
+        request = bytes.fromhex("11 F9") + bytes((0xFF,)) * 19
+        body = bytes.fromhex("37 38 18 40 05 00 00 00 09 56 01")
+        reply = bytes.fromhex("11 F9") + bytes(value ^ 0xFF for value in body) + bytes(8)
+        device = FakeDevice((0, 0, 21), [reply, request, reply, reply])
+        wrong_product = row(reader, b"other", product_string="MCHOSE K7 V2 Ultra+")
+        with patch.object(readers.time, "sleep"):
+            status, = self.poll(reader, device, wrong_product, row(reader))
+        self.assertEqual((status.level, status.charging), (86, True))
+        self.assertEqual(device.writes, [("feature", request)] * 4)
+        self.assertEqual(device.opened, [b"control"])
+
+    def test_in9_nearlink_keeps_a_read_only_handle_and_ignores_transition_zero(self):
+        provider = readers.InphicIn9NearlinkProvider
+        device = FakeDevice((64, 0, 0))
+        opened = []
+        device.open_path = lambda path, *, read_only=False: opened.append((path, read_only))
+        metadata = {
+            "path": b"control", "vendor_id": 0x7768, "product_id": 0x642C,
+            "interface_number": 1, "usage_page": 0xFFB2, "usage": 1,
+            "inphic_in9_report_verified": True,
+        }
+        rows = [dict(metadata, inphic_in9_report_verified=False)]
+        hid = SimpleNamespace(enumerate=lambda *_: rows, device=lambda: device)
+        reader = provider(None)
+        with patch.object(readers, "hid", hid), patch.object(readers.time, "monotonic", return_value=45):
+            self.assertEqual(reader.poll(), [])
+            self.assertEqual(opened, [])
+            rows[0] = metadata
+            self.assertEqual(reader.poll(), [])
+            device.pending.extend([
+                report("06 FA 03 00 00 03 5A 00", 64),
+                report("06 FA 03 00 00 03 00 00", 64),
+                report("06 00 03 00 00 03 64 00", 64),
+            ])
+            status, = reader.poll()
+            self.assertEqual((status.level, status.charging_known), (90, False))
+            self.assertEqual(status.ui_params["daozai_observed"], 45)
+        with patch.object(readers, "hid", hid), patch.object(readers.time, "monotonic", return_value=70):
+            cached, = reader.poll()
+            self.assertEqual(cached.ui_params["daozai_observed"], 45)
+            rows.append(dict(metadata, path=b"duplicate"))
+            self.assertEqual(reader.poll(), [])
+        self.assertEqual(opened, [(b"control", True)])
+        self.assertEqual(device.writes, [])
+        self.assertEqual(device.closed, 1)
+
+    def test_aula_f87_pro_v2d_checks_exact_sonix_identity_and_status_page(self):
+        provider = readers.AulaF87ProV2DProvider
+        status_page = bytearray(report("55 10 18 00", 32))
+        status_page[25] = 82
+        other_page = status_page.copy()
+        other_page[3] = 0x18
+        asleep = status_page.copy()
+        asleep[25] = 0
+        device = FakeDevice((33, 33, 0), [other_page, asleep, status_page])
+        sibling = row(provider, b"sibling", product_string="2.4G Dongle")
+        status, = self.poll(provider, device, sibling, row(provider))
+        self.assertEqual((status.level, status.kind, status.charging_known), (82, "keyboard", False))
+        self.assertEqual(device.opened, [b"control"])
+        self.assertEqual(device.writes, [("output", report("00 AA 10 18 00", 33))])
+
+    def test_v87_pro_v2_uses_the_descriptors_report_id_and_read_battery_command(self):
+        provider = readers.VgnV87ProV2Provider
+        metadata = row(provider, vgn_v87_pro_v2_report_id=9)
+        request = report("09 87 00 00 01", 63) + b"\x6E"
+        device = FakeDevice((64, 64, 0), [
+            request,
+            report("04 87 00 00 01 00 02 61 00", 64),
+            report("09 87 00 00 01 00 02 61 10", 64),
+        ])
+        self.assertEqual(self.poll(provider, device, dict(metadata, vgn_v87_pro_v2_report_id=None)), [])
+        self.assertEqual(self.poll(provider, device, dict(metadata, interface_number=2)), [])
+        self.assertEqual(self.poll(provider, device, metadata, dict(metadata, path=b"duplicate")), [])
+        self.assertEqual(device.opened, [])
+        status, = self.poll(provider, device, metadata)
+        self.assertEqual((status.level, status.kind, status.charging), (97, "keyboard", True))
+        self.assertEqual(device.writes, [("output", request)])
+
+    def test_hecate_g4m_pro_uses_the_vendor_battery_query_and_rejects_error_status(self):
+        provider = readers.HecateG4mProProvider
+        request = report("04 20 00 1A 06", 64)
+        device = FakeDevice((64, 64, 0), [
+            request,
+            report("04 00 00 1A 06 00 00 FF 58", 64),
+            report("04 00 00 1A 06 00 00 00 58", 64),
+        ])
+        self.assertEqual(self.poll(provider, device, row(provider, product_string="HECATE G3M PRO")), [])
+        self.assertEqual(device.opened, [])
+        status, = self.poll(provider, device, row(provider))
+        self.assertEqual((status.level, status.kind, status.charging_known), (88, "mouse", False))
+        self.assertEqual(device.writes, [("output", request)])
+
+    def test_new_readers_require_the_report_descriptor_and_unambiguous_collection(self):
+        for provider in (readers.IpiQiProProvider, readers.VgnDragonfly3SeProvider,
+                         readers.FlydigiApex5Provider,
+                         readers.RogDeltaIiProvider, readers.RogCetraSpeedNovaProvider,
+                         readers.XiaomiMouse4ProProvider, readers.AtkN9V2UltraProvider,
+                         readers.EweadnS9ProProvider, readers.HyperXStingerCoreProvider,
+                         readers.AtkNanoMProvider, readers.MchoseK7UltraProvider,
+                         readers.AulaF87ProV2DProvider, readers.HecateG4mProProvider):
+            with self.subTest(provider=provider.name):
+                device = FakeDevice((0, 0, 0))
+                self.assertEqual(self.poll(provider, device,
+                                           row(provider, **{provider.report_proof: False})), [])
+                self.assertEqual(self.poll(provider, device,
+                                           row(provider), row(provider, b"second")), [])
+                self.assertEqual(device.opened, [])
+                self.assertEqual(device.writes, [])
 
     def test_all_reject_ambiguous_collections_and_wrong_report_lengths_without_writes(self):
         for provider in (L8, DRAGONFLY, EK87):

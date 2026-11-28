@@ -16,14 +16,16 @@ INTERFACE = re.compile(r"&mi_([0-9a-f]{2})(?:&|#)", re.IGNORECASE)
 HIDP_STATUS_SUCCESS = 0x00110000
 
 
-def _mc_report_verified(dll, preparsed):
-    # 仅在描述符的预解析数据中初始化输入与输出报告，不与设备交换报告。
-    for report_type in (0, 1):
-        report = ctypes.create_string_buffer(64)
-        if (dll.HidP_InitializeReportForID(report_type, 0x4D, preparsed, report, len(report))
-                != HIDP_STATUS_SUCCESS or report[0] != b"\x4d"):
-            return False
-    return True
+def _report_verified(dll, preparsed, report_type, report_id, size):
+    # 仅在描述符的预解析数据中初始化报告，不与设备交换报告。
+    report = ctypes.create_string_buffer(size)
+    return (dll.HidP_InitializeReportForID(report_type, report_id, preparsed, report, size)
+            == HIDP_STATUS_SUCCESS and report[0] == bytes((report_id,)))
+
+
+def _report_pair_verified(dll, preparsed, input_id, size, *, output_id=None):
+    return (_report_verified(dll, preparsed, 0, input_id, size)
+            and _report_verified(dll, preparsed, 1, input_id if output_id is None else output_id, size))
 
 
 class _Attributes(ctypes.Structure):
@@ -125,7 +127,108 @@ class WindowsHid:
                     and strings["product_string"] == "MCHOSE A7 V3 Ultra+"
                     and (interface, caps.UsagePage, caps.Usage) == (2, 0xFF01, 0x0001)
                     and (caps.InputReportByteLength, caps.OutputReportByteLength) == (64, 64)
-                    and _mc_report_verified(dll, preparsed)
+                    and _report_pair_verified(dll, preparsed, 0x4D, 64)
+                )
+                gm01_report_verified = (
+                    (attributes.vendor, attributes.product) == (0x35D8, 0x0133)
+                    and (caps.UsagePage, caps.Usage) in ((0x000C, 0x0001), (0xFF02, 0x0002))
+                    and (caps.InputReportByteLength, caps.OutputReportByteLength) == (64, 64)
+                    and _report_pair_verified(dll, preparsed, 0x4B, 64)
+                )
+                vt9_air_report_verified = (
+                    (attributes.vendor, attributes.product) == (0x24AE, 0x1200)
+                    and (interface, caps.UsagePage, caps.Usage) == (1, 0xFF00, 0x000E)
+                    and (caps.InputReportByteLength, caps.OutputReportByteLength) == (32, 32)
+                    and _report_pair_verified(dll, preparsed, 0xBA, 32)
+                )
+                atk_nano_report_verified = (
+                    (attributes.vendor, attributes.product) == (0x373B, 0x11FE)
+                    and interface == 1 and (caps.UsagePage, caps.Usage) in ((0xFF02, 2), (0xFF04, 2))
+                    and (caps.InputReportByteLength, caps.OutputReportByteLength) == (17, 17)
+                    and _report_pair_verified(dll, preparsed, 0x08, 17)
+                )
+                vid_pid = attributes.vendor, attributes.product
+                usage = caps.UsagePage, caps.Usage
+                io_lengths = caps.InputReportByteLength, caps.OutputReportByteLength
+                ipi_qi_pro_report_verified = (
+                    vid_pid == (0x3554, 0xFB4F) and interface == 1 and usage == (0xFF02, 0x0002)
+                    and io_lengths == (17, 17) and _report_pair_verified(dll, preparsed, 0x08, 17)
+                )
+                dragonfly_3_se_report_verified = (
+                    vid_pid == (0x391D, 0x1A01) and interface == 2 and usage == (0xFF01, 0x0010)
+                    and io_lengths == (65, 65) and _report_pair_verified(dll, preparsed, 0, 65)
+                )
+                flydigi_apex5_report_verified = (
+                    vid_pid == (0x37D7, 0x2501) and interface == 2 and usage == (0xFFA0, 0x0001)
+                    and io_lengths == (32, 32) and _report_pair_verified(dll, preparsed, 0x04, 32, output_id=0x03)
+                )
+                rog_delta_ii_report_verified = (
+                    vid_pid == (0x0B05, 0x1AFA) and interface == 3 and usage == (0xFF00, 0x0001)
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0xCC, 64)
+                )
+                in_len, out_len = io_lengths
+                rapoo_passive_vt_report_verified = (
+                    attributes.vendor == 0x24AE and attributes.product in (0x1411, 0x1417, 0x1466) and usage == (0xFF00, 2)
+                    and 13 <= in_len <= 64 and _report_verified(dll, preparsed, 0, 7, in_len)
+                )
+                feature_len = caps.FeatureReportByteLength
+                rog_cetra_report_verified = (
+                    vid_pid == (0x0B05, 0x1AD3) and usage == (0xFF00, 1)
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0xCC, 64)
+                )
+                xiaomi_mouse_4_pro_report_verified = (
+                    vid_pid == (0x2717, 0x50FC) and interface == 2 and usage == (0xFF03, 0)
+                    and io_lengths == (33, 33) and _report_pair_verified(dll, preparsed, 0, 33)
+                )
+                eweadn_s9_pro_report_verified = (
+                    vid_pid == (0x372E, 0x1026) and usage in ((0xFF00, 1), (0xFF06, 1))
+                    and feature_len == 64 and _report_verified(dll, preparsed, 2, 3, 64)
+                )
+                atk_n9_v2_ultra_report_verified = (
+                    vid_pid == (0x373B, 0x12D6) and usage == (0xFF90, 1)
+                    and 22 <= in_len <= 64 and out_len == 64
+                    and _report_verified(dll, preparsed, 0, 0x55, in_len)
+                    and (_report_verified(dll, preparsed, 1, 0x55, 64)
+                         # #1127 的固件把唯一的 64 字节输出标成 Constant。
+                         or (caps.NumberOutputValueCaps == caps.NumberOutputButtonCaps == 0))
+                )
+                hyperx_stinger_core_report_verified = (
+                    vid_pid == (0x03F0, 0x0A93) and usage == (0xFF00, 1)
+                    and 32 <= feature_len <= 128 and _report_verified(dll, preparsed, 2, 0xFF, feature_len)
+                )
+                vgn_s99_report_verified = (
+                    vid_pid == (0x320F, 0x5088) and usage == (0xFF1C, 0x0092)
+                    and (strings["product_string"] or "").strip().casefold() == "vgn s99 2.4g dongle"
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 4, 64)
+                )
+                mchose_k7_ultra_report_verified = (
+                    vid_pid == (0x3837, 0x1001) and usage == (0xFF01, 1)
+                    and (strings["product_string"] or "").strip().casefold() == "mchose k7 ultra"
+                    and feature_len in (21, 65) and _report_verified(dll, preparsed, 2, 0x11, feature_len)
+                )
+                inphic_in9_report_verified = (
+                    vid_pid == (0x7768, 0x642C) and interface == 1 and usage == (0xFFB2, 1)
+                    and in_len == 64 and _report_verified(dll, preparsed, 0, 6, 64)
+                )
+                aula_f87_pro_v2d_report_verified = (
+                    vid_pid == (0x0C45, 0xFEFE) and interface == 3 and usage == (0xFF60, 0x0061)
+                    and io_lengths == (33, 33) and _report_pair_verified(dll, preparsed, 0, 33)
+                )
+                hecate_g4m_pro_report_verified = (
+                    vid_pid == (0x320F, 0x7063) and usage == (0xFF1C, 0x0092)
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 4, 64)
+                )
+                vgn_v87_pro_v2_report_id = None
+                if (vid_pid == (0x391D, 0x2A06) and interface == 3 and usage == (0xFF60, 0x0061)
+                        and io_lengths == (64, 64)
+                        and (strings["product_string"] or "").strip().casefold() == "vgn v87pro v2 2.4g dongle"):
+                    report_ids = [report_id for report_id in range(1, 256)
+                                  if _report_pair_verified(dll, preparsed, report_id, 64)]
+                    if len(report_ids) == 1:
+                        vgn_v87_pro_v2_report_id = report_ids[0]
+                atk_nano_m_report_verified = (
+                    vid_pid == (0x373B, 0x12E9) and usage in ((0xFF02, 2), (0xFF04, 2))
+                    and io_lengths == (17, 17) and _report_pair_verified(dll, preparsed, 0x08, 17)
                 )
             finally:
                 dll.HidD_FreePreparsedData(preparsed)
@@ -139,6 +242,26 @@ class WindowsHid:
                 "usage": caps.Usage,
                 "bus_type": 1,
                 "mc_report_verified": mc_report_verified,
+                "gm01_report_verified": gm01_report_verified,
+                "vt9_air_report_verified": vt9_air_report_verified,
+                "atk_nano_report_verified": atk_nano_report_verified,
+                "ipi_qi_pro_report_verified": ipi_qi_pro_report_verified,
+                "dragonfly_3_se_report_verified": dragonfly_3_se_report_verified,
+                "flydigi_apex5_report_verified": flydigi_apex5_report_verified,
+                "rog_delta_ii_report_verified": rog_delta_ii_report_verified,
+                "rapoo_passive_vt_report_verified": rapoo_passive_vt_report_verified,
+                "rog_cetra_report_verified": rog_cetra_report_verified,
+                "xiaomi_mouse_4_pro_report_verified": xiaomi_mouse_4_pro_report_verified,
+                "eweadn_s9_pro_report_verified": eweadn_s9_pro_report_verified,
+                "atk_n9_v2_ultra_report_verified": atk_n9_v2_ultra_report_verified,
+                "atk_nano_m_report_verified": atk_nano_m_report_verified,
+                "hyperx_stinger_core_report_verified": hyperx_stinger_core_report_verified,
+                "vgn_s99_report_verified": vgn_s99_report_verified,
+                "mchose_k7_ultra_report_verified": mchose_k7_ultra_report_verified,
+                "inphic_in9_report_verified": inphic_in9_report_verified,
+                "aula_f87_pro_v2d_report_verified": aula_f87_pro_v2d_report_verified,
+                "hecate_g4m_pro_report_verified": hecate_g4m_pro_report_verified,
+                "vgn_v87_pro_v2_report_id": vgn_v87_pro_v2_report_id,
                 **strings,
             }
         finally:

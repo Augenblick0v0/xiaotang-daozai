@@ -21,5 +21,22 @@
   { "vid": "046D", "pid": "C52E", "name": "罗技 Nano 接收器" },
   { "vid": "046D", "pid": "C531", "name": "罗技 Nano 接收器" },
   { "vid": "046D", "pid": "C534", "name": "罗技 Nano 接收器" },
-  { "vid": "046D", "pid": "C537", "name": "罗技 Nano 接收器" }
+  { "vid": "046D", "pid": "C537", "name": "罗技 Nano 接收器" },
+  { "vid": "373B", "pid": "12E9", "name": "ATK A9 Mini+ 2.4G 接收器" },
+  { "vid": "258A", "pid": "01BB", "name": "RK R87 Pro 2.4G 接收器", "battery_protocol": "compx-keyboard" },
+  { "vid": "373B", "pid": "11D9", "name": "ATK 8K 2.4G 接收器", "battery_protocol": "compx" },
+  { "vid": "373B", "pid": "1278", "name": "ATK 8K 2.4G 接收器", "battery_protocol": "compx" },
+  { "vid": "391D", "pid": "1A01", "name": "VGN 蜻蜓 3 SE 2.4G 接收器" },
+  { "vid": "37D7", "pid": "2501", "name": "飞智 APEX5" },
+  { "vid": "1D57", "pid": "FA65", "name": "1D57:FA65 2.4G 鼠标接收器", "battery_protocol": "inphic-in10" },
+  { "vid": "3554", "pid": "FA09", "name": "CompX 2.4G 键盘接收器", "battery_protocol": "compx-keyboard" },
+  { "vid": "3151", "pid": "5045", "name": "新盟 ZERO1 Pro 2.4G 接收器" },
+  { "vid": "24AE", "pid": "1417", "name": "雷柏 VT3 MAX 2.4G 接收器" },
+  { "vid": "24AE", "pid": "1466", "name": "雷柏 VT9 V2 2.4G 接收器" },
+  { "vid": "3837", "pid": "1001", "name": "迈从 K7 Ultra 2.4G 接收器" },
+  { "vid": "7768", "pid": "642C", "name": "英菲克 IN9 星闪接收器" },
+  { "vid": "391D", "pid": "2A06", "name": "VGN V87 Pro V2 2.4G 接收器" },
+  { "vid": "0C45", "pid": "FEFE", "name": "Sonix 2.4G 键盘接收器" },
+  { "vid": "320F", "pid": "7063", "name": "漫步者 HECATE G4M PRO 2.4G 接收器" },
+  { "vid": "35BB", "pid": "A009", "name": "漫步者 HECATE G2 Wireless 7.1 2.4G 接收器" }
 ]

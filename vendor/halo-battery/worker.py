@@ -90,7 +90,7 @@ class ScopedDevice:
         self.path = None
         self.scope = None
 
-    def open_path(self, path):
+    def open_path(self, path, *, read_only=False):
         clean = path.decode("utf-8") if isinstance(path, bytes) else path
         if not isinstance(clean, str):
             raise OSError("无效的 HID 路径")
@@ -100,7 +100,10 @@ class ScopedDevice:
         if (scope is None or (local is not None and scope is not local)
                 or self.gate.windows.parent_for(clean) != scope.root.identity):
             raise OSError("HID 路径不在当前接收器范围")
-        self.device.open_path(path)
+        if read_only:
+            self.device.open_path(path, read_only=True)
+        else:
+            self.device.open_path(path)
         self.path, self.scope = clean, scope
 
     def close(self):

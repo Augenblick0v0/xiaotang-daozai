@@ -94,10 +94,17 @@ from providers.jbl_quantum350 import JblQuantum350Provider
 from providers import beitong, eightbitdo_ultimate2, flydigi, gamesir, raikiri
 from providers.base import DeviceStatus, Provider
 
-from feedback_receivers import DareuEk87ProProvider, MachenikeL8MaxProvider, VgnDragonfly3ProProvider
+from feedback_receivers import (
+    AtkN9V2UltraProvider, AtkNanoMProvider, DareuEk87ProProvider, EweadnS9ProProvider,
+    AulaF87ProV2DProvider, FlydigiApex5Provider, HecateG4mProProvider, HyperXStingerCoreProvider,
+    InphicIn9NearlinkProvider, IpiQiProProvider, MachenikeL8MaxProvider,
+    MchoseK7UltraProvider, RogCetraSpeedNovaProvider,
+    RogDeltaIiProvider, VgnDragonfly3ProProvider, VgnDragonfly3SeProvider, VgnS99Provider,
+    VgnV87ProV2Provider, XiaomiMouse4ProProvider,
+)
 from mchose_a7 import PID as MC_PID, MchoseA7Provider, control_collections, product_name
 from mchose_feedback import MchoseG3V2Provider, MchoseV9Pro2Provider
-from mouse_receivers import RapooVt9AirProvider, VgnF1MobaProvider
+from mouse_receivers import AtkNanoReceiverProvider, RapooVt9AirProvider, VgnF1MobaProvider
 from regional_receivers import EweadnX87Provider, MchoseG3AProvider, Wave75Provider
 
 
@@ -281,6 +288,7 @@ PROVIDERS = (
     JblQuantum350Provider,
     RapooVt9AirProvider,
     VgnF1MobaProvider,
+    AtkNanoReceiverProvider,
     Wave75Provider,
     MchoseG3AProvider,
     EweadnX87Provider,
@@ -289,4 +297,20 @@ PROVIDERS = (
     MachenikeL8MaxProvider,
     VgnDragonfly3ProProvider,
     DareuEk87ProProvider,
+    IpiQiProProvider,
+    VgnDragonfly3SeProvider,
+    FlydigiApex5Provider,
+    RogDeltaIiProvider,
+    RogCetraSpeedNovaProvider,
+    XiaomiMouse4ProProvider,
+    EweadnS9ProProvider,
+    AtkN9V2UltraProvider,
+    AtkNanoMProvider,
+    HyperXStingerCoreProvider,
+    VgnS99Provider,
+    MchoseK7UltraProvider,
+    InphicIn9NearlinkProvider,
+    AulaF87ProV2DProvider,
+    VgnV87ProV2Provider,
+    HecateG4mProProvider,
 )

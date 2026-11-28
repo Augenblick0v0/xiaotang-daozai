@@ -137,20 +137,28 @@ impl Component {
         let result = std::thread::Builder::new()
             .name("daozai-battery-component".into())
             .spawn(move || {
-                let prepared = if !refresh {
-                    cached(&component.directory, &work).map(|path| Prepared {
-                        path,
-                        installation: None,
-                    })
-                } else {
-                    Err("需要检查组件更新".into())
-                }
-                .or_else(|error| {
-                    if allow_download && !work.load(Ordering::Relaxed) {
-                        download(&component.directory, &work)
-                    } else {
-                        Err(error)
+                let prepared = test_component(&work).and_then(|preview| {
+                    if let Some(path) = preview {
+                        return Ok(Prepared {
+                            path,
+                            installation: None,
+                        });
                     }
+                    let cached = if !refresh {
+                        cached(&component.directory, &work).map(|path| Prepared {
+                            path,
+                            installation: None,
+                        })
+                    } else {
+                        Err("需要检查组件更新".into())
+                    };
+                    cached.or_else(|error| {
+                        if allow_download && !work.load(Ordering::Relaxed) {
+                            download(&component.directory, &work)
+                        } else {
+                            Err(error)
+                        }
+                    })
                 });
                 {
                     let mut state = component
@@ -377,11 +385,6 @@ fn cached(directory: &Path, cancel: &AtomicBool) -> Result<PathBuf, String> {
 }
 
 fn download(directory: &Path, cancel: &AtomicBool) -> Result<Prepared, String> {
-    if option_env!("DAOZAI_TEST_BUILD").is_some() {
-        if let Some((package, file)) = preview_asset()? {
-            return prepare(directory, package, cancel, file);
-        }
-    }
     let agent = updates::http_agent_builder()?.redirects(0).build();
     let response = request_component(&agent, &manifest_url(), Resource::Manifest, cancel)?;
     let package = read_manifest(response.into_reader())?;
@@ -401,7 +404,20 @@ fn download(directory: &Path, cancel: &AtomicBool) -> Result<Prepared, String> {
     prepare(directory, package, cancel, response.into_reader())
 }
 
-fn preview_asset() -> Result<Option<(Package, File)>, String> {
+fn test_component(cancel: &AtomicBool) -> Result<Option<PathBuf>, String> {
+    if option_env!("DAOZAI_TEST_BUILD").is_none() {
+        return Ok(None);
+    }
+    let Some((package, path, mut file)) = preview_asset()? else {
+        return Ok(None);
+    };
+    // 测试版直接使用独立的验收组件，正式组件缓存继续供正式版使用。
+    updates::transfer(&mut file, &mut io::sink(), &package, cancel, |_| {})
+        .map_err(|_| "本地验收组件校验失败".to_owned())?;
+    Ok(Some(path))
+}
+
+fn preview_asset() -> Result<Option<(Package, PathBuf, File)>, String> {
     // 本地验收源由测试版程序旁的文件指定，与插件导入的目录无关。
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -427,8 +443,8 @@ fn preview_asset() -> Result<Option<(Package, File)>, String> {
         .package
         .package(String::new())
         .ok_or("本地验收组件校验信息无效")?;
-    let file = File::open(feed.artifact).map_err(|_| "无法读取本地验收组件")?;
-    Ok(Some((package, file)))
+    let file = File::open(&feed.artifact).map_err(|_| "无法读取本地验收组件")?;
+    Ok(Some((package, feed.artifact, file)))
 }
 
 struct Temporary(PathBuf);
@@ -721,7 +737,7 @@ mod tests {
 
     #[test]
     #[ignore = "需要在测试二进制旁配置本地验收组件"]
-    fn optional_battery_preview_installs_and_runs_only_after_opt_in() {
+    fn optional_battery_preview_runs_only_after_opt_in() {
         assert!(option_env!("DAOZAI_TEST_BUILD").is_some());
         assert!(preview_asset().unwrap().is_some());
         verify_installation(std::time::Duration::from_secs(25));
@@ -756,7 +772,13 @@ mod tests {
         let path = component
             .executable()
             .unwrap_or_else(|| panic!("{:?}", component.status().error));
-        assert_eq!(cached(&directory, &AtomicBool::new(false)).unwrap(), path);
+        let cancel = AtomicBool::new(false);
+        if let Some(preview) = test_component(&cancel).unwrap() {
+            assert_eq!(path, preview);
+            assert!(!directory.join(RECEIPT).exists());
+        } else {
+            assert_eq!(cached(&directory, &cancel).unwrap(), path);
+        }
         (component, path)
     }
 
@@ -778,7 +800,7 @@ mod tests {
         assert_eq!(component.executable().as_ref(), Some(&path));
         component.set_enabled(false, false, || {}).unwrap();
         assert_eq!(component.status().update_message, None);
-        remove_test_installation(&path);
+        remove_test_installation(&component.directory);
     }
 
     fn verify_installation(download_timeout: std::time::Duration) {
@@ -812,22 +834,23 @@ mod tests {
                 .status()
                 .enabled
         );
-        remove_test_installation(&path);
+        remove_test_installation(&component.directory);
     }
 
-    fn remove_test_installation(path: &Path) {
+    fn remove_test_installation(directory: &Path) {
         use std::time::Duration;
-        let directory = path.parent().unwrap();
-        // 测试退出后 Windows 任务对象负责释放子进程的文件句柄。
-        for _ in 0..20 {
-            if fs::remove_file(path).is_ok() {
-                break;
+        if let Ok(path) = cached(directory, &AtomicBool::new(false)) {
+            // 测试退出后 Windows 任务对象负责释放子进程的文件句柄。
+            for _ in 0..20 {
+                if fs::remove_file(&path).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            assert!(!path.exists());
+            fs::remove_file(directory.join(RECEIPT)).unwrap();
         }
-        assert!(!path.exists());
         fs::remove_file(directory.join(CHOICE)).unwrap();
-        fs::remove_file(directory.join(RECEIPT)).unwrap();
         fs::remove_dir(directory).unwrap();
     }
 }

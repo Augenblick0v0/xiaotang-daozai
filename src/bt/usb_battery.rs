@@ -99,7 +99,13 @@ impl Poller {
         }
     }
 
-    pub(super) fn sync(&mut self, devices: &[Device], pack: Option<&Package>, now: Instant) {
+    pub(super) fn sync(
+        &mut self,
+        devices: &[Device],
+        pack: Option<&Package>,
+        now: Instant,
+        enhancement_available: bool,
+    ) {
         let mut previous = std::mem::take(&mut self.targets);
         for device in devices {
             let Some(hardware) = device
@@ -114,6 +120,10 @@ impl Poller {
                 .battery_protocol(hardware)
                 .or_else(|| pack?.battery_protocol(hardware));
             let Some(protocol) = protocol else { continue };
+            // FA65 是共用接收器。增强组件已经按本体报告区分了其他型号，优先让它采集。
+            if enhancement_available && protocol == BatteryProtocol::InphicIn10 {
+                continue;
+            }
             let target = previous
                 .remove(&device.id)
                 .filter(|old| old.protocol == protocol)
@@ -204,9 +214,9 @@ mod tests {
         let now = Instant::now();
         let mut battery = Poller::new();
         battery.read = |_, _| None;
-        battery.sync(&devices, None, now);
+        battery.sync(&devices, None, now, false);
         assert!(battery.targets.is_empty());
-        battery.sync(&devices, Some(&package), now);
+        battery.sync(&devices, Some(&package), now, false);
         let (tx, rx) = mpsc::channel();
         battery.targets.get_mut(&id).unwrap().task = Some(rx);
         tx.send(Some(BatteryReading::new(
@@ -220,13 +230,29 @@ mod tests {
         assert_eq!(devices[0].battery, Some(0));
         let (late_tx, late_rx) = mpsc::channel();
         battery.targets.get_mut(&id).unwrap().task = Some(late_rx);
-        battery.sync(&[], Some(&package), now);
-        battery.sync(&devices, Some(&package), now);
+        battery.sync(&[], Some(&package), now, false);
+        battery.sync(&devices, Some(&package), now, false);
         assert!(late_tx.send(None).is_err());
         battery.poll(&mut devices, now, |_| false);
         assert_eq!(devices[0].battery, None);
-        battery.sync(&devices, None, now);
+        battery.sync(&devices, None, now, false);
         assert!(battery.targets.is_empty());
+    }
+
+    #[test]
+    fn usb_battery_keeps_shared_fa65_with_its_existing_enhanced_reader() {
+        let devices = [Device {
+            id: r"usb:USB\VID_1D57&PID_FA65\RECEIVER".into(),
+            ..Device::default()
+        }];
+        let mut battery = Poller::new();
+        let now = Instant::now();
+        battery.sync(&devices, None, now, false);
+        assert_eq!(battery.target_ids().count(), 1);
+        battery.sync(&devices, None, now, true);
+        assert_eq!(battery.target_ids().count(), 0);
+        battery.sync(&devices, None, now, false);
+        assert_eq!(battery.target_ids().count(), 1);
     }
 
     #[test]

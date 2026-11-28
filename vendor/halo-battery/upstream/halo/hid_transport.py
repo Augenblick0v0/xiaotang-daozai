@@ -21,7 +21,7 @@ import time
 from halo.io_scheduler import IOScheduler
 from halo.native_io import (
     WindowsApi, Completion, MAX_BUFFER, IOCTL_HID_GET_FEATURE,
-    ERROR_OPERATION_ABORTED, HANDLE, DWORD,
+    ERROR_OPERATION_ABORTED, GENERIC_READ, HANDLE, DWORD,
 )
 
 IOCTL_HID_GET_INPUT_REPORT = (0x0B << 16) | (104 << 2) | 2
@@ -610,7 +610,7 @@ class HidDevice:
         self._last_error = "Success"
         return result
 
-    def open_path(self, path):
+    def open_path(self, path, *, read_only=False):
         if self._owner is not None:
             raise RuntimeError("already open")
         path = path.decode("utf-8") if isinstance(path, bytes) else path
@@ -619,11 +619,14 @@ class HidDevice:
         self._key = "hid:" + hashlib.sha256(path.casefold().encode("utf-8")).hexdigest()
         def open_device():
             self.runtime.check_cancelled()
-            try:
-                owner = self.api.open_path(path)
-            except OSError:
-                self.runtime.check_cancelled()
-                owner = self.api.open_path(path, access=0)
+            if read_only:
+                owner = self.api.open_path(path, access=GENERIC_READ)
+            else:
+                try:
+                    owner = self.api.open_path(path)
+                except OSError:
+                    self.runtime.check_cancelled()
+                    owner = self.api.open_path(path, access=0)
             invocation = self.runtime._local.invocation
             def abort():
                 if self._owner is owner:
