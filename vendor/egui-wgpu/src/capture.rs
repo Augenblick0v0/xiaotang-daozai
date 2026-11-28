@@ -1,6 +1,13 @@
 use egui::{UserData, ViewportId};
 use epaint::ColorImage;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    mpsc, Arc, Mutex,
+};
+
+/// 同时等待读回的截图上限。GPU 迟迟不交回映射时（设备繁忙、窗口被遮挡），
+/// 不再每帧新建一个整窗大小的读回缓冲；本帧跳过截图，调用方下一帧会重新请求。
+const MAX_READBACKS_IN_FLIGHT: usize = 3;
 use wgpu::{BindGroupLayout, MultisampleState, StoreOp};
 
 /// 使用交换链物理像素坐标的截图裁区，原点在左上角。
@@ -36,6 +43,7 @@ impl ReadbackRegion {
 /// to the cpu.
 pub struct CaptureState {
     available_buffer: Arc<Mutex<Option<wgpu::Buffer>>>,
+    in_flight: Arc<AtomicUsize>,
     pub texture: wgpu::Texture,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -80,6 +88,7 @@ impl CaptureState {
 
         Self {
             available_buffer: Default::default(),
+            in_flight: Default::default(),
             texture,
             pipeline,
             bind_group,
@@ -116,6 +125,11 @@ impl CaptureState {
         });
 
         (texture, bind_group)
+    }
+
+    /// 还能再提交一次读回：在途读回未达上限。
+    pub fn can_capture(&self) -> bool {
+        self.in_flight.load(Ordering::Acquire) < MAX_READBACKS_IN_FLIGHT
     }
 
     /// Updates the [`CaptureState`] if the size of the surface texture has changed
@@ -245,6 +259,7 @@ impl CaptureState {
         region: Option<ReadbackRegion>,
     ) {
         let available = self.available_buffer.clone();
+        let in_flight = self.in_flight.clone();
         let buffer_clone = buffer.clone();
         let buffer_slice = buffer_clone.slice(..);
         let format = self.texture.format();
@@ -261,7 +276,9 @@ impl CaptureState {
                 return;
             }
         };
+        in_flight.fetch_add(1, Ordering::AcqRel);
         buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
+            in_flight.fetch_sub(1, Ordering::AcqRel);
             if let Err(err) = result {
                 log::error!("Failed to map buffer for reading: {:?}", err);
                 return;
