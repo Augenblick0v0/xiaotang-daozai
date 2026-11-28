@@ -1,4 +1,4 @@
-"""逐型号核对过 HID 电量查询的无线鼠标接收器。"""
+"""无线鼠标接收器的 HID 电量查询。"""
 
 from time import sleep
 
@@ -29,7 +29,7 @@ def _read_rapoo(device, caps):
     # https://github.com/OpenMouse-Project/mouse-protocol/blob/main/docs/rapoo-vt9-pro-testing.md
     if (caps["input"], caps["output"]) != (_RAPOO_REPORT_LEN, _RAPOO_REPORT_LEN):
         return None
-    for _ in range(4):
+    for _ in range(6):
         if device.write(_RAPOO_QUERY) != _RAPOO_REPORT_LEN:
             return None
         for _ in range(4):
@@ -46,9 +46,7 @@ def _read_rapoo(device, caps):
     return None
 
 
-def _read_vgn(device, caps):
-    # #592 记录了 F503 的 MI_01 / FF02:0002 及 17 字节 CompX 输出和回包。
-    # https://github.com/wushuai0802/myfinder-device-battery/issues/592
+def _read_compx(device, caps):
     size = compx.PAYLOAD_LEN
     if caps["output"] != size or caps["input"] < size:
         return None
@@ -70,12 +68,11 @@ def _read_vgn(device, caps):
     return None
 
 
-def _poll_mouse(vid, pid, usage, product, source, label, read):
+def _poll_mouse(vid, pid, matches_channel, source, label, read):
     # 现有 Gateway 负责核对 USB 物理父实例。这里只接受实测的接口和用途。
     paths = [row["path"] for row in hid.enumerate(vid, pid)
              if (row["vendor_id"], row["product_id"], row["interface_number"]) == (vid, pid, 1)
-             and (row["usage_page"], row["usage"]) == usage
-             and (row.get("product_string") or "").strip().casefold() == product]
+             and matches_channel(row)]
     if len(paths) != 1:
         return []
     device = hid.device()
@@ -100,13 +97,36 @@ class RapooVt9AirProvider(Provider):
     name = "rapoo_vt9_air"
 
     def poll(self):
-        return _poll_mouse(0x24AE, 0x1200, (0xFF00, 0x000E), "rapoo gaming device",
-                           self.name, "雷柏 VT9 Air", _read_rapoo)
+        return _poll_mouse(
+            0x24AE, 0x1200,
+            lambda row: (row["usage_page"], row["usage"]) == (0xFF00, 0x000E)
+            and (row.get("vt9_air_report_verified") is True
+                 or (row.get("product_string") or "").strip().casefold() == "rapoo gaming device"),
+            self.name, "雷柏 VT9 Air", _read_rapoo,
+        )
 
 
 class VgnF1MobaProvider(Provider):
     name = "vgn_f1_moba"
 
     def poll(self):
-        return _poll_mouse(0x3554, 0xF503, compx.CONTROL_USAGE, "vgn mouse 2.4g receiver",
-                           self.name, "VGN 蜻蜓 F1 MOBA", _read_vgn)
+        # https://github.com/wushuai0802/myfinder-device-battery/issues/592
+        return _poll_mouse(
+            0x3554, 0xF503,
+            lambda row: (row["usage_page"], row["usage"]) == compx.CONTROL_USAGE
+            and (row.get("product_string") or "").strip().casefold() == "vgn mouse 2.4g receiver",
+            self.name, "VGN 蜻蜓 F1 MOBA", _read_compx,
+        )
+
+
+class AtkNanoReceiverProvider(Provider):
+    name = "atk_nano_receiver"
+
+    def poll(self):
+        # ATK HUB 3.2.34 将 11FE 列为 8K Nano-L。Windows 将接口拆成独立集合，
+        # 只用报告描述符确认能收发 CompX 0x08 的集合。
+        # https://github.com/papelblume/atk-tool-plus/blob/main/registry.go
+        return _poll_mouse(
+            0x373B, 0x11FE, lambda row: row.get("atk_nano_report_verified") is True,
+            self.name, "ATK 8K Nano-L", _read_compx,
+        )

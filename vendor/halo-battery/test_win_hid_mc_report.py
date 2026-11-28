@@ -107,6 +107,22 @@ class WinHidMcReportTest(unittest.TestCase):
                 self.assertIs(self.metadata(dll, **metadata)["mc_report_verified"], False)
                 self.assertEqual(dll.report_calls, [])
 
+    def test_gm01_only_proves_the_4b_report_on_a_matching_collection(self):
+        dll = FakeHidMetadata(vid=0x35D8, pid=0x0133, page=0x000C, usage=1)
+        self.assertIs(self.metadata(dll, interface=3)["gm01_report_verified"], True)
+        self.assertEqual(dll.report_calls, [(0, 0x4B, 64), (1, 0x4B, 64)])
+
+        for page, usage, caps, results in (
+            (0x000C, 1, (3, 0), {}),
+            (0x000B, 5, (64, 64), {}),
+            (0xFF02, 2, (64, 64), {1: (0xC011000A, 0x02)}),
+        ):
+            with self.subTest(page=page, caps=caps):
+                dll = FakeHidMetadata(vid=0x35D8, pid=0x0133, page=page, usage=usage,
+                                      input_length=caps[0], output_length=caps[1],
+                                      report_results=results)
+                self.assertIs(self.metadata(dll)["gm01_report_verified"], False)
+
     def test_does_not_open_path_under_another_usb_receiver(self):
         dll = FakeHidMetadata()
         self.assertIsNone(self.metadata(dll, same_parent=False))

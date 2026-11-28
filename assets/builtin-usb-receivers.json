@@ -21,5 +21,8 @@
   { "vid": "046D", "pid": "C52E", "name": "罗技 Nano 接收器" },
   { "vid": "046D", "pid": "C531", "name": "罗技 Nano 接收器" },
   { "vid": "046D", "pid": "C534", "name": "罗技 Nano 接收器" },
-  { "vid": "046D", "pid": "C537", "name": "罗技 Nano 接收器" }
+  { "vid": "046D", "pid": "C537", "name": "罗技 Nano 接收器" },
+  { "vid": "373B", "pid": "12E9", "name": "ATK A9 Mini+ 2.4G 接收器" },
+  { "vid": "258A", "pid": "01BB", "name": "RK R87 Pro 2.4G 接收器" },
+  { "vid": "373B", "pid": "11D9", "name": "ATK A9 系列 8K 2.4G 接收器" }
 ]
