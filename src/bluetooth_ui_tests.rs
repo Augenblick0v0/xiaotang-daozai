@@ -472,8 +472,13 @@ fn wireless_settings_controls_are_in_their_own_page() {
     let output=wireless_settings_capture(&mut h,560.0);
     let mut raster=crate::preview_raster::Raster::new(690,560);
     for (tab,name,visible,hidden) in [
-        (10,"wireless-page-management",vec!["无线设备电量"],vec!["常驻样式","常驻设备","电量提醒","安装兼容包…"]),
-        (crate::extras::SETTINGS_TAB_WIRELESS,"wireless-settings",vec!["岛上常驻","常驻样式","常驻设备","电量提醒"],vec!["蓝牙设备连接","设备兼容","反馈设备适配","本地插件"]),
+        (10,"wireless-page-management",
+            vec!["电脑电量","显示电脑自带电池的电量，无电池时自动隐藏",
+                "无线设备电量","收起时显示耳机、鼠标等设备的电量，最多两台。台式机也可用"],
+            vec!["常驻样式","常驻设备","电量提醒","安装兼容包…"]),
+        (crate::extras::SETTINGS_TAB_WIRELESS,"wireless-settings",
+            vec!["岛上常驻","收起时显示耳机、鼠标等设备的电量，最多两台。台式机也可用","常驻样式","常驻设备","电量提醒"],
+            vec!["蓝牙设备连接","设备兼容","反馈设备适配","本地插件"]),
         (6,"wireless-notifications",vec!["蓝牙设备连接"],vec!["无线设备电量","电量提醒"]),
     ] {
         h.app.settings_tab=tab;

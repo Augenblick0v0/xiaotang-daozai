@@ -7910,7 +7910,7 @@ fn page_management_resident_switches_follow_their_modules(){
     let saved=crate::model::Settings::load();
     assert!(saved.show_weather && !saved.show_bluetooth && crate::quota::Config::load().compact);
     assert!(h.app.settings.show_weather && !h.app.settings.show_bluetooth && h.app.quota.config.compact);
-    for label in ["时间","电量"] {
+    for label in ["时间","电脑电量"] {
         let rect=page_management_switch(&h,label,false).0;
         click_page_management(&mut h,rect.center());
     }
