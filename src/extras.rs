@@ -2229,7 +2229,7 @@ impl App {
                 } else { scroll };
                 #[cfg(not(feature="sdk-js"))]
                 let scroll = scroll.id_salt(("settings-scroll",tab));
-                scroll.show(ui,|ui|{
+                let _scroll_output=scroll.show(ui,|ui|{
                     // 右侧给滚动条留出空隙，卡片和开关不会被它压住。
                     ui.set_width((ui.available_width()-12.0).max(240.0));
                     #[cfg(feature="sdk-js")]
@@ -3238,6 +3238,10 @@ impl App {
                     }
                     }
                 });
+                #[cfg(all(windows,feature="sdk-js"))]
+                if tab==SETTINGS_TAB_PLUGINS && plugin.is_none() && self.plugins.market_visible(ui) {
+                    self.plugins.market_return_top(ui,&_scroll_output);
+                }
             });
             self.avoidance.dialog(ctx,&mut self.settings);
             if before!=format!("{:?}",self.settings){self.settings.save();}
