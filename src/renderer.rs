@@ -8,6 +8,8 @@ static COMPAT_DX12: AtomicBool = AtomicBool::new(false);
 
 fn marker() -> std::path::PathBuf { crate::model::config_dir().join("diagnostics").join("renderer-fallback.txt") }
 fn backend_marker() -> std::path::PathBuf { crate::model::config_dir().join("diagnostics").join("renderer-backend-fallback.txt") }
+/// 存在即表示兼容渲染先用 Vulkan。单独存放，不占设置字段。
+fn vulkan_preference() -> std::path::PathBuf { crate::model::config_dir().join("renderer-vulkan.txt") }
 
 /// 崩溃模块是不是显卡的 OpenGL 驱动（Intel igxelpicd64 / ig9icd64、NVIDIA nvoglv64、AMD atioglxx 等，
 /// 以及系统的 opengl32）。只看文件名，不含路径。
@@ -39,17 +41,20 @@ fn apply_backend_fallback() -> Option<String> {
     let detail = std::fs::read_to_string(&path).ok()?;
     let _ = std::fs::remove_file(&path);
     let mut settings = crate::model::Settings::load();
-    if !settings.render_compat || settings.render_compat_vulkan { return None; }
+    if !settings.render_compat || compat_prefers_vulkan() { return None; }
     let when = chrono::Local::now().format("%m-%d %H:%M");
     let detail = detail.trim();
-    settings.render_compat_vulkan = true;
+    std::fs::write(vulkan_preference(), "1").ok()?;
     settings.render_compat_reason = crate::tr!("{when} Direct3D 12 内存持续上涨（{detail}），已改用 Vulkan", "{when} Direct3D 12 memory kept growing ({detail}). Switched to Vulkan.";);
     settings.save();
     Some(settings.render_compat_reason)
 }
 
 /// 兼容渲染是否先用 Vulkan。
-pub fn compat_prefers_vulkan() -> bool { crate::model::Settings::load().render_compat_vulkan }
+pub fn compat_prefers_vulkan() -> bool { vulkan_preference().exists() }
+
+/// 用户开关兼容渲染时恢复默认的后端顺序（先 Direct3D 12）。
+pub fn clear_vulkan_preference() { let _ = std::fs::remove_file(vulkan_preference()); }
 
 /// 崩溃现场调用：只写一个小标记文件，记下崩溃的驱动模块。
 pub fn request_fallback(module: &str) {
@@ -115,6 +120,8 @@ mod tests {
         let reason = apply_pending_fallback().expect("改用 Vulkan");
         assert!(reason.contains("2.1GB") && compat_prefers_vulkan() && !backend_marker().exists());
         assert!(apply_pending_fallback().is_none());
+        clear_vulkan_preference();
+        assert!(!compat_prefers_vulkan(), "开关兼容渲染后恢复先用 Direct3D 12");
         set_compat_active(false);
         set_compat_dx12(false);
         std::env::remove_var("DAOZAI_DATA_DIR");
