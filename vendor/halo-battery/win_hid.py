@@ -201,6 +201,11 @@ class WindowsHid:
                     and (strings["product_string"] or "").strip().casefold() == "vgn s99 2.4g dongle"
                     and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 4, 64)
                 )
+                mchose_k7_ultra_report_verified = (
+                    vid_pid == (0x3837, 0x1001) and usage == (0xFF01, 1)
+                    and (strings["product_string"] or "").strip().casefold() == "mchose k7 ultra"
+                    and feature_len in (21, 65) and _report_verified(dll, preparsed, 2, 0x11, feature_len)
+                )
                 atk_nano_m_report_verified = (
                     vid_pid == (0x373B, 0x12E9) and usage in ((0xFF02, 2), (0xFF04, 2))
                     and io_lengths == (17, 17) and _report_pair_verified(dll, preparsed, 0x08, 17)
@@ -232,6 +237,7 @@ class WindowsHid:
                 "atk_nano_m_report_verified": atk_nano_m_report_verified,
                 "hyperx_stinger_core_report_verified": hyperx_stinger_core_report_verified,
                 "vgn_s99_report_verified": vgn_s99_report_verified,
+                "mchose_k7_ultra_report_verified": mchose_k7_ultra_report_verified,
                 **strings,
             }
         finally:

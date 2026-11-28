@@ -313,13 +313,26 @@ class FeedbackReceiversTests(unittest.TestCase):
         self.assertEqual(device.opened, [b"control"])
         self.assertEqual(device.writes, [("output", request)])
 
+    def test_k7_ultra_requires_two_matching_short_report_replies(self):
+        reader = readers.MchoseK7UltraProvider
+        request = bytes.fromhex("11 F9") + bytes((0xFF,)) * 19
+        body = bytes.fromhex("37 38 18 40 05 00 00 00 09 56 01")
+        reply = bytes.fromhex("11 F9") + bytes(value ^ 0xFF for value in body) + bytes(8)
+        device = FakeDevice((0, 0, 21), [reply, request, reply, reply])
+        wrong_product = row(reader, b"other", product_string="MCHOSE K7 V2 Ultra+")
+        with patch.object(readers.time, "sleep"):
+            status, = self.poll(reader, device, wrong_product, row(reader))
+        self.assertEqual((status.level, status.charging), (86, True))
+        self.assertEqual(device.writes, [("feature", request)] * 4)
+        self.assertEqual(device.opened, [b"control"])
+
     def test_new_readers_require_the_report_descriptor_and_unambiguous_collection(self):
         for provider in (readers.IpiQiProProvider, readers.VgnDragonfly3SeProvider,
                          readers.FlydigiApex5Provider,
                          readers.RogDeltaIiProvider, readers.RogCetraSpeedNovaProvider,
                          readers.XiaomiMouse4ProProvider, readers.AtkN9V2UltraProvider,
                          readers.EweadnS9ProProvider, readers.HyperXStingerCoreProvider,
-                         readers.AtkNanoMProvider):
+                         readers.AtkNanoMProvider, readers.MchoseK7UltraProvider):
             with self.subTest(provider=provider.name):
                 device = FakeDevice((0, 0, 0))
                 self.assertEqual(self.poll(provider, device,
