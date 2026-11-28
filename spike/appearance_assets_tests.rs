@@ -219,10 +219,10 @@ fn appearance_theme_rejects_invalid_colors_fields_and_size() -> Result<()> {
         r##"{"base":"glass_light","colors":{"paper":"#112233"}}"##,
         r##"{"base":"fluid","colors":{"ink":"#112233"}}"##,
     ] {
-        assert!(Pack::decode(Kind::Skin, invalid, |_, _| unreachable!()).is_err(), "{invalid}");
+        assert!(Pack::decode(Kind::Skin, invalid).is_err(), "{invalid}");
     }
     let valid = r##"{"base":"cream","colors":{"accent":"#113355"}}"##;
-    let Pack::Skin(skin) = Pack::decode(Kind::Skin, valid, |_, _| unreachable!())? else {
+    let Pack::Skin(skin) = Pack::decode(Kind::Skin, valid)? else {
         panic!("应解析出皮肤包")
     };
     assert_eq!(skin.base, Skin::Cream);
@@ -233,7 +233,7 @@ fn appearance_theme_rejects_invalid_colors_fields_and_size() -> Result<()> {
             ..CREAM
         }
     );
-    assert!(Pack::decode(Kind::Skin, &(valid.to_owned() + &" ".repeat(4096)), |_, _| unreachable!()).is_err());
+    assert!(Pack::decode(Kind::Skin, &(valid.to_owned() + &" ".repeat(4096))).is_err());
     Ok(())
 }
 

@@ -6,7 +6,8 @@ use image::{codecs::png::PngDecoder, ImageDecoder};
 use serde::Deserialize;
 use std::{collections::{BTreeMap, BTreeSet}, io::Cursor, sync::Arc, time::Duration};
 
-pub(super) const IMAGE_LIMIT: u64 = 512 * 1024;
+pub(super) const SOURCE_LIMIT: u64 = 8 * 1024;
+const IMAGE_LIMIT: u64 = 512 * 1024;
 const SIDE_LIMIT: u32 = 2048;
 
 const fn state_name(state: PetState) -> &'static str {
@@ -62,6 +63,9 @@ pub(crate) struct Body {
 
 impl Body {
     pub(super) fn read(source: &str, mut load: impl FnMut(&str, u64) -> Result<Vec<u8>>) -> Result<Self> {
+        if source.len() as u64 > SOURCE_LIMIT {
+            return Err(fail("吉祥物角色清单超过 8 KiB"));
+        }
         let Entry { version, states } = serde_json::from_str(source)?;
         if version != 1 || !states.contains_key("idle") {
             return Err(fail("吉祥物角色清单需要 version: 1 和 idle 状态"));
