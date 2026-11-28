@@ -94,7 +94,10 @@ from providers.jbl_quantum350 import JblQuantum350Provider
 from providers import beitong, eightbitdo_ultimate2, flydigi, gamesir, raikiri
 from providers.base import DeviceStatus, Provider
 
-from feedback_receivers import DareuEk87ProProvider, MachenikeL8MaxProvider, VgnDragonfly3ProProvider
+from feedback_receivers import (
+    DareuEk87ProProvider, FlydigiApex5Provider, IpiQiProProvider, MachenikeL8MaxProvider,
+    RogDeltaIiProvider, VgnDragonfly3ProProvider, VgnDragonfly3SeProvider,
+)
 from mchose_a7 import PID as MC_PID, MchoseA7Provider, control_collections, product_name
 from mchose_feedback import MchoseG3V2Provider, MchoseV9Pro2Provider
 from mouse_receivers import AtkNanoReceiverProvider, RapooVt9AirProvider, VgnF1MobaProvider
@@ -290,4 +293,8 @@ PROVIDERS = (
     MachenikeL8MaxProvider,
     VgnDragonfly3ProProvider,
     DareuEk87ProProvider,
+    IpiQiProProvider,
+    VgnDragonfly3SeProvider,
+    FlydigiApex5Provider,
+    RogDeltaIiProvider,
 )

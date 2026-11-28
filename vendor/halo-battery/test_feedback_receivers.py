@@ -22,12 +22,16 @@ def report(hex_prefix, size):
 
 
 def row(provider, path=b"control", **changes):
-    string_key, expected_string = provider.identity_string
-    return {
+    metadata = {
         "path": path, "vendor_id": provider.receiver[0], "product_id": provider.receiver[1],
-        "interface_number": provider.interfaces[0], "usage_page": provider.usage[0],
-        "usage": provider.usage[1], string_key: expected_string.upper(), **changes,
+        "interface_number": provider.interfaces[0] if provider.interfaces else 1,
+        "usage_page": provider.usage[0], "usage": provider.usage[1],
     }
+    if identity := provider.identity_string:
+        metadata[identity[0]] = identity[1].upper()
+    if proof := getattr(provider, "report_proof", None):
+        metadata[proof] = True
+    return {**metadata, **changes}
 
 
 class FakeDevice:
@@ -157,6 +161,94 @@ class FeedbackReceiversTests(unittest.TestCase):
         device = FakeDevice((0, 0, 65), [b""] * 3 + [valid])
         self.assertEqual(self.poll(EK87, device, row(EK87)), [])
         self.assertEqual(len(device.writes), 3)
+
+    def test_ipi_qi_pro_checks_online_and_reads_only_matching_battery_response(self):
+        provider = readers.IpiQiProProvider
+
+        def frame(prefix):
+            body = report(prefix, 16)
+            return body + bytes(((0x55 - sum(body)) & 0xFF,))
+
+        online_request = frame("08 03")
+        power_request = frame("08 04")
+        asleep = FakeDevice((17, 17, 0), [online_request])
+        self.assertEqual(self.poll(provider, asleep, row(provider)), [])
+        self.assertEqual(asleep.writes, [("output", online_request)])
+
+        level = frame("08 04 00 00 00 00 53 01 0F B4")
+        device = FakeDevice((17, 17, 0), [
+            online_request, frame("08 03 00 00 00 00 01 00 02 03"),
+            power_request, frame("08 04 01 00 00 00 53 01 0F B4"),
+            level[:-1] + bytes((level[-1] ^ 1,)), level,
+        ])
+        status, = self.poll(provider, device, row(provider),
+                            row(provider, b"feature-only", usage_page=0xFF04))
+        self.assertEqual((status.level, status.charging, status.charging_known), (83, True, True))
+        self.assertEqual(device.writes, [("output", online_request), ("output", power_request)])
+        self.assertEqual(device.opened, [b"control"])
+
+    def test_dragonfly_se_rejects_echo_and_wired_report_and_never_infers_charging(self):
+        provider = readers.VgnDragonfly3SeProvider
+        request = report("00 55 30", 65)
+        device = FakeDevice((65, 65, 0), [
+            request[1:],
+            report("AA 30 A5 2E 0A 00 00 00 4A 01", 64),
+            report("AA 30 A5 2E 0A 00 00 00 65 00", 64),
+            report("AA 30 A5 2E 0A 00 00 00 4A 00", 64),
+        ])
+        status, = self.poll(provider, device, row(provider), row(DRAGONFLY, b"pro"))
+        self.assertEqual((status.level, status.charging_known), (74, False))
+        self.assertEqual(device.writes, [("output", request)])
+
+    def test_apex5_displays_battery_tiers_and_charging_sentinel(self):
+        provider = readers.FlydigiApex5Provider
+        motion = report("04 5A A5 EF", 32)
+        for raw, expected in (("05", (100, False, "about 100%")),
+                              ("04", (80, False, "about 80%")),
+                              ("16", (None, True, ""))):
+            with self.subTest(raw=raw):
+                device = FakeDevice((32, 32, 0), [motion] * 20 + [
+                    report("04 5A A5 01 02 00 80 02 00 00 00 00 04", 32),
+                    report("04 5A A5 01 01 00 82 02 00 00 00 00 04", 32),
+                    report("04 5A A5 01 01 00 80 02 00 00 00 00 06", 32),
+                    report(f"04 5A A5 01 01 00 80 02 00 00 00 00 {raw}", 32),
+                ], pending=[motion] * 20)
+                status, = self.poll(provider, device, row(provider),
+                                    row(provider, b"dock", usage_page=0xFFEE))
+                self.assertEqual((status.level, status.charging, status.approx), expected)
+                self.assertEqual(device.opened, [b"control"])
+                self.assertEqual(device.writes, [("output", report("03 5A A5 01 02 03", 32))])
+
+    def test_delta_ii_reads_battery_and_charging_separately(self):
+        provider = readers.RogDeltaIiProvider
+        offline = report("CC 12 07 00 00 FF AA", 64)
+        level = report("CC 12 07 00 00 05 4F 1E 01 00", 64)
+        for charge_reply, expected in ((report("CC 12 08 00 00 01", 64), (True, True)),
+                                       (report("CC 12 08 00 00 00", 64), (False, True)),
+                                       (report("CC 12 08 00 00 FF AA", 64), (False, False))):
+            with self.subTest(charge_reply=charge_reply):
+                device = FakeDevice((64, 64, 0), [level, charge_reply])
+                status, = self.poll(provider, device, row(provider))
+                self.assertEqual(status.level, 79)
+                self.assertEqual((status.charging, status.charging_known), expected)
+                self.assertEqual(device.writes, [("output", report("CC 12 07", 64)),
+                                                 ("output", report("CC 12 08", 64))])
+        device = FakeDevice((64, 64, 0), [offline])
+        self.assertEqual(self.poll(provider, device, row(provider)), [])
+        self.assertEqual(len(device.writes), 1)
+
+    def test_new_readers_require_the_report_descriptor_and_unambiguous_collection(self):
+        for provider in (readers.IpiQiProProvider, readers.VgnDragonfly3SeProvider,
+                         readers.FlydigiApex5Provider,
+                         readers.RogDeltaIiProvider):
+            with self.subTest(provider=provider.name):
+                device = FakeDevice((0, 0, 0))
+                self.assertEqual(self.poll(provider, device,
+                                           row(provider, **{provider.report_proof: False})), [])
+                self.assertEqual(self.poll(provider, device,
+                                           row(provider), row(provider, b"second")), [])
+                self.assertEqual(device.opened, [])
+                self.assertEqual(device.writes, [])
 
     def test_all_reject_ambiguous_collections_and_wrong_report_lengths_without_writes(self):
         for provider in (L8, DRAGONFLY, EK87):

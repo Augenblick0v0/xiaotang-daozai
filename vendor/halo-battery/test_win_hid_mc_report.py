@@ -1,4 +1,4 @@
-"""验证 Ultra+ 的报告 ID 准入只依赖零访问权限的 HID 元数据。"""
+"""验证报告 ID 准入只依赖零访问权限的 HID 元数据。"""
 
 from types import SimpleNamespace
 import unittest
@@ -122,6 +122,23 @@ class WinHidMcReportTest(unittest.TestCase):
                                       input_length=caps[0], output_length=caps[1],
                                       report_results=results)
                 self.assertIs(self.metadata(dll)["gm01_report_verified"], False)
+
+    def test_new_receivers_verify_the_exact_interface_and_both_report_ids(self):
+        for vid, pid, interface, page, usage, size, input_id, output_id, proof in (
+            (0x3554, 0xFB4F, 1, 0xFF02, 2, 17, 0x08, 0x08, "ipi_qi_pro_report_verified"),
+            (0x391D, 0x1A01, 2, 0xFF01, 16, 65, 0, 0, "dragonfly_3_se_report_verified"),
+            (0x37D7, 0x2501, 2, 0xFFA0, 1, 32, 0x04, 0x03, "flydigi_apex5_report_verified"),
+            (0x0B05, 0x1AFA, 3, 0xFF00, 1, 64, 0xCC, 0xCC, "rog_delta_ii_report_verified"),
+        ):
+            with self.subTest(proof=proof):
+                dll = FakeHidMetadata(vid=vid, pid=pid, page=page, usage=usage,
+                                      input_length=size, output_length=size)
+                self.assertIs(self.metadata(dll, interface=interface - 1)[proof], False)
+                self.assertEqual(dll.report_calls, [])
+                self.assertIs(self.metadata(dll, interface=interface)[proof], True)
+                self.assertEqual(dll.report_calls, [(0, input_id, size), (1, output_id, size)])
+                dll.report_results[1] = HIDP_STATUS_SUCCESS, output_id ^ 1
+                self.assertIs(self.metadata(dll, interface=interface)[proof], False)
 
     def test_does_not_open_path_under_another_usb_receiver(self):
         dll = FakeHidMetadata()
