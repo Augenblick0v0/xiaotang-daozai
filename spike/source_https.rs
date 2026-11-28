@@ -629,7 +629,7 @@ fn valid_exchange_key(key: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-fn valid_host(host: &str) -> bool {
+pub(super) fn valid_host(host: &str) -> bool {
     host.len() <= 253
         && host.contains('.')
         && !host.to_ascii_lowercase().ends_with(".localhost")
