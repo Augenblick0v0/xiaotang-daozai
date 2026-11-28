@@ -3227,8 +3227,16 @@ impl App {
             let shift=center-mid;
             if low<=high {shift.clamp(low,high)}else{shift}
         };
-        let offset=if body==panel {Vec2::ZERO} else if self.side(){
-            Vec2::new(0.0,along(win.center().y,body.center().y,bounds.top()-body.top(),bounds.bottom()-body.bottom()))
+        let offset=if self.side(){
+            // 高面板展开时避开屏幕上下边缘，同时给肩部和阴影留空间。
+            let margin=FLARE+4.0;
+            let low=bounds.top()+margin-body.top();
+            let high=bounds.bottom()-margin-body.bottom();
+            let shift=if low<=high {along(win.center().y,body.center().y,low,high)}
+                else {bounds.center().y-body.center().y};
+            Vec2::new(0.0,shift)
+        }else if body==panel{
+            Vec2::ZERO
         }else{
             Vec2::new(along(win.center().x,body.center().x,bounds.left()-body.left(),bounds.right()-body.right()),0.0)
         };
