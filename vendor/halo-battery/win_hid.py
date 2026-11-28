@@ -16,15 +16,16 @@ INTERFACE = re.compile(r"&mi_([0-9a-f]{2})(?:&|#)", re.IGNORECASE)
 HIDP_STATUS_SUCCESS = 0x00110000
 
 
+def _report_verified(dll, preparsed, report_type, report_id, size):
+    # 仅在描述符的预解析数据中初始化报告，不与设备交换报告。
+    report = ctypes.create_string_buffer(size)
+    return (dll.HidP_InitializeReportForID(report_type, report_id, preparsed, report, size)
+            == HIDP_STATUS_SUCCESS and report[0] == bytes((report_id,)))
+
+
 def _report_pair_verified(dll, preparsed, input_id, size, *, output_id=None):
-    # 仅在描述符的预解析数据中初始化输入与输出报告，不与设备交换报告。
-    ids = (input_id, input_id if output_id is None else output_id)
-    for report_type, report_id in enumerate(ids):
-        report = ctypes.create_string_buffer(size)
-        if (dll.HidP_InitializeReportForID(report_type, report_id, preparsed, report, size)
-                != HIDP_STATUS_SUCCESS or report[0] != bytes((report_id,))):
-            return False
-    return True
+    return (_report_verified(dll, preparsed, 0, input_id, size)
+            and _report_verified(dll, preparsed, 1, input_id if output_id is None else output_id, size))
 
 
 class _Attributes(ctypes.Structure):
@@ -165,6 +166,45 @@ class WindowsHid:
                     vid_pid == (0x0B05, 0x1AFA) and interface == 3 and usage == (0xFF00, 0x0001)
                     and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0xCC, 64)
                 )
+                in_len, out_len = io_lengths
+                rapoo_passive_vt_report_verified = (
+                    attributes.vendor == 0x24AE and attributes.product in (0x1411, 0x1417, 0x1466) and usage == (0xFF00, 2)
+                    and 13 <= in_len <= 64 and _report_verified(dll, preparsed, 0, 7, in_len)
+                )
+                feature_len = caps.FeatureReportByteLength
+                rog_cetra_report_verified = (
+                    vid_pid == (0x0B05, 0x1AD3) and usage == (0xFF00, 1)
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0xCC, 64)
+                )
+                xiaomi_mouse_4_pro_report_verified = (
+                    vid_pid == (0x2717, 0x50FC) and interface == 2 and usage == (0xFF03, 0)
+                    and io_lengths == (33, 33) and _report_pair_verified(dll, preparsed, 0, 33)
+                )
+                eweadn_s9_pro_report_verified = (
+                    vid_pid == (0x372E, 0x1026) and usage in ((0xFF00, 1), (0xFF06, 1))
+                    and feature_len == 64 and _report_verified(dll, preparsed, 2, 3, 64)
+                )
+                atk_n9_v2_ultra_report_verified = (
+                    vid_pid == (0x373B, 0x12D6) and usage == (0xFF90, 1)
+                    and 22 <= in_len <= 64 and out_len == 64
+                    and _report_verified(dll, preparsed, 0, 0x55, in_len)
+                    and (_report_verified(dll, preparsed, 1, 0x55, 64)
+                         # #1127 的固件把唯一的 64 字节输出标成 Constant。
+                         or (caps.NumberOutputValueCaps == caps.NumberOutputButtonCaps == 0))
+                )
+                hyperx_stinger_core_report_verified = (
+                    vid_pid == (0x03F0, 0x0A93) and usage == (0xFF00, 1)
+                    and 32 <= feature_len <= 128 and _report_verified(dll, preparsed, 2, 0xFF, feature_len)
+                )
+                vgn_s99_report_verified = (
+                    vid_pid == (0x320F, 0x5088) and usage == (0xFF1C, 0x0092)
+                    and (strings["product_string"] or "").strip().casefold() == "vgn s99 2.4g dongle"
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 4, 64)
+                )
+                atk_nano_m_report_verified = (
+                    vid_pid == (0x373B, 0x12E9) and usage in ((0xFF02, 2), (0xFF04, 2))
+                    and io_lengths == (17, 17) and _report_pair_verified(dll, preparsed, 0x08, 17)
+                )
             finally:
                 dll.HidD_FreePreparsedData(preparsed)
             return {
@@ -184,6 +224,14 @@ class WindowsHid:
                 "dragonfly_3_se_report_verified": dragonfly_3_se_report_verified,
                 "flydigi_apex5_report_verified": flydigi_apex5_report_verified,
                 "rog_delta_ii_report_verified": rog_delta_ii_report_verified,
+                "rapoo_passive_vt_report_verified": rapoo_passive_vt_report_verified,
+                "rog_cetra_report_verified": rog_cetra_report_verified,
+                "xiaomi_mouse_4_pro_report_verified": xiaomi_mouse_4_pro_report_verified,
+                "eweadn_s9_pro_report_verified": eweadn_s9_pro_report_verified,
+                "atk_n9_v2_ultra_report_verified": atk_n9_v2_ultra_report_verified,
+                "atk_nano_m_report_verified": atk_nano_m_report_verified,
+                "hyperx_stinger_core_report_verified": hyperx_stinger_core_report_verified,
+                "vgn_s99_report_verified": vgn_s99_report_verified,
                 **strings,
             }
         finally:

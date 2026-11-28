@@ -10,9 +10,9 @@ from win_hid import HIDP_STATUS_SUCCESS
 
 class FakeHidMetadata:
     def __init__(self, *, vid=0x3837, pid=0x1018, page=0xFF01, usage=1,
-                 input_length=64, output_length=64, report_results=None):
+                 input_length=64, output_length=64, feature_length=0, report_results=None):
         self.attributes = vid, pid
-        self.caps = page, usage, input_length, output_length
+        self.caps = page, usage, input_length, output_length, feature_length
         self.report_results = report_results or {}
         self.report_calls = []
         self.preparsed = None
@@ -30,7 +30,7 @@ class FakeHidMetadata:
         self.require_preparsed(preparsed)
         caps = target._obj
         (caps.UsagePage, caps.Usage, caps.InputReportByteLength,
-         caps.OutputReportByteLength) = self.caps
+         caps.OutputReportByteLength, caps.FeatureReportByteLength) = self.caps
         return HIDP_STATUS_SUCCESS
 
     def HidD_FreePreparsedData(self, preparsed):
@@ -139,6 +139,17 @@ class WinHidMcReportTest(unittest.TestCase):
                 self.assertEqual(dll.report_calls, [(0, input_id, size), (1, output_id, size)])
                 dll.report_results[1] = HIDP_STATUS_SUCCESS, output_id ^ 1
                 self.assertIs(self.metadata(dll, interface=interface)[proof], False)
+
+    def test_passive_and_feature_report_directions_are_not_interchangeable(self):
+        rapoo = FakeHidMetadata(vid=0x24AE, pid=0x1411, page=0xFF00, usage=2,
+                               input_length=19, output_length=0)
+        self.assertIs(self.metadata(rapoo)["rapoo_passive_vt_report_verified"], True)
+        self.assertEqual(rapoo.report_calls, [(0, 7, 19)])
+        s9 = FakeHidMetadata(vid=0x372E, pid=0x1026, page=0xFF06, usage=1, feature_length=64)
+        self.assertIs(self.metadata(s9)["eweadn_s9_pro_report_verified"], True)
+        self.assertEqual(s9.report_calls, [(2, 3, 64)])
+        s9.report_results[2] = HIDP_STATUS_SUCCESS, 4
+        self.assertIs(self.metadata(s9)["eweadn_s9_pro_report_verified"], False)
 
     def test_does_not_open_path_under_another_usb_receiver(self):
         dll = FakeHidMetadata()

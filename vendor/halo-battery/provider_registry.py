@@ -95,8 +95,9 @@ from providers import beitong, eightbitdo_ultimate2, flydigi, gamesir, raikiri
 from providers.base import DeviceStatus, Provider
 
 from feedback_receivers import (
-    DareuEk87ProProvider, FlydigiApex5Provider, IpiQiProProvider, MachenikeL8MaxProvider,
-    RogDeltaIiProvider, VgnDragonfly3ProProvider, VgnDragonfly3SeProvider,
+    AtkN9V2UltraProvider, AtkNanoMProvider, DareuEk87ProProvider, EweadnS9ProProvider,
+    FlydigiApex5Provider, HyperXStingerCoreProvider, IpiQiProProvider, MachenikeL8MaxProvider, RogCetraSpeedNovaProvider,
+    RogDeltaIiProvider, VgnDragonfly3ProProvider, VgnDragonfly3SeProvider, VgnS99Provider, XiaomiMouse4ProProvider,
 )
 from mchose_a7 import PID as MC_PID, MchoseA7Provider, control_collections, product_name
 from mchose_feedback import MchoseG3V2Provider, MchoseV9Pro2Provider
@@ -297,4 +298,11 @@ PROVIDERS = (
     VgnDragonfly3SeProvider,
     FlydigiApex5Provider,
     RogDeltaIiProvider,
+    RogCetraSpeedNovaProvider,
+    XiaomiMouse4ProProvider,
+    EweadnS9ProProvider,
+    AtkN9V2UltraProvider,
+    AtkNanoMProvider,
+    HyperXStingerCoreProvider,
+    VgnS99Provider,
 )

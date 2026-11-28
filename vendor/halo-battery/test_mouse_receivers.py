@@ -10,7 +10,7 @@ from worker import Engine, Gateway, Receiver, ScopedProvider
 
 with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
     import mouse_receivers
-    from providers import moondrop
+    from providers import moondrop, rapoo
 
 
 RAPOO_REPLY = bytes.fromhex("01 01 5E") + bytes(28)
@@ -130,6 +130,22 @@ class MouseReceiversTests(unittest.TestCase):
             result, = mouse_receivers.RapooVt9AirProvider().poll()
         self.assertEqual(result.level, 94)
         self.assertEqual(len(device.writes), 6)
+
+    def test_rapoo_vt3s_listens_passively_only_on_verified_report_07(self):
+        row = metadata(0x24AE, 0x1411, 0xFF00, 2)
+        valid = dict(row, rapoo_passive_vt_report_verified=True)
+        device = FakeDevice(0, 19, [])
+        frames = deque([bytes.fromhex("07 12 00 00 00 00 00 01 50") + bytes(10),
+                        bytes.fromhex("07 10 00 00 00 00 00 03 5E") + bytes(10)])
+        device.read = lambda *_: frames.popleft()
+        with (patch.object(rapoo, "hid", SimpleNamespace(device=lambda: device)),
+              patch.object(rapoo.hidlist, "enumerate", return_value=[row, valid]),
+              patch.object(rapoo.time, "sleep")):
+            status, = rapoo.RapooProvider().poll()
+        self.assertEqual((status.level, status.charging), (94, True))
+        self.assertEqual(device.opened, [b"control"])
+        self.assertEqual(device.writes, [])
+        self.assertEqual(device.closed, 1)
 
     def test_atk_nano_only_reads_a_verified_report_08_collection(self):
         for page in (0xFF02, 0xFF04):

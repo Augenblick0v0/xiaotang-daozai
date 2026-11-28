@@ -9,6 +9,7 @@ from providers.base import DeviceStatus, Provider
 
 
 class _VerifiedReceiverProvider(Provider):
+    usage = None
     interfaces = None
     identity_string = None
     report_proof = None
@@ -16,7 +17,7 @@ class _VerifiedReceiverProvider(Provider):
 
     def matches(self, row):
         if ((row.get("vendor_id"), row.get("product_id")) != self.receiver
-                or (row.get("usage_page"), row.get("usage")) != self.usage
+                or (self.usage is not None and (row.get("usage_page"), row.get("usage")) != self.usage)
                 or (self.interfaces is not None and row.get("interface_number") not in self.interfaces)
                 or (self.report_proof is not None and row.get(self.report_proof) is not True)):
             return False
@@ -165,7 +166,7 @@ def _decode_ipi_qi_pro_online(reply):
     return None
 
 
-def _decode_ipi_qi_pro_power(reply):
+def _decode_compx_power(reply):
     if (len(reply) != compx.PAYLOAD_LEN or not reply.startswith(b"\x08\x04\x00")
             or reply == bytes(compx.make_request())):
         return None
@@ -195,7 +196,7 @@ class IpiQiProProvider(_VerifiedReceiverProvider):
         online += bytes((compx.checksum(online),))
         if _read_interrupt_battery(device, online, _decode_ipi_qi_pro_online) is not True:
             return None
-        return _read_interrupt_battery(device, bytes(compx.make_request()), _decode_ipi_qi_pro_power)
+        return _read_interrupt_battery(device, bytes(compx.make_request()), _decode_compx_power)
 
 
 def _decode_dragonfly_3_se(reply):
@@ -265,27 +266,233 @@ def _decode_delta_ii_charging(reply):
     return None
 
 
-class RogDeltaIiProvider(_VerifiedReceiverProvider):
+class _RogHeadsetProvider(_VerifiedReceiverProvider):
+    kind = "headset"
+    usage = (0xFF00, 0x0001)
+    report_lengths = (64, 64, None)
+
+    def read_battery(self, device):
+        level = _read_interrupt_battery(device, b"\xCC\x12\x07" + bytes(61), self.decode_level)
+        if level is None:
+            return None
+        try:
+            charging = _read_interrupt_battery(device, b"\xCC\x12\x08" + bytes(61), self.decode_charging)
+        except OSError:
+            charging = None
+        return level, charging
+
+
+class RogDeltaIiProvider(_RogHeadsetProvider):
     # 2.4 GHz 接收器的查询走中断收发，电量和充电状态分别查询。
     # https://github.com/measureer/ROGDeltaTray/blob/main/docs/protocol.md
     name = "rog_delta_ii"
     device_name = "ROG Delta II"
-    kind = "headset"
     receiver = (0x0B05, 0x1AFA)
-    usage = (0xFF00, 0x0001)
     interfaces = (3,)
-    report_lengths = (64, 64, None)
     report_proof = "rog_delta_ii_report_verified"
 
+    decode_level = staticmethod(_decode_delta_ii_level)
+    decode_charging = staticmethod(_decode_delta_ii_charging)
+
+
+def _decode_cetra_level(reply):
+    if (len(reply) != 64 or not reply.startswith(b"\xCC\x12\x07")
+            or reply[5:7] == b"\xFF\xAA"):
+        return None
+    earbuds = [level for level in reply[6:8] if 1 <= level <= 100]
+    return min(earbuds) if earbuds else None
+
+
+def _decode_cetra_charging(reply):
+    if (len(reply) == 64 and reply.startswith(b"\xCC\x12\x08")
+            and reply[5:7] != b"\xFF\xAA" and reply[5] != 0xFF):
+        return bool(reply[5] & 0x03)
+    return None
+
+
+class RogCetraSpeedNovaProvider(_RogHeadsetProvider):
+    # 左、右耳电量与耳机盒是独立字段，设备卡片使用有读数的耳机里的较低值。
+    # https://github.com/seerge/g-helper/blob/main/app/Peripherals/Headset/Models/CetraSpeedNova.cs
+    name = "rog_cetra_speednova"
+    device_name = "ROG 降临 TWS SpeedNova"
+    receiver = (0x0B05, 0x1AD3)
+    report_proof = "rog_cetra_report_verified"
+    decode_level = staticmethod(_decode_cetra_level)
+    decode_charging = staticmethod(_decode_cetra_charging)
+
+
+def _decode_xiaomi_mouse_4_pro(reply):
+    if len(reply) == 32 and reply.startswith(b"\x00\x16\x02\x01") and 1 <= reply[4] <= 100:
+        return reply[4], None
+    return None
+
+
+class XiaomiMouse4ProProvider(_VerifiedReceiverProvider):
+    # 小米网页驱动 M001 的 0x16 电量命令，没有充电字段。
+    # https://web.mieco.net/yuemi--manual/mouse/h/p/
+    name = "xiaomi_mouse_4_pro"
+    device_name = "小米鼠标 4 Pro"
+    kind = "mouse"
+    receiver = (0x2717, 0x50FC)
+    usage = (0xFF03, 0)
+    interfaces = (2,)
+    report_lengths = (33, 33, None)
+    report_proof = "xiaomi_mouse_4_pro_report_verified"
+
     def read_battery(self, device):
-        level = _read_interrupt_battery(device, b"\xCC\x12\x07" + bytes(61), _decode_delta_ii_level)
-        if level is None:
+        return _read_interrupt_battery(device, b"\x00\x00\x16" + bytes(30), _decode_xiaomi_mouse_4_pro)
+
+
+class EweadnS9ProProvider(_VerifiedReceiverProvider):
+    # 厂商驱动的电量页使用 Feature 03，报告可能出现在两个不同的厂商集合。
+    # https://github.com/wushuai0802/myfinder-device-battery/issues/315
+    name = "eweadn_s9_pro"
+    device_name = "前行者 S9 Pro"
+    kind = "mouse"
+    receiver = (0x372E, 0x1026)
+    report_lengths = (None, None, 64)
+    report_proof = "eweadn_s9_pro_report_verified"
+
+    def read_battery(self, device):
+        request = bytes.fromhex("03 20 50 00 00 4F 81") + bytes(57)
+        if device.send_feature_report(request) != len(request):
             return None
-        try:
-            charging = _read_interrupt_battery(device, b"\xCC\x12\x08" + bytes(61), _decode_delta_ii_charging)
-        except OSError:
-            charging = None
-        return level, charging
+        time.sleep(0.1)
+        reply = bytes(device.get_feature_report(3, len(request)))
+        if len(reply) not in (16, 64) or reply[0] != 3 or reply[2] != 0:
+            return None
+        if len(reply) == 16:
+            if reply[1] != 0x50 or reply[5] != 1:
+                return None
+        elif reply[4] != 0 or not 7 <= reply[3] <= 58:
+            return None
+        level, charging = reply[6] & 0x7F, bool(reply[6] & 0x80)
+        return (level, charging) if level <= 100 and (level or charging) else None
+
+
+class AtkN9V2UltraProvider(_VerifiedReceiverProvider):
+    # ATK HUB 3.2.31 的 0x55 电量报告，保留设备实际声明的输入长度。
+    # https://github.com/wushuai0802/myfinder-device-battery/issues/1127
+    name = "atk_n9_v2_ultra"
+    device_name = "ATK N9 V2 Ultra"
+    kind = "headset"
+    receiver = (0x373B, 0x12D6)
+    usage = (0xFF90, 1)
+    report_lengths = (None, 64, None)
+    report_proof = "atk_n9_v2_ultra_report_verified"
+
+    def read_battery(self, device):
+        size = device.get_report_lengths()["input"]
+        if not 22 <= size <= 64:
+            return None
+
+        def decode(reply):
+            if (len(reply) == size and reply.startswith(b"\x55\x65")
+                    and reply[2] <= 100 and reply[3] in (2, 3, 4)):
+                return reply[2], reply[3] == 3
+            return None
+
+        return _read_interrupt_battery(device, b"\x55\x65\x01" + bytes(61), decode)
+
+
+# 每 10% 一个电压标定点，充电和放电分开换算。
+# https://github.com/davidsantanaalves/HyperBatteryMonitor/blob/999d40bc1502d6e932c5c3df4e6a32d5f00c7158/Devices/CloudStingerCoreWirelessDevice.cs
+_STINGER_DISCHARGE_MV = (3517.4, 3650.8, 3699.8, 3738.1, 3763.3, 3784.7, 3838.1, 3905.2, 3954.2, 4042.3, 4120.5)
+_STINGER_CHARGE_MV = (3400, 3830.9, 3870.7, 3916.2, 3929.9, 3945.6, 3967.4, 4000, 4049.7, 4090, 4130)
+_STINGER_CONNECTION = bytes.fromhex("FF 07 00 FD 04 00 00 02 82 03 05 29 0F 00 00 03 68 10 00 00")
+_STINGER_BATTERY = bytes.fromhex("FF 07 00 FD 04 0C F1 02 01 04 F0 0C")
+
+
+def _decode_stinger_connection(reply):
+    if (reply[0] != 0xFF or reply[1:3] in (b"\x01\x00", b"\x12\x05")
+            or not any(reply[1:]) or reply.startswith(_STINGER_CONNECTION)):
+        return None
+    return reply[11] == 1 if reply[11] in (0, 1) else None
+
+
+def _decode_stinger_battery(reply):
+    if not reply.startswith(b"\xFF\x12\x05"):
+        return None
+    state = reply[9]
+    if state == 6:
+        return 100, False
+    mv = int.from_bytes(reply[11:13], "little")
+    if state not in (3, 5) or not 2500 <= mv <= 5000:
+        return None
+    charging = state == 5
+    curve = _STINGER_CHARGE_MV if charging else _STINGER_DISCHARGE_MV
+    if mv <= curve[0]:
+        return 0, charging
+    for tier, (low, high) in enumerate(zip(curve, curve[1:])):
+        if mv <= high:
+            return int(10 * (tier + (mv - low) / (high - low))), charging
+    return 100, charging
+
+
+class HyperXStingerCoreProvider(_VerifiedReceiverProvider):
+    name = "hyperx_stinger_core"
+    device_name = "HyperX Cloud Stinger Core Wireless"
+    kind = "headset"
+    receiver = (0x03F0, 0x0A93)
+    usage = (0xFF00, 1)
+    report_lengths = (None, None, None)
+    report_proof = "hyperx_stinger_core_report_verified"
+    approximate = True
+
+    def read_battery(self, device):
+        size = device.get_report_lengths()["feature"]
+        if not 32 <= size <= 128:
+            return None
+        if self._query(device, size, _STINGER_CONNECTION, _decode_stinger_connection) is not True:
+            return None
+        return self._query(device, size, _STINGER_BATTERY, _decode_stinger_battery)
+
+    @staticmethod
+    def _query(device, size, command, decode):
+        if device.send_feature_report(command.ljust(size, b"\0")) != size:
+            return None
+        for _ in range(10):
+            time.sleep(0.02)
+            reply = bytes(device.get_feature_report(0xFF, size))
+            if len(reply) == size and (value := decode(reply)) is not None:
+                return value
+        return None
+
+
+class AtkNanoMProvider(_VerifiedReceiverProvider):
+    # ATK HUB 将 12E9 标为 Nano-M，与其他接收器型号分开识别。
+    # https://github.com/papelblume/atk-tool-plus/blob/main/registry.go
+    name = "atk_nano_m"
+    device_name = "ATK 8K Nano-M"
+    kind = "mouse"
+    receiver = (0x373B, 0x12E9)
+    report_lengths = (17, 17, None)
+    report_proof = "atk_nano_m_report_verified"
+
+    def read_battery(self, device):
+        return _read_interrupt_battery(device, bytes(compx.make_request()), _decode_compx_power)
+
+
+class VgnS99Provider(_VerifiedReceiverProvider):
+    # VGN HUB 的 0x1A 电量查询。5088 被多款键盘共用，以产品字符串限定原装 S99。
+    # https://drive.vgnlab.com.cn/assets/index-zyg6Py1A.js
+    name = "vgn_s99"
+    device_name = "VGN S99"
+    kind = "keyboard"
+    receiver = (0x320F, 0x5088)
+    identity_string = ("product_string", "vgn s99 2.4g dongle")
+    usage = (0xFF1C, 0x0092)
+    report_lengths = (64, 64, None)
+    report_proof = "vgn_s99_report_verified"
+
+    def read_battery(self, device):
+        def decode(reply):
+            if (len(reply) == 64 and reply.startswith(b"\x04\x00\x00\x1A\x06")
+                    and 1 <= reply[8] <= 100):
+                return reply[8], None
+            return None
+
+        return _read_interrupt_battery(device, b"\x04\x00\x00\x1A\x06" + bytes(59), decode)
 
 
 class DareuEk87ProProvider(_VerifiedReceiverProvider):
