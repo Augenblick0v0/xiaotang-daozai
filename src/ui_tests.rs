@@ -1598,6 +1598,34 @@ fn island_drag_header(h:&mut H,bounds:crate::display_layout::Bounds,ppp:f32)->Po
 }
 
 #[test]
+fn issue_quick_keeps_tall_side_panels_inside_the_monitor() {
+    use crate::{display_layout::Bounds, model::Dock};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let bounds=Bounds{left:0,top:0,right:2560,bottom:1440};
+    for dock in [Dock::Left,Dock::Right] {
+        for (offset,scale) in [(-crate::model::ISLAND_OFFSET_MAX,1.0),(crate::model::ISLAND_OFFSET_MAX,1.5)] {
+            let mut h=H::new();
+            h.app.settings.dock=dock;
+            h.app.settings.island_offset=offset;
+            h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
+            h.app.page=crate::app::PERFORMANCE_PAGE;
+            let edge=if dock==Dock::Left{1.0}else{bounds.right as f32/scale-1.0};
+            let inset=crate::side_dock::SIDE_HALF_EXTENT;
+            let y=if offset<0{inset}else{bounds.bottom as f32/scale-inset};
+            let cursor=Some(Pos2::new(edge,y));
+            let mut screen=Rect::NOTHING;
+            for _ in 0..90{screen=island_drag_frame(&mut h,bounds,scale,cursor,None);}
+            assert!(h.app.open, "{dock:?} {offset}");
+            assert!(screen.contains_rect(h.hit),"{dock:?} {offset}: 命中区 {:?} 超出屏幕 {screen:?}",h.hit);
+            assert!(h.hit.height()>=h.app.expanded_height());
+            for _ in 0..60{island_drag_frame(&mut h,bounds,scale,None,None);}
+            assert!(!h.app.open);
+            assert!((h.hit.center().y-(y+screen.min.y)).abs()<1.0,"收起后仍停在原先的位置");
+        }
+    }
+}
+
+#[test]
 fn bottom_dock_hover_opens_upward_with_stable_edge_and_visible_header() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let win=Rect::from_min_size(Pos2::ZERO,Vec2::new(WIN_W,WIN_H));
@@ -6153,6 +6181,44 @@ fn calendar_first_schedule_has_a_large_time_and_keeps_the_lower_list_scrollable(
 }
 
 #[test]
+fn issue_quick_calendar_lists_and_opens_later_events() {
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let day=chrono::NaiveDate::from_ymd_opt(2026,10,31).unwrap();
+    let tomorrow=day.succ_opt().unwrap();
+    let entry=|i:i64,title:&str| {
+        let date=day+chrono::Duration::days(i);
+        let start=date.and_hms_opt(10,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
+        crate::local_calendar::Entry {event:crate::mail::Meeting {
+            uid:title.into(),title:title.into(),start,end:Some(start+3600),all_day:false,at:String::new(),
+        },reminder:None}
+    };
+    h.app.select_calendar_day(day);
+    h.app.calendar.local=[entry(-1,"前一天安排"),entry(1,"跨月安排"),entry(2,"后续安排")].into();
+    h.app.calendar.view.loaded=Some(h.app.calendar.view.month);
+    h.app.calendar.events.push(entry(1,"远程安排").event);
+    h.app.open_calendar(None);
+    h.hover(H::local(300.0,40.0),1.0);
+    let text=|h:&H,label:&str|h.shapes.iter().find_map(|shape|match &shape.shape {
+        egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect()),_=>None,
+    });
+    assert!(text(&h,"跨月安排").is_some());
+    assert!(text(&h,"远程安排").is_some());
+    assert!(text(&h,"前一天安排").is_none());
+    h.app.calendar.local.extend((0..5).map(|i|entry(0,&format!("当天安排 {i}"))));
+    h.frame(vec![]);
+    assert!(text(&h,"当天安排 4").is_some());
+    assert!(text(&h,"跨月安排").is_none());
+    h.hover(H::local(300.0,187.0),0.2);
+    h.wheel(-40.0);
+    assert!(text(&h,"当天安排 4").unwrap().bottom()<text(&h,"跨月安排").unwrap().top());
+    h.click_text("跨月安排");
+    h.frame(vec![]);
+    assert_eq!(h.app.calendar.view.day,tomorrow);
+    assert!(h.app.calendar.view.focus.is_some());
+}
+
+#[test]
 fn calendar_agenda_starts_today_and_lists_only_days_with_events() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
@@ -6266,7 +6332,7 @@ fn calendar_layout_gallery() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let dest=std::path::PathBuf::from(std::env::var_os("DAOZAI_CALENDAR_PREVIEW_DIR").expect("需指定预览目录"));
     std::fs::create_dir_all(&dest).unwrap();
-    let modes=["agenda","agenda-list","dingtalk","wecom","empty","loading","failed","disconnected","local-editor","local-editor-date","local-editor-time","local","local-all-day","mixed"];
+    let modes=["agenda","agenda-list","dingtalk","wecom","empty","upcoming","loading","failed","disconnected","local-editor","local-editor-date","local-editor-time","local","local-all-day","mixed"];
     let modes=if std::env::var_os("DAOZAI_LUNAR_CALENDAR_PREVIEW").is_some() {
         &["lunar","lunar-term","lunar-term-cream"][..]
     } else {
@@ -6298,6 +6364,13 @@ fn calendar_layout_gallery() {
         if ["local","local-all-day","mixed"].contains(&mode){
             let mut draft=crate::local_calendar::Draft::new(day);draft.title="散步与读书".into();draft.start_time="15:00".into();draft.end_time="16:00".into();
             draft.all_day=mode!="local";h.app.calendar.local.push(draft.entry().unwrap());
+        }
+        if mode=="upcoming" {
+            let mut draft=crate::local_calendar::Draft::new(day.succ_opt().unwrap());
+            draft.title="项目进度同步".into();
+            draft.start_time="10:00".into();
+            draft.end_time="10:30".into();
+            h.app.calendar.local.push(draft.entry().unwrap());
         }
         if mode=="mixed" {
             let start=day.and_hms_opt(9,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
@@ -6416,6 +6489,27 @@ fn calendar_setup_does_not_overlay_music() {
     h.app.open_settings_category(3);
     assert!(h.app.settings_open, "仍可从设置访问日程");
     assert_eq!(h.app.settings_tab, 6, "日程位于通知、邮件与日程分组");
+}
+
+#[test]
+fn issue_quick_input_language_alert_switch_preserves_other_system_alerts() {
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let path=crate::model::config_dir().join("settings.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path,"system_hud=1\n").unwrap();
+    h.app.settings=crate::model::Settings::load();
+    h.app.alert("键盘输入语言","中文",5,false);
+    assert_eq!(h.app.history.front().unwrap().title,"键盘输入语言");
+    h.app.history.clear();
+    h.app.settings.input_language_hud=false;
+    h.app.settings.save();
+    h.app.settings=crate::model::Settings::load();
+    h.app.alert("键盘输入语言","英语",5,false);
+    h.app.alert("大写锁定","开启",5,false);
+    assert!(h.app.settings.system_hud);
+    assert_eq!(h.app.history.len(),1);
+    assert_eq!(h.app.history.front().unwrap().title,"大写锁定");
 }
 
 #[test]
