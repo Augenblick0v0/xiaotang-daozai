@@ -8797,7 +8797,7 @@ fn compact_canvas_preserves_panel_and_notice_pixels(){
         let media=crate::smtc::NowPlaying{title:"Track".into(),artist:"Artist".into(),playing:true,duration:120.0,..Default::default()};
         h.app.set_lyrics("Track","Artist",120.0,crate::lyrics::parse_lrc("[00:00]晚风吹过了山岗\n[01:00]下一句"));
         if let Some(page)=page{h.app.show_page(page);}
-        let mut raster=crate::preview_raster::Raster::new(1280,270);
+        let mut raster=crate::preview_raster::Raster::new(2600,270);
         let mut rgba=Vec::new();
         for frame in 0..180 {
             if notice && frame==60{h.app.alert("收到新邮件","会议通知及验证码 834921",5,true);}
@@ -8812,7 +8812,7 @@ fn compact_canvas_preserves_panel_and_notice_pixels(){
                 raster.buf.fill([0.0;4]);raster.draw(&h.ctx.tessellate(output.shapes,output.pixels_per_point),output.pixels_per_point);
                 let mut pixels=Vec::new();raster.to_rgba8(&mut pixels);
                 if page.is_none() && notice && frame==95 {
-                    if let Some(dir)=std::env::var_os("DAOZAI_GRAPHICS_PREVIEW") {let dir=std::path::PathBuf::from(dir);std::fs::create_dir_all(&dir).unwrap();image::save_buffer(dir.join(format!("canvas-{width}.png")),&pixels,1280,270,image::ColorType::Rgba8).unwrap();}
+                    if let Some(dir)=std::env::var_os("DAOZAI_GRAPHICS_PREVIEW") {let dir=std::path::PathBuf::from(dir);std::fs::create_dir_all(&dir).unwrap();image::save_buffer(dir.join(format!("canvas-{width}.png")),&pixels,2600,270,image::ColorType::Rgba8).unwrap();}
                 }
                 rgba.extend(pixels);
             }
@@ -8821,7 +8821,7 @@ fn compact_canvas_preserves_panel_and_notice_pixels(){
     }
     for page in std::iter::once(None).chain((0..8).map(Some)) {
         for notice in [false,true] {
-            assert_eq!(draw(1280.0,page,notice),draw(960.0,page,notice),"缩减透明余量不能改变页面 {page:?} 和通知 {notice} 的像素");
+            assert_eq!(draw(2600.0,page,notice),draw(2560.0,page,notice),"缩减透明余量不能改变页面 {page:?} 和通知 {notice} 的像素");
         }
     }
 }
@@ -8891,7 +8891,7 @@ fn compact_font_atlas_preserves_panel_and_notice_pixels(){
         let media=crate::smtc::NowPlaying{title:"Track".into(),artist:"Artist".into(),playing:true,duration:120.0,..Default::default()};
         h.app.set_lyrics("Track","Artist",120.0,crate::lyrics::parse_lrc("[00:00]晚风吹过了山岗\n[01:00]下一句"));
         if let Some(page)=page{h.app.show_page(page);}
-        let mut raster=crate::preview_raster::Raster::new(1280,270);
+        let mut raster=crate::preview_raster::Raster::new(2600,270);
         let mut rgba=Vec::new();
         for frame in 0..180 {
             if notice && frame==60{h.app.alert("收到新邮件","会议通知及验证码 834921",5,true);}
