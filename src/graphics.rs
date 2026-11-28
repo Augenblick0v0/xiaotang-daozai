@@ -68,7 +68,7 @@ fn select_display_adapter(adapters:&[eframe::wgpu::Adapter],surface:Option<&efra
 
 /// 设置里选定的岛体屏幕（未选时为主屏）的 HMONITOR。
 #[cfg(windows)]
-fn island_monitor()->Option<isize> {
+pub(crate) fn island_monitor()->Option<isize> {
     use windows::Win32::{Foundation::POINT,Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTOPRIMARY}};
     let displays=daozai::display_layout::connected();
     let display=daozai::display_layout::selected(&displays,&daozai::model::Settings::load().display_id)?;
@@ -80,7 +80,7 @@ fn island_monitor()->Option<isize> {
 
 /// 这块 DX12 显卡当前驱动的屏幕。
 #[cfg(windows)]
-fn adapter_monitors(adapter:&eframe::wgpu::Adapter)->Vec<isize> {
+pub(crate) fn adapter_monitors(adapter:&eframe::wgpu::Adapter)->Vec<isize> {
     let Some(raw)=(unsafe{adapter.as_hal::<eframe::wgpu::hal::api::Dx12,_,_>(|hal|hal.map(|adapter|adapter.raw_dxgi_adapter().clone()))}) else {return Vec::new()};
     (0..).map_while(|index|unsafe{raw.EnumOutputs(index)}.ok())
         .filter_map(|output|unsafe{output.GetDesc()}.ok())
@@ -105,6 +105,17 @@ fn small_memory_blocks(descriptor:eframe::wgpu::DeviceDescriptor<'static>)->efra
 /// 兼容渲染优先用 Direct3D 12（Windows 原生、睡眠唤醒与换屏处理最稳）；
 /// 设备不支持时再退到 Vulkan。两者都不经过显卡的 OpenGL 驱动。
 fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
+    launch_compatible_with(daozai::renderer::compat_prefers_vulkan(),options,launch)
+}
+
+/// `prefer_vulkan`：Direct3D 12 在这台电脑上内存失控过（见 `renderer::request_backend_fallback`），先用 Vulkan。
+fn launch_compatible_with(prefer_vulkan:bool,options:eframe::NativeOptions,launch:&mut impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
+    if prefer_vulkan {
+        match launch(compatible(options.clone(),eframe::wgpu::Backends::VULKAN)) {
+            Err(eframe::Error::Wgpu(_))=>{}
+            result=>return result,
+        }
+    }
     let first=launch(compatible(options.clone(),eframe::wgpu::Backends::DX12));
     #[cfg(all(windows, feature = "sdk-material"))]
     let first=match first {
@@ -116,7 +127,7 @@ fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe
         result=>result,
     };
     match first {
-        Err(eframe::Error::Wgpu(_))=>launch(compatible(options,eframe::wgpu::Backends::VULKAN)),
+        Err(eframe::Error::Wgpu(_)) if !prefer_vulkan=>launch(compatible(options,eframe::wgpu::Backends::VULKAN)),
         result=>result,
     }
 }
@@ -237,6 +248,24 @@ mod tests {
         // 条件相同时保持系统枚举顺序。
         assert_eq!(pick_adapter(&[integrated,integrated],false),Some(0));
         assert_eq!(pick_adapter(&[],false),None);
+    }
+
+    #[test]
+    fn dx12_memory_fallback_starts_with_vulkan_then_dx12(){
+        let backends=|prefer_vulkan:bool,fail:&[eframe::wgpu::Backends]|{
+            let mut tried=Vec::new();
+            let result=launch_compatible_with(prefer_vulkan,eframe::NativeOptions::default(),&mut |options|{
+                let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=options.wgpu_options.wgpu_setup else{panic!("应创建兼容图形设备")};
+                tried.push(setup.instance_descriptor.backends);
+                if fail.contains(&setup.instance_descriptor.backends) {Err(no_adapter())} else {Ok(())}
+            });
+            (result.is_ok(),tried)
+        };
+        use eframe::wgpu::Backends;
+        assert_eq!(backends(true,&[]),(true,vec![Backends::VULKAN]),"先用 Vulkan");
+        assert_eq!(backends(true,&[Backends::VULKAN]),(true,vec![Backends::VULKAN,Backends::DX12]),"Vulkan 不可用时回到 DX12");
+        assert_eq!(backends(true,&[Backends::VULKAN,Backends::DX12]),(false,vec![Backends::VULKAN,Backends::DX12]),"不重复尝试 Vulkan");
+        assert_eq!(backends(false,&[]),(true,vec![Backends::DX12]));
     }
 
     #[test]
