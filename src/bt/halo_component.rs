@@ -85,6 +85,7 @@ impl Component {
     pub(crate) fn set_enabled(
         &self,
         enabled: bool,
+        download_usb: bool,
         wake: impl FnOnce() + Send + 'static,
     ) -> Result<(), String> {
         {
@@ -111,7 +112,7 @@ impl Component {
             }
         }
         if enabled {
-            self.begin(true, false, wake);
+            self.begin(download_usb, false, wake);
         }
         Ok(())
     }
@@ -502,6 +503,31 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn airpods_enhancement_requires_both_plugin_and_enhancement_switches() {
+        use super::super::compat::{Package, Store};
+        let directory=std::env::temp_dir().join(format!(
+            "daozai-airpods-enhancement-{}-{}",std::process::id(),NEXT_TEMP.fetch_add(1,Ordering::Relaxed),
+        ));
+        let component=Component::load(directory.clone());
+        let store=Store::default().with_component(component.clone());
+        assert!(!store.airpods_enabled());
+        let (finished,ready)=std::sync::mpsc::channel();
+        component.set_enabled(true,false,move||{let _=finished.send(());}).unwrap();
+        ready.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        assert!(!store.airpods_enabled());
+        let pack=||Package::parse(br#"{"id":"daozai.wireless-receivers","api_version":1,"version":"1.0.3","receivers":[]}"#).unwrap();
+        store.set(Some(pack()));
+        assert!(store.airpods_enabled());
+        store.set(None);
+        assert!(!store.airpods_enabled());
+        store.set(Some(pack()));
+        component.set_enabled(false,false,||{}).unwrap();
+        assert!(!store.airpods_enabled());
+        fs::remove_file(directory.join(CHOICE)).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
     fn optional_battery_validates_bounded_gitee_manifest() {
         let value = json!({
             "version": "1.19.1", "size": 30, "sha256": "A".repeat(64)
@@ -722,7 +748,7 @@ mod tests {
         assert!(!directory.exists());
         let (finished, ready) = mpsc::channel();
         component
-            .set_enabled(true, move || {
+            .set_enabled(true, true, move || {
                 let _ = finished.send(());
             })
             .unwrap();
@@ -750,7 +776,7 @@ mod tests {
         assert!(status.error.is_none(), "{:?}", status.error);
         assert_eq!(status.update_message, Some("已是最新版"));
         assert_eq!(component.executable().as_ref(), Some(&path));
-        component.set_enabled(false, || {}).unwrap();
+        component.set_enabled(false, false, || {}).unwrap();
         assert_eq!(component.status().update_message, None);
         remove_test_installation(&path);
     }
@@ -778,7 +804,7 @@ mod tests {
         };
         assert_eq!(snapshot.generation, 1);
         assert!(snapshot.devices.is_empty());
-        component.set_enabled(false, || {}).unwrap();
+        component.set_enabled(false, false, || {}).unwrap();
         worker.shutdown().unwrap().join().unwrap();
         assert!(component.executable().is_none());
         assert!(

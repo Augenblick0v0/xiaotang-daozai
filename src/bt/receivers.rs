@@ -595,7 +595,7 @@ mod tests {
             let (_events, changes) = mpsc::sync_channel(1);
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = stop.clone();
-            let service = crate::bt::Service { rx, stop };
+            let service = crate::bt::Service { rx, stop, airpods_active: None };
             let worker_store = store.clone();
             let scans = &scans;
             scope.spawn(move || {

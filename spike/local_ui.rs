@@ -816,27 +816,29 @@ impl LocalPlugins {
             toggle = plugin_setting_switch_row(
                 ui, WIRELESS_PLUGIN_ID, crate::tr!("启用兼容包", "Enable compatibility pack"), &version, enabled, true,
             );
-            ui.add_enabled_ui(can_start || component.enabled, |ui| {
+            ui.add_enabled_ui(can_start, |ui| {
                 enhancement_toggle = plugin_setting_switch_row(
                     ui, "wireless-battery-component", crate::tr!("电量增强", "Battery reporting"),
-                    if component.busy { crate::tr!("正在准备 HaloBattery 采集组件…", "Preparing the HaloBattery component…") }
-                    else if component.installed { crate::tr!("HaloBattery 采集组件已就绪", "HaloBattery component ready") }
-                    else { crate::tr!("首次开启时单独下载 HaloBattery 采集组件", "Downloads the HaloBattery component when first enabled") },
-                    component.enabled, true,
+                    crate::tr!("自动读取已连接的 AirPods 和兼容接收器电量", "Automatically read battery levels for connected AirPods and compatible receivers"),
+                    can_start && component.enabled, true,
                 );
             });
-            if let Some(error) = &component.error {
-                settings_hint(ui, error);
-            }
-            if can_start && component.enabled && !component.busy {
-                ui.horizontal_wrapped(|ui| {
-                    enhancement_update = ui.small_button(
-                        if component.installed { crate::tr!("检查组件更新", "Check for component updates") } else { crate::tr!("重试下载", "Retry download") }
-                    ).clicked();
-                    if let Some(message) = component.update_message {
-                        settings_hint(ui, message);
-                    }
-                });
+            if can_start && component.enabled {
+                if let Some(error) = &component.error {
+                    settings_hint(ui, error);
+                }
+                if component.busy {
+                    settings_hint(ui, crate::tr!("正在准备 HaloBattery 采集组件…", "Preparing the HaloBattery component…"));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        enhancement_update = ui.small_button(
+                            if component.installed { crate::tr!("检查组件更新", "Check for component updates") } else { crate::tr!("重试下载", "Retry download") }
+                        ).clicked();
+                        if let Some(message) = component.update_message {
+                            settings_hint(ui, message);
+                        }
+                    });
+                }
             }
             egui::CollapsingHeader::new(egui::RichText::new(crate::tr!("兼容接收器", "Compatible receivers")).size(12.5))
                 .id_salt("wireless-compat-receivers")
@@ -882,11 +884,14 @@ impl LocalPlugins {
         if enhancement_toggle || enhancement_update {
             let ctx = ui.ctx().clone();
             let viewport = ctx.viewport_id();
-            let wake = move || ctx.request_repaint_of(viewport);
+            let wake = move || {
+                ctx.request_repaint_of(viewport);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            };
             if enhancement_toggle {
-                if let Err(error) = enhancement.set_enabled(!component.enabled, wake) {
-                    ui.data_mut(|data| data.insert_temp(error_id, Some(error)));
-                }
+                let error = enhancement.set_enabled(!component.enabled, true, wake).err();
+                ui.data_mut(|data| data.insert_temp(error_id, error));
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
             } else {
                 enhancement.check_update(wake);
             }
