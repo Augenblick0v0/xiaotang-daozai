@@ -229,54 +229,6 @@ mod tests {
         assert_eq!(backends,[eframe::wgpu::Backends::DX12,eframe::wgpu::Backends::VULKAN],"先 Direct3D 12，失败再 Vulkan");
     }
 
-    #[test]
-    fn display_adapter_wins_over_power_preference(){
-        let integrated=AdapterFit{integrated:true,..Default::default()};
-        let discrete=AdapterFit{discrete:true,..Default::default()};
-        let driving=|fit:AdapterFit|AdapterFit{drives_display:true,..fit};
-        let island=|fit:AdapterFit|AdapterFit{owns_island_display:true,drives_display:true,..fit};
-        // 独显直连：核显不驱动任何屏幕，改用独显（#351）。
-        assert_eq!(pick_adapter(&[integrated,driving(discrete)],false),Some(1));
-        // 混合模式、岛在独显接的外接屏上：用独显，避免跨显卡呈现。
-        assert_eq!(pick_adapter(&[driving(integrated),island(discrete)],false),Some(1));
-        // 混合模式、岛在核显接的内屏上：保持核显，省电。
-        assert_eq!(pick_adapter(&[island(integrated),driving(discrete)],false),Some(0));
-        assert_eq!(pick_adapter(&[island(integrated),driving(discrete)],true),Some(0),"排障开关不改屏幕所属显卡");
-        // 都不驱动屏幕（远程桌面、虚拟显示器）：按功耗偏好。
-        assert_eq!(pick_adapter(&[discrete,integrated],false),Some(1));
-        assert_eq!(pick_adapter(&[discrete,integrated],true),Some(0));
-        // 条件相同时保持系统枚举顺序。
-        assert_eq!(pick_adapter(&[integrated,integrated],false),Some(0));
-        assert_eq!(pick_adapter(&[],false),None);
-    }
-
-    #[test]
-    fn dx12_memory_fallback_starts_with_vulkan_then_dx12(){
-        let backends=|prefer_vulkan:bool,fail:&[eframe::wgpu::Backends]|{
-            let mut tried=Vec::new();
-            let result=launch_compatible_with(prefer_vulkan,eframe::NativeOptions::default(),&mut |options|{
-                let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=options.wgpu_options.wgpu_setup else{panic!("应创建兼容图形设备")};
-                tried.push(setup.instance_descriptor.backends);
-                if fail.contains(&setup.instance_descriptor.backends) {Err(no_adapter())} else {Ok(())}
-            });
-            (result.is_ok(),tried)
-        };
-        use eframe::wgpu::Backends;
-        assert_eq!(backends(true,&[]),(true,vec![Backends::VULKAN]),"先用 Vulkan");
-        assert_eq!(backends(true,&[Backends::VULKAN]),(true,vec![Backends::VULKAN,Backends::DX12]),"Vulkan 不可用时回到 DX12");
-        assert_eq!(backends(true,&[Backends::VULKAN,Backends::DX12]),(false,vec![Backends::VULKAN,Backends::DX12]),"不重复尝试 Vulkan");
-        assert_eq!(backends(false,&[]),(true,vec![Backends::DX12]));
-    }
-
-    #[test]
-    fn gpu_override_only_switches_to_high_performance(){
-        use eframe::wgpu::PowerPreference::{HighPerformance,LowPower};
-        assert_eq!(power_preference(None),LowPower);
-        assert_eq!(power_preference(Some(" High ")),HighPerformance);
-        assert_eq!(power_preference(Some("low")),LowPower);
-        assert_eq!(power_preference(Some("nvidia")),LowPower,"无法识别的值沿用默认");
-    }
-
     #[cfg(all(windows, feature = "sdk-material"))]
     #[test]
     fn compatible_fallbacks_drop_the_transparent_swapchain() {
@@ -383,5 +335,61 @@ mod tests {
         }).unwrap_err().to_string();
         assert!(error.contains("OpenGL 2.0") && error.contains("没有可用的图形设备"));
         assert_eq!(attempts,2);
+    }
+}
+
+/// #351：兼容渲染选显卡与后端回退。
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+
+    fn no_adapter()->eframe::Error { eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSuitableAdapterFound("测试".into())) }
+
+    #[test]
+    fn display_adapter_wins_over_power_preference(){
+        let integrated=AdapterFit{integrated:true,..Default::default()};
+        let discrete=AdapterFit{discrete:true,..Default::default()};
+        let driving=|fit:AdapterFit|AdapterFit{drives_display:true,..fit};
+        let island=|fit:AdapterFit|AdapterFit{owns_island_display:true,drives_display:true,..fit};
+        // 独显直连：核显不驱动任何屏幕，改用独显（#351）。
+        assert_eq!(pick_adapter(&[integrated,driving(discrete)],false),Some(1));
+        // 混合模式、岛在独显接的外接屏上：用独显，避免跨显卡呈现。
+        assert_eq!(pick_adapter(&[driving(integrated),island(discrete)],false),Some(1));
+        // 混合模式、岛在核显接的内屏上：保持核显，省电。
+        assert_eq!(pick_adapter(&[island(integrated),driving(discrete)],false),Some(0));
+        assert_eq!(pick_adapter(&[island(integrated),driving(discrete)],true),Some(0),"排障开关不改屏幕所属显卡");
+        // 都不驱动屏幕（远程桌面、虚拟显示器）：按功耗偏好。
+        assert_eq!(pick_adapter(&[discrete,integrated],false),Some(1));
+        assert_eq!(pick_adapter(&[discrete,integrated],true),Some(0));
+        // 条件相同时保持系统枚举顺序。
+        assert_eq!(pick_adapter(&[integrated,integrated],false),Some(0));
+        assert_eq!(pick_adapter(&[],false),None);
+    }
+
+    #[test]
+    fn dx12_memory_fallback_starts_with_vulkan_then_dx12(){
+        let backends=|prefer_vulkan:bool,fail:&[eframe::wgpu::Backends]|{
+            let mut tried=Vec::new();
+            let result=launch_compatible_with(prefer_vulkan,eframe::NativeOptions::default(),&mut |options|{
+                let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=options.wgpu_options.wgpu_setup else{panic!("应创建兼容图形设备")};
+                tried.push(setup.instance_descriptor.backends);
+                if fail.contains(&setup.instance_descriptor.backends) {Err(no_adapter())} else {Ok(())}
+            });
+            (result.is_ok(),tried)
+        };
+        use eframe::wgpu::Backends;
+        assert_eq!(backends(true,&[]),(true,vec![Backends::VULKAN]),"先用 Vulkan");
+        assert_eq!(backends(true,&[Backends::VULKAN]),(true,vec![Backends::VULKAN,Backends::DX12]),"Vulkan 不可用时回到 DX12");
+        assert_eq!(backends(true,&[Backends::VULKAN,Backends::DX12]),(false,vec![Backends::VULKAN,Backends::DX12]),"不重复尝试 Vulkan");
+        assert_eq!(backends(false,&[]),(true,vec![Backends::DX12]));
+    }
+
+    #[test]
+    fn gpu_override_only_switches_to_high_performance(){
+        use eframe::wgpu::PowerPreference::{HighPerformance,LowPower};
+        assert_eq!(power_preference(None),LowPower);
+        assert_eq!(power_preference(Some(" High ")),HighPerformance);
+        assert_eq!(power_preference(Some("low")),LowPower);
+        assert_eq!(power_preference(Some("nvidia")),LowPower,"无法识别的值沿用默认");
     }
 }

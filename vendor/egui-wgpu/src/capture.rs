@@ -19,11 +19,12 @@ use wgpu::{BindGroupLayout, MultisampleState, StoreOp};
 /// to the cpu.
 pub struct CaptureState {
     available_buffer: Arc<Mutex<Option<wgpu::Buffer>>>,
-    in_flight: Arc<AtomicUsize>,
     padding: BufferPadding,
     pub texture: wgpu::Texture,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
+    /// 已提交、尚未交回映射的读回数。
+    in_flight: Arc<AtomicUsize>,
 }
 
 pub type CaptureReceiver = mpsc::Receiver<(ViewportId, Vec<UserData>, ColorImage)>;
@@ -66,11 +67,11 @@ impl CaptureState {
 
         Self {
             available_buffer: Default::default(),
-            in_flight: Default::default(),
             padding,
             texture,
             pipeline,
             bind_group,
+            in_flight: Default::default(),
         }
     }
 
