@@ -6,6 +6,7 @@
 //! 吉祥物和岛上歌词是横向内容，侧边停靠时不显示。
 
 use crate::app::{App, Env, Phase, BAR_H_MIN, BAR_W_MIN, PILL_GAP, PW};
+use crate::bar_layout::{self as bar, ResidentItem};
 use crate::model::{Dock, IslandShape, ResidentDate};
 use crate::paint::{self, Card, H};
 use crate::resident_date::ResidentDay;
@@ -63,6 +64,26 @@ impl App {
         if self.notification_bell().is_some() { items.push(SideItem::Bell); }
         #[cfg(feature="sdk-js")]
         items.extend((0..self.pinned_displays.len()).map(SideItem::Pinned));
+        if !self.settings.resident_order.is_empty() {
+            items.sort_by_key(|item| {
+                let slot = match item {
+                    SideItem::Clock | SideItem::Date(_) => bar::CLOCK,
+                    SideItem::Weather => bar::WEATHER,
+                    SideItem::Battery => bar::BATTERY,
+                    SideItem::Music => bar::MUSIC,
+                    SideItem::Focus => bar::FOCUS,
+                    SideItem::Wireless => bar::BLUETOOTH,
+                    SideItem::Performance(_) => bar::PERFORMANCE,
+                    SideItem::Quota(..) => bar::QUOTA,
+                    SideItem::Bell => bar::BELL,
+                    #[cfg(feature="sdk-js")]
+                    SideItem::Pinned(index) => return self.settings.resident_order.iter().position(|entry| {
+                        matches!(entry, ResidentItem::Plugin(id) if *id == self.pinned_displays[*index].plugin)
+                    }).unwrap_or(usize::MAX),
+                };
+                self.settings.resident_order.iter().position(|entry| *entry == ResidentItem::Builtin(slot)).unwrap_or(usize::MAX)
+            });
+        }
         items
     }
 

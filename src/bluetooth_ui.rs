@@ -346,9 +346,11 @@ impl App {
             let fx=self.wireless_fx.get(&device.id);
             ring(c,left+9.0,15.0,&spec,device,fx,self.t);
             if self.resident_value(device) {reading(c,left+21.0+(w-21.0)/2.0,15.5,9.5,device,fx,self.t,false,1.0,true,false);}
-            let tip=format!("{} · {}",device.name,battery_label(device));
-            let hit=c.hit(left-2.0,2.0,w+4.0,26.0,("wireless-resident",&device.id));
-            if crate::quota_ui::bar_tooltip(hit,tip).clicked(){self.wireless_focus=Some(device.id.clone());self.show_page(BLUETOOTH_PAGE);}
+            if c.live {
+                let tip=format!("{} · {}",device.name,battery_label(device));
+                let hit=c.hit(left-2.0,2.0,w+4.0,26.0,("wireless-resident",&device.id));
+                if crate::quota_ui::bar_tooltip(hit,tip).clicked(){self.wireless_focus=Some(device.id.clone());self.show_page(BLUETOOTH_PAGE);}
+            }
             left+=w+8.0;
         }
     }
