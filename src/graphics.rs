@@ -12,6 +12,13 @@ fn compatible(mut options:eframe::NativeOptions,backends:eframe::wgpu::Backends)
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=&mut options.wgpu_options.wgpu_setup {
         setup.instance_descriptor.backends=backends;
         setup.power_preference=power_preference(std::env::var("DAOZAI_GPU").ok().as_deref());
+        // DX12 在一块显卡上渲染、再交给另一块显卡驱动的屏幕显示时，部分驱动（AMD 核显 + 独显直连，#351）
+        // 每次呈现都会泄漏几百 KB 进程内存。优先用驱动岛所在屏幕的显卡，避开跨显卡呈现。
+        #[cfg(windows)]
+        if backends==eframe::wgpu::Backends::DX12 {
+            let prefer_high=setup.power_preference==eframe::wgpu::PowerPreference::HighPerformance;
+            setup.native_adapter_selector=Some(std::sync::Arc::new(move|adapters,surface|select_display_adapter(adapters,surface,prefer_high)));
+        }
         // 默认的 Performance 让 DX12 分配器按 256MB 显存块 + 64MB 上传块预留。核显没有独立显存，
         // 这些都算进岛仔进程内存（实测 60MB → 530MB）。岛仔的纹理只有几 MB，按小块分配即可。
         let base=setup.device_descriptor.clone();
@@ -19,6 +26,69 @@ fn compatible(mut options:eframe::NativeOptions,backends:eframe::wgpu::Backends)
     }
     options
 }
+/// 选择兼容渲染用的显卡时考虑的条件。
+#[derive(Clone,Copy,Debug,Default,PartialEq)]
+struct AdapterFit {
+    /// 岛所在的屏幕接在这块显卡上。
+    owns_island_display:bool,
+    /// 这块显卡至少驱动一块屏幕（独显直连时核显一块都不驱动）。
+    drives_display:bool,
+    integrated:bool,
+    discrete:bool,
+}
+
+/// 先选驱动岛所在屏幕的显卡，其次选驱动任意屏幕的显卡，最后按功耗偏好。条件相同时保持系统枚举顺序。
+fn pick_adapter(fits:&[AdapterFit],prefer_high:bool)->Option<usize> {
+    let power=|fit:&AdapterFit|if prefer_high {fit.discrete} else {fit.integrated};
+    (0..fits.len()).max_by_key(|&index|{
+        let fit=&fits[index];
+        (fit.owns_island_display,fit.drives_display,power(fit),std::cmp::Reverse(index))
+    })
+}
+
+#[cfg(windows)]
+fn select_display_adapter(adapters:&[eframe::wgpu::Adapter],surface:Option<&eframe::wgpu::Surface<'_>>,prefer_high:bool)->Result<eframe::wgpu::Adapter,String> {
+    let usable:Vec<&eframe::wgpu::Adapter>=adapters.iter()
+        .filter(|adapter|surface.is_none_or(|surface|adapter.is_surface_supported(surface)))
+        .collect();
+    let island=island_monitor();
+    let fits:Vec<AdapterFit>=usable.iter().map(|adapter|{
+        let kind=adapter.get_info().device_type;
+        let monitors=adapter_monitors(adapter);
+        AdapterFit{
+            owns_island_display:island.is_some_and(|island|monitors.contains(&island)),
+            drives_display:!monitors.is_empty(),
+            integrated:kind==eframe::wgpu::DeviceType::IntegratedGpu,
+            discrete:kind==eframe::wgpu::DeviceType::DiscreteGpu,
+        }
+    }).collect();
+    let index=pick_adapter(&fits,prefer_high).ok_or_else(||"没有能显示到岛仔窗口的 DX12 显卡".to_string())?;
+    Ok(usable[index].clone())
+}
+
+/// 设置里选定的岛体屏幕（未选时为主屏）的 HMONITOR。
+#[cfg(windows)]
+fn island_monitor()->Option<isize> {
+    use windows::Win32::{Foundation::POINT,Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTOPRIMARY}};
+    let displays=daozai::display_layout::connected();
+    let display=daozai::display_layout::selected(&displays,&daozai::model::Settings::load().display_id)?;
+    let b=display.bounds;
+    let center=POINT{x:b.left+(b.right-b.left)/2,y:b.top+(b.bottom-b.top)/2};
+    let monitor=unsafe{MonitorFromPoint(center,MONITOR_DEFAULTTOPRIMARY)};
+    (!monitor.is_invalid()).then_some(monitor.0 as isize)
+}
+
+/// 这块 DX12 显卡当前驱动的屏幕。
+#[cfg(windows)]
+fn adapter_monitors(adapter:&eframe::wgpu::Adapter)->Vec<isize> {
+    let Some(raw)=(unsafe{adapter.as_hal::<eframe::wgpu::hal::api::Dx12,_,_>(|hal|hal.map(|adapter|adapter.raw_dxgi_adapter().clone()))}) else {return Vec::new()};
+    (0..).map_while(|index|unsafe{raw.EnumOutputs(index)}.ok())
+        .filter_map(|output|unsafe{output.GetDesc()}.ok())
+        .filter(|desc|desc.AttachedToDesktop.as_bool())
+        .map(|desc|desc.Monitor.0 as isize)
+        .collect()
+}
+
 /// 排障用：`DAOZAI_GPU=high` 在双显卡电脑上改用独立显卡，其余情况沿用低功耗显卡。
 fn power_preference(value:Option<&str>)->eframe::wgpu::PowerPreference {
     if value.is_some_and(|value|value.trim().eq_ignore_ascii_case("high")) {eframe::wgpu::PowerPreference::HighPerformance}
@@ -146,6 +216,27 @@ mod tests {
         });
         assert!(result.is_ok());
         assert_eq!(backends,[eframe::wgpu::Backends::DX12,eframe::wgpu::Backends::VULKAN],"先 Direct3D 12，失败再 Vulkan");
+    }
+
+    #[test]
+    fn display_adapter_wins_over_power_preference(){
+        let integrated=AdapterFit{integrated:true,..Default::default()};
+        let discrete=AdapterFit{discrete:true,..Default::default()};
+        let driving=|fit:AdapterFit|AdapterFit{drives_display:true,..fit};
+        let island=|fit:AdapterFit|AdapterFit{owns_island_display:true,drives_display:true,..fit};
+        // 独显直连：核显不驱动任何屏幕，改用独显（#351）。
+        assert_eq!(pick_adapter(&[integrated,driving(discrete)],false),Some(1));
+        // 混合模式、岛在独显接的外接屏上：用独显，避免跨显卡呈现。
+        assert_eq!(pick_adapter(&[driving(integrated),island(discrete)],false),Some(1));
+        // 混合模式、岛在核显接的内屏上：保持核显，省电。
+        assert_eq!(pick_adapter(&[island(integrated),driving(discrete)],false),Some(0));
+        assert_eq!(pick_adapter(&[island(integrated),driving(discrete)],true),Some(0),"排障开关不改屏幕所属显卡");
+        // 都不驱动屏幕（远程桌面、虚拟显示器）：按功耗偏好。
+        assert_eq!(pick_adapter(&[discrete,integrated],false),Some(1));
+        assert_eq!(pick_adapter(&[discrete,integrated],true),Some(0));
+        // 条件相同时保持系统枚举顺序。
+        assert_eq!(pick_adapter(&[integrated,integrated],false),Some(0));
+        assert_eq!(pick_adapter(&[],false),None);
     }
 
     #[test]
