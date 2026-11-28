@@ -32,10 +32,6 @@ pub(super) struct Sampler {
     max_mhz: Option<Option<f32>>,
     net: Option<(Instant, Interfaces)>,
     disk: Option<Counters>,
-    /// 任务管理器口径的处理器利用率（按当前频率折算），打不开计数器时退回按时间统计。
-    utility: Option<Option<Utility>>,
-    /// 处理器利用率与按时间统计的占用之比，用来把程序排行的占比折算成任务管理器口径。
-    cpu_scale: f32,
     gpu: Option<Gpu>,
     gpu_retry: Option<Instant>,
     /// 上一次的程序处理器时间（按进程号和创建时间区分），只在展开页打开时保留。
@@ -50,7 +46,9 @@ impl Sampler {
     pub fn read(&mut self, now: Instant, detail: bool, temperature: bool) -> Reading {
         let mut r = Reading::default();
         let times = cpu_times();
-        let time_load = self.cpu.zip(times).and_then(|(prev, cur)| cpu_load(prev, cur));
+        // 按时间统计，与任务管理器「进程」页的 CPU 总值一致。「% Processor Utility」按频率折算，
+        // 在大小核处理器上实测约高一倍（任务管理器 12.5%、按时间 13.7%、Utility 27.7%），不采用。
+        r.cpu = self.cpu.zip(times).and_then(|(prev, cur)| cpu_load(prev, cur));
         if temperature {
             r.cpu_temp = cpu_temperature::read();
         }
@@ -63,15 +61,6 @@ impl Sampler {
             }
         }
         self.cores = cores;
-        // 任务管理器（Windows 10 起）按「% Processor Utility」显示：忙碌时间再乘当前频率与基础频率之比，
-        // 睿频时比按时间统计高、降频时低（#381 的补充）。读不到时保留按时间统计的结果。
-        let (utility, utility_cores) = self.utility.get_or_insert_with(Utility::open).as_ref().map(Utility::read).unwrap_or_default();
-        r.cpu = utility.or(time_load);
-        self.cpu_scale = utility_scale(time_load, utility);
-        r.cpu_kernel = r.cpu_kernel.map(|kernel| (kernel * self.cpu_scale).min(100.));
-        if !utility_cores.is_empty() {
-            r.cores = utility_cores;
-        }
         let mut mem = MEMORYSTATUSEX {
             dwLength: size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
@@ -130,7 +119,6 @@ impl Sampler {
         if let Some(table) = process_table(&mut self.process_buffer) {
             // 处理器组超过一个（64 线程以上）时 cores 只含当前组，这里按全部逻辑处理器算。
             let threads = logical_processors().or_else(|| self.cores.as_ref().map(|c| c.len())).unwrap_or(1).max(1) as f64;
-            let scale = self.cpu_scale as f64;
             let elapsed = self.processes.as_ref().map(|(at, _)| now.duration_since(*at).as_secs_f64());
             let mut programs: HashMap<String, Process> = HashMap::new();
             let mut biggest: HashMap<String, u64> = HashMap::new();
@@ -139,7 +127,7 @@ impl Sampler {
                 let (cpu, io) = match (&self.processes, elapsed) {
                     (Some((_, prev)), Some(secs)) if secs > 0. && secs <= 5. => match prev.get(&(entry.pid, entry.created)) {
                         Some((cpu, io)) => (
-                            entry.cpu.checked_sub(*cpu).map_or(0., |ticks| (ticks as f64 / (secs * 1e7 * threads) * 100. * scale).min(100.) as f32),
+                            entry.cpu.checked_sub(*cpu).map_or(0., |ticks| (ticks as f64 / (secs * 1e7 * threads) * 100.).min(100.) as f32),
                             entry.io.checked_sub(*io).map_or(0., |bytes| (bytes as f64 / secs) as f32),
                         ),
                         None => (0., 0.),
@@ -388,14 +376,6 @@ fn cpu_load(prev: [u64; 2], cur: [u64; 2]) -> Option<f32> {
     (total > 0).then(|| 100. * busy as f32 / total as f32)
 }
 
-/// 利用率与按时间统计的占用之比；两者缺一或接近空闲时按 1 算，避免把零头放大。
-fn utility_scale(time: Option<f32>, utility: Option<f32>) -> f32 {
-    match (time, utility) {
-        (Some(time), Some(utility)) if time >= 1. => (utility / time).clamp(0.1, 4.),
-        _ => 1.,
-    }
-}
-
 /// 全部处理器组的逻辑处理器数。
 fn logical_processors() -> Option<usize> {
     const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
@@ -403,84 +383,6 @@ fn logical_processors() -> Option<usize> {
     (count > 0).then_some(count as usize)
 }
 
-/// 「Processor Information」实例名是「组,序号」；按组和序号排好，去掉各级合计。
-fn core_order(name: &str) -> Option<(u32, u32)> {
-    let (group, index) = name.split_once(',')?;
-    Some((group.trim().parse().ok()?, index.trim().parse().ok()?))
-}
-
-/// 双精度读数且不截到 100（PDH_FMT_NOCAP100 = 0x8000），睿频时单核利用率会超过 100，由调用方截断。
-const UTILITY_FORMAT: PDH_FMT = PDH_FMT(PDH_FMT_DOUBLE.0 | 0x8000);
-
-/// 任务管理器口径的处理器利用率：总体与逐个逻辑处理器，覆盖全部处理器组。
-struct Utility {
-    query: isize,
-    total: isize,
-    cores: isize,
-}
-impl Utility {
-    fn open() -> Option<Self> {
-        let mut utility = Self { query: 0, total: 0, cores: 0 };
-        if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut utility.query) } != 0 {
-            return None;
-        }
-        let total = unsafe { PdhAddEnglishCounterW(utility.query, w!("\\Processor Information(_Total)\\% Processor Utility"), 0, &mut utility.total) };
-        // 旧系统没有这个计数器：放弃，继续按时间统计。
-        if total != 0 {
-            return None;
-        }
-        unsafe { PdhAddEnglishCounterW(utility.query, w!("\\Processor Information(*)\\% Processor Utility"), 0, &mut utility.cores) };
-        // 速率计数器要先采一次基准。
-        unsafe { PdhCollectQueryData(utility.query) };
-        Some(utility)
-    }
-    fn read(&self) -> (Option<f32>, Vec<f32>) {
-        if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return (None, Vec::new());
-        }
-        let mut value = PDH_FMT_COUNTERVALUE::default();
-        let total = (unsafe { PdhGetFormattedCounterValue(self.total, UTILITY_FORMAT, None, &mut value) } == 0 && value.CStatus <= 1)
-            .then(|| unsafe { value.Anonymous.doubleValue } as f32)
-            .filter(|v| v.is_finite())
-            .map(|v| v.clamp(0., 100.));
-        (total, self.cores())
-    }
-    fn cores(&self) -> Vec<f32> {
-        if self.cores == 0 {
-            return Vec::new();
-        }
-        let (mut size, mut count) = (0u32, 0u32);
-        unsafe { PdhGetFormattedCounterArrayW(self.cores, UTILITY_FORMAT, &mut size, &mut count, None) };
-        if size == 0 {
-            return Vec::new();
-        }
-        // 缓冲区里先是 count 个条目，后面跟着实例名字符串；按 8 字节对齐分配。
-        let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
-        let items = buffer.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-        if unsafe { PdhGetFormattedCounterArrayW(self.cores, UTILITY_FORMAT, &mut size, &mut count, Some(items)) } != 0 {
-            return Vec::new();
-        }
-        let items = unsafe { std::slice::from_raw_parts(items, count as usize) };
-        let mut cores: Vec<((u32, u32), f32)> = items
-            .iter()
-            .filter(|item| item.FmtValue.CStatus <= 1)
-            .filter_map(|item| {
-                let name = unsafe { item.szName.to_string() }.ok()?;
-                let value = unsafe { item.FmtValue.Anonymous.doubleValue } as f32;
-                Some((core_order(&name)?, if value.is_finite() { value.clamp(0., 100.) } else { 0. }))
-            })
-            .collect();
-        cores.sort_by_key(|(order, _)| *order);
-        cores.into_iter().map(|(_, value)| value).collect()
-    }
-}
-impl Drop for Utility {
-    fn drop(&mut self) {
-        if self.query != 0 {
-            unsafe { PdhCloseQuery(self.query) };
-        }
-    }
-}
 
 fn interfaces() -> Option<(Interfaces, u64)> {
     let mut table = std::ptr::null_mut();
@@ -852,25 +754,13 @@ mod tests {
         assert_eq!(pick_gpu(&[]), None);
     }
     #[test]
-    fn utility_matches_task_manager_and_lists_every_core_in_order() {
-        assert_eq!(utility_scale(Some(30.), Some(54.)), 1.8, "睿频时利用率高于按时间统计");
-        assert_eq!(utility_scale(Some(0.5), Some(3.)), 1., "接近空闲时不放大零头");
-        assert_eq!(utility_scale(None, Some(40.)), 1.);
-        assert_eq!(core_order("1,5"), Some((1, 5)));
-        assert_eq!(core_order("0,_Total"), None);
-        assert_eq!(core_order("_Total"), None);
+    fn engine_counter_luids_use_the_task_manager_instance_format() {
         assert_eq!(luid_key(LUID { LowPart: 0x10375, HighPart: 0 }), "luid_0x00000000_0x00010375");
         // 本机有 GPU 时，计数器列表能读到真实适配器。
         if let Some(luids) = engine_counter_luids() {
             assert!(luids.iter().all(|key| key.len() == "luid_0x00000000_0x00000000".len()));
         }
-        // 本机实测：利用率计数器可用，逐核数与全部逻辑处理器一致。
-        let Some(utility) = Utility::open() else { return };
-        std::thread::sleep(Duration::from_millis(600));
-        let (total, cores) = utility.read();
-        assert!(total.is_some_and(|v| (0.0..=100.0).contains(&v)));
-        assert_eq!(Some(cores.len()), logical_processors());
-        assert!(cores.iter().all(|v| (0.0..=100.0).contains(v)));
+        assert!(logical_processors().is_some_and(|n| n > 0));
     }
     #[test]
     fn detail_sampling_lists_programs_and_volumes() {
@@ -891,8 +781,7 @@ mod tests {
     fn windows_samples_live_cpu_and_memory() {
         let mut sampler = Sampler::default();
         let first = sampler.read(Instant::now(), false, false);
-        // 利用率计数器打开时已采好基准，第一次就可能有读数；按时间统计时第一次没有。
-        assert!(first.cpu.is_none_or(|v| (0.0..=100.0).contains(&v)));
+        assert!(first.cpu.is_none());
         std::thread::sleep(Duration::from_millis(1050));
         let next = sampler.read(Instant::now(), false, false);
         assert!(next.cpu.is_some_and(|v| (0.0..=100.0).contains(&v)));
