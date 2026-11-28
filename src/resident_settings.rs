@@ -61,7 +61,7 @@ impl crate::app::App {
         let mut movement=None;
         let label=|slot|match slot{
             CLOCK if day.is_some()=>if clock.is_some(){crate::tr!("时间和日期", "Time and date")}else{crate::tr!("日期", "Date")},
-            CLOCK=>crate::tr!("时间", "Time"),BATTERY=>crate::tr!("电量", "Battery"),WEATHER=>crate::tr!("天气", "Weather"),QUOTA=>crate::tr!("AI 额度", "AI usage"),MUSIC=>crate::tr!("音乐", "Music"),FOCUS=>crate::tr!("专注", "Focus"),PERFORMANCE=>crate::tr!("系统性能", "System performance"),_=>crate::tr!("吉祥物", "Mascot")};
+            CLOCK=>crate::tr!("时间", "Time"),BATTERY=>crate::tr!("电脑电量", "Computer Battery"),WEATHER=>crate::tr!("天气", "Weather"),QUOTA=>crate::tr!("AI 额度", "AI usage"),MUSIC=>crate::tr!("音乐", "Music"),FOCUS=>crate::tr!("专注", "Focus"),PERFORMANCE=>crate::tr!("系统性能", "System performance"),_=>crate::tr!("吉祥物", "Mascot")};
         for (index,&slot) in order.iter().enumerate(){
             let x=cx+layout.x[slot].unwrap();
             let width=match slot{CLOCK=>layout.widths[CLOCK],BATTERY=>20.0,WEATHER=>layout.widths[WEATHER],PET=>32.0,MUSIC=>14.0,FOCUS=>crate::focus_bar::WIDTH,PERFORMANCE=>layout.widths[PERFORMANCE],_=>{

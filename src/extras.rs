@@ -2196,7 +2196,10 @@ impl App {
                         ui.add_enabled_ui(on,|ui|{
                             settings_label(ui,crate::tr!("岛上常驻", "Always on the Island"));
                             settings_card(ui,|ui|{
-                                resident_setting_row(ui,crate::tr!("无线设备电量", "Wireless Battery Levels"),crate::tr!("收起时显示，最多两台", "Show up to two devices when collapsed"),on,&mut self.settings.show_bluetooth);
+                                resident_setting_row(ui,crate::tr!("无线设备电量", "Wireless Battery Levels"),
+                                    crate::tr!("收起时显示耳机、鼠标等设备的电量，最多两台。台式机也可用",
+                                        "When collapsed, show battery levels for up to two devices, such as headphones or a mouse. Works on desktops."),
+                                    on,&mut self.settings.show_bluetooth);
                                 if self.settings.show_bluetooth {
                                     settings_separator(ui);
                                     self.wireless_resident_settings(ui);
@@ -2240,12 +2243,16 @@ impl App {
                             ui.separator();
                             setting_row(ui,crate::tr!("时间", "Time"),crate::tr!("关闭后仍可在展开顶栏查看", "Time stays visible in the expanded header"),&mut self.settings.show_clock);
                             ui.separator();
-                            setting_row(ui,crate::tr!("电量", "Battery"),crate::tr!("无电池设备自动隐藏", "Hidden on computers without a battery"),&mut self.settings.show_battery);
+                            setting_row(ui,crate::tr!("电脑电量", "Computer Battery"),
+                                crate::tr!("显示电脑自带电池的电量，无电池时自动隐藏", "Show this computer’s battery level. Hidden if it has no battery."),
+                                &mut self.settings.show_battery);
                             ui.separator();
                             resident_setting_row(ui,crate::tr!("天气", "Weather"),crate::tr!("天气图标和温度，点击打开天气页", "Show a weather icon and temperature. Click to open Weather."),
                                 self.module_on(crate::app::WEATHER_PAGE),&mut self.settings.show_weather);
                             ui.separator();
-                            resident_setting_row(ui,crate::tr!("无线设备电量", "Wireless Battery Levels"),crate::tr!("收起时显示，最多两台", "Show up to two devices when collapsed"),
+                            resident_setting_row(ui,crate::tr!("无线设备电量", "Wireless Battery Levels"),
+                                crate::tr!("收起时显示耳机、鼠标等设备的电量，最多两台。台式机也可用",
+                                    "When collapsed, show battery levels for up to two devices, such as headphones or a mouse. Works on desktops."),
                                 self.module_on(crate::app::BLUETOOTH_PAGE),&mut self.settings.show_bluetooth);
                             ui.separator();
                             ui.add_enabled_ui(self.module_on(crate::app::PERFORMANCE_PAGE),|ui|setting_row(ui,crate::tr!("系统性能", "Performance"),crate::tr!("点击常驻指标打开性能页", "Click a metric to open Performance"),&mut self.settings.show_performance));
