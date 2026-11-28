@@ -1,6 +1,11 @@
 use super::*;
 use super::market_browse_model::{self as browse, Category, PageItem};
 
+#[path = "market_browse_controls.rs"]
+mod controls;
+#[path = "market_browse_list.rs"]
+mod list;
+
 fn detail_id() -> egui::Id {
     egui::Id::new("plugin-market-details")
 }
@@ -121,6 +126,7 @@ fn market_pagination(
     range: std::ops::Range<usize>,
     total: usize,
     page: usize,
+    width: f32,
 ) -> Option<usize> {
     ui.separator();
     let pages = browse::page_count(total);
@@ -179,15 +185,19 @@ fn market_pagination(
     };
     if pages == 1 {
         settings_hint(ui, &summary);
-    } else if ui.available_width() >= 535.0 {
-        ui.horizontal(|ui| {
-            settings_hint(ui, &summary);
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), 26.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                controls,
-            );
-        });
+    } else if width >= 535.0 {
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 26.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                settings_hint(ui, &summary);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 26.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    controls,
+                );
+            },
+        );
     } else {
         settings_hint(ui, &summary);
         ui.horizontal_wrapped(controls);
@@ -364,7 +374,7 @@ fn heart(ui: &mut egui::Ui, id: &str, saved: bool) -> egui::Response {
 
 /// 刷新目录按钮：同步时图标自己转，失败时边框变琥珀色呼吸，悬停看原因。
 fn refresh_button(ui: &mut egui::Ui, enabled: bool, spinning: bool, failure: Option<&str>) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 26.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, controls::TOOL_HEIGHT), egui::Sense::hover());
     let response = ui.interact(rect, egui::Id::new("plugin-market-refresh"), if enabled {
         egui::Sense::click()
     } else {
@@ -471,21 +481,15 @@ impl LocalPlugins {
         }
 
         let mut search = |ui: &mut egui::Ui, width: f32| {
-            if ui
-                .add_sized(
-                    egui::vec2(width, 29.0),
-                    egui::TextEdit::singleline(&mut state.query)
-                        .id(state_id.with("query"))
-                        .margin(egui::Margin::symmetric(8, 5))
-                        .hint_text("搜索插件名称、作者或用途"),
-                )
-                .changed()
-            {
+            if controls::search_field(
+                ui, state_id.with("query"), &mut state.query, width, "搜索插件名称、作者或用途",
+            ).changed() {
                 state.page = 1;
             }
         };
         let mut controls = |ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing = egui::vec2(7.0, 6.0);
+            ui.spacing_mut().interact_size.y = controls::TOOL_HEIGHT;
             egui::ComboBox::from_id_salt(state_id.with("sort"))
                 .width(72.0)
                 .selected_text(state.order.label())
@@ -538,18 +542,18 @@ impl LocalPlugins {
         let tools_layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
         let mut show_controls = |ui: &mut egui::Ui| {
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), 30.0),
+                egui::vec2(ui.available_width(), controls::TOOL_HEIGHT),
                 tools_layout,
                 &mut controls,
             );
         };
-        if available >= 560.0 {
-            ui.horizontal(|ui| {
-                search(ui, (available * 0.42).min(346.0));
+        if available >= 545.0 {
+            ui.horizontal_top(|ui| {
+                search(ui, (available - 350.0).clamp(165.0, 370.0));
                 show_controls(ui);
             });
         } else {
-            search(ui, available.min(346.0));
+            search(ui, available);
             show_controls(ui);
         }
         if state.order != previous_order {
@@ -671,28 +675,7 @@ impl LocalPlugins {
             state.category = None;
             state.page = 1;
         }
-        ui.add_space(3.0);
-        ui.separator();
-        ui.add_space(4.0);
-
-        if std::mem::take(&mut state.scroll_to_cards) && ui.cursor().top() < ui.clip_rect().top() {
-            ui.scroll_to_cursor_animation(
-                Some(egui::Align::Min),
-                egui::style::ScrollAnimation::none(),
-            );
-        }
-        if catalog.is_none() {
-            settings_card(ui, |ui| {
-                if syncing {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        settings_hint(ui, "正在同步插件集市…");
-                    });
-                } else {
-                    ui.strong("暂时无法加载集市，请刷新重试");
-                }
-            });
-        }
+        ui.add_space(5.0);
         let mut entries: Vec<_> = matches
             .into_iter()
             .filter(|(_, kind, saved)| {
@@ -715,7 +698,57 @@ impl LocalPlugins {
         };
         let total = entries.len() + unavailable.len();
         state.page = state.page.min(browse::page_count(total));
-        let range = browse::page_range(total, state.page);
+        let mut preferences = self.market_browse_preferences;
+        let mut choices = |ui: &mut egui::Ui| {
+            controls::view_choices(ui, &mut preferences.list, &mut preferences.paged, false);
+        };
+        ui.horizontal_wrapped(|ui| {
+            if catalog.is_some() || total > 0 {
+                settings_hint(ui, &format!("共 {total} 款插件"));
+            }
+            if available >= 465.0 {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), controls::TOOL_HEIGHT),
+                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                    &mut choices,
+                );
+            } else {
+                choices(ui);
+            }
+        });
+        if preferences != self.market_browse_preferences {
+            self.market_browse_preferences = preferences;
+            if let Err(error) = preferences.write(&self.dir) {
+                self.notice = error.to_string();
+            }
+            ui.ctx().request_repaint();
+        }
+        ui.separator();
+        ui.add_space(4.0);
+
+        if std::mem::take(&mut state.scroll_to_cards) && ui.cursor().top() < ui.clip_rect().top() {
+            ui.scroll_to_cursor_animation(
+                Some(egui::Align::Min),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
+        if catalog.is_none() {
+            settings_card(ui, |ui| {
+                if syncing {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        settings_hint(ui, "正在同步插件集市…");
+                    });
+                } else {
+                    ui.strong("暂时无法加载集市，请刷新重试");
+                }
+            });
+        }
+        let range = if preferences.paged {
+            browse::page_range(total, state.page)
+        } else {
+            0..total
+        };
         if total == 0 && catalog.is_some() {
             settings_card(ui, |ui| {
                 let filtered = !state.query.trim().is_empty() || state.category.is_some();
@@ -735,6 +768,7 @@ impl LocalPlugins {
                 }
             });
         }
+        let shown = &entries[range.start.min(entries.len())..range.end.min(entries.len())];
         if let Some(catalog) = &catalog {
             let columns = if ui.available_width() >= 575.0 {
                 3
@@ -743,20 +777,28 @@ impl LocalPlugins {
             } else {
                 1
             };
-            for row in entries[range.start.min(entries.len())..range.end.min(entries.len())]
-                .chunks(columns)
-            {
-                ui.columns(columns, |cells| {
-                    for (ui, &entry) in cells.iter_mut().zip(row) {
-                        if ui
-                            .push_id(&entry.id, |ui| self.market_card(ui, catalog, entry))
-                            .inner
-                        {
-                            nav = MarketNav::Mine;
-                        }
+            if preferences.list {
+                for &entry in shown {
+                    let downloads = official.then(|| self.market_counts(&entry.id)).flatten().map(|counts| counts.downloads);
+                    if ui.push_id(&entry.id, |ui| self.market_list_row(ui, catalog, entry, downloads, false)).inner {
+                        nav = MarketNav::Mine;
                     }
-                });
-                ui.add_space(9.0);
+                    ui.add_space(5.0);
+                }
+            } else {
+                for row in shown.chunks(columns) {
+                    ui.columns(columns, |cells| {
+                        for (ui, &entry) in cells.iter_mut().zip(row) {
+                            if ui
+                                .push_id(&entry.id, |ui| self.market_card(ui, catalog, entry))
+                                .inner
+                            {
+                                nav = MarketNav::Mine;
+                            }
+                        }
+                    });
+                    ui.add_space(9.0);
+                }
             }
         }
         for (id, name) in &unavailable
@@ -783,12 +825,15 @@ impl LocalPlugins {
                 });
             });
         }
-        if catalog.is_some() || total > 0 {
-            if let Some(page) = market_pagination(ui, range, total, state.page) {
+        if preferences.paged && total > 0 {
+            if let Some(page) = market_pagination(ui, range, total, state.page, available) {
                 state.page = page;
                 state.scroll_to_cards = true;
                 ui.ctx().request_repaint();
             }
+        }
+        if total > 0 {
+            ui.add_space(44.0);
         }
         ui.data_mut(|data| data.insert_temp(state_id, state));
         if self.detail_drawer(ui, official) {

@@ -987,6 +987,35 @@ impl LocalPlugins {
         egui::Id::new(("settings-plugin-list-scroll", page))
     }
 
+    #[cfg(windows)]
+    pub(crate) fn market_visible(&self, ui: &egui::Ui) -> bool {
+        self.current_page(ui, self.visible_ids().is_empty()) != PluginPage::Mine
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn market_return_top(
+        &self,
+        ui: &mut egui::Ui,
+        scroll: &egui::scroll_area::ScrollAreaOutput<()>,
+    ) {
+        let viewport = scroll.inner_rect;
+        let available = scroll.content_size.y - viewport.height();
+        let threshold = (viewport.height() * 0.65).max(200.0).min((available - 24.0).max(48.0));
+        if available < 48.0 || scroll.state.offset.y < threshold {
+            return;
+        }
+        let size = egui::vec2(98.0, 30.0);
+        let rect = egui::Rect::from_min_size(viewport.right_bottom() - size - egui::vec2(18.0, 14.0), size);
+        let button = egui::Button::new(egui::RichText::new("↑  回到顶部").size(12.0))
+            .fill(card_color(ui))
+            .stroke(egui::Stroke::new(1.0, plugin_accent(ui)))
+            .corner_radius(8.0);
+        if ui.put(rect, button).clicked() {
+            egui::scroll_area::State::default().store(ui.ctx(), scroll.id);
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// 标题行右侧的「集市 / 已安装」切换条。已安装后面跟弱化的数量，有可更新的插件时带紫点。
     pub fn header_tabs(&mut self, ui: &mut egui::Ui) {
         #[cfg(windows)]
