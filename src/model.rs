@@ -323,9 +323,10 @@ pub struct Settings {
     pub browser_minimal: bool,
     pub avoid_browsers: bool,
     pub avoid_apps: Vec<(String,String)>,
-    pub visible_pages: [bool; 11],
-    pub hidden_settings_pages: [bool; 11],
-    pub page_order: [usize; 11],
+    /// 内置页共 14 个：0-8 原有页面，9 AI 任务，10 下载，11 字幕，12 系统性能，13 无线设备。
+    pub visible_pages: [bool; 14],
+    pub hidden_settings_pages: [bool; 14],
+    pub page_order: [usize; 14],
     // 以插件 ID 保存位置。数字表示该插件前面的内置页面数量。
     pub(crate) plugin_page_order: Vec<(String, usize)>,
     pub show_page_shortcuts: bool,
@@ -364,6 +365,8 @@ pub struct Settings {
     pub wechat_wake_shortcut: String,
     pub qq_only:bool,
     pub notification_preview:bool,
+    /// QQ 未读图标上挂发送方头像；关掉后完全不读 QQ 的缓存图片。
+    pub qq_avatar:bool,
     pub notifications: bool,
     /// 岛上提醒的同时发一条 Windows 系统通知（默认开启）；关闭后只在岛上提醒。
     pub system_notify: bool,
@@ -416,11 +419,81 @@ pub struct Settings {
     pub render_compat: bool,
     /// 自动切换到兼容渲染的原因；手动开启时为空。
     pub render_compat_reason: String,
+    /// AI 任务页：Dsh / Codex / Claude 三个来源各扫不扫。
+    pub task_sources: [bool; 3],
+    /// AI 任务页：最近多少分钟内有活动才显示。
+    pub task_keep_minutes: u32,
+    /// AI 任务页：共享屏幕时隐藏项目名。
+    pub task_hide_project: bool,
+    /// 收起态岛上直接显示当前任务的 token 速度（`173 t/s`）。
+    pub task_island_speed: bool,
+    /// 收起态岛上用一圈小环显示当前任务的完成进度；拿不到真实待办就不画。
+    pub task_island_progress: bool,
+    /// 下载页：IDM / FDM / Ghost 三个来源各扫不扫（下标 = `download_scan::Source::index()`）。
+    pub download_sources: [bool; 3],
+    /// 下载页：最近多少分钟内有活动的下载才显示。
+    pub download_keep_minutes: u32,
+    /// 有下载在跑时自动上岛，显示任务名与进度。
+    pub download_island: bool,
+    /// 上岛时同时显示下载速度（`12.3 MB/s`）。
+    pub download_island_speed: bool,
+    /// 删下载文件前先问一句；确认后送回收站，不直接抹掉。
+    pub download_confirm_delete: bool,
+    /// 实时字幕：总开关。
+    pub caption_enabled: bool,
+    /// 实时字幕：岛仔启动后自动开始听。
+    pub caption_autostart: bool,
+    /// 实时字幕音源：0 = 系统声音，1 = 麦克风。
+    pub caption_source: u8,
+    /// 实时字幕识别语言：zh / en / mixed（中英混合）/ ja / ko。
+    /// 固定语言比 auto 稳得多：auto 会把中文听成日文、把粤语听成英文。
+    pub caption_lang: String,
+    /// 实时字幕记录保存上限（MB），超出从最旧的字幕开始删。
+    pub caption_history_mb: u32,
+    /// 实时字幕：是否同时显示译文。
+    pub caption_translate: bool,
+    /// 实时字幕：译文目标语言（NLLB 短码，如 zh / en）。
+    pub caption_target_lang: String,
+    /// 实时字幕：显示还在识别中的半句。
+    pub caption_show_partial: bool,
+    /// 岛收起时在角标位置显示最近一句字幕。
+    pub caption_on_island: bool,
+    /// 字幕开启时是否仍遵循「自动避让」：被前台应用遮住时缩成细线。
+    pub caption_avoid: bool,
+    /// 实时字幕：自定义 Python 解释器路径，空 = 用装好的环境。
+    pub caption_python: String,
+    /// 实时字幕：识别模型（base / small）。
+    /// 识别引擎：0 = 本机 Whisper（侧车），1 = Windows 实时字幕（UI Automation）。
+    pub caption_engine: u8,
+    pub caption_bar_width: u16,
+    /// 0=本机 NLLB 侧车，1=Google 免费接口，2=OpenAI 兼容接口
+    pub caption_translate_backend: u8,
+    pub caption_api_url: String,
+    pub caption_api_key: String,
+    pub caption_api_model: String,
+    pub caption_model: String,
+    /// 实时字幕算力：0 = 自动，1 = 只用 CPU。
+    pub caption_device: u8,
+    /// 实时字幕：解码束宽（1 = 最快）。
+    pub caption_beam: u8,
+}
+
+/// 旧页序 → 14 页新页序。
+/// 旧分支（9 AI 任务 / 10 下载 / 11 字幕）的序号保持不变；
+/// 上游旧序（9 系统性能 / 10 无线设备）整体后移到 12、13。
+fn migrate_page_order(order:&[usize],from_upstream:bool)->[usize;14]{
+    let mut out:Vec<usize>=Vec::with_capacity(14);
+    for &page in order {
+        let page=if from_upstream {match page {9=>12,10=>13,_=>page}} else {page};
+        if page<14 && !out.contains(&page) {out.push(page);}
+    }
+    for page in 0..14 {if !out.contains(&page){out.push(page);}}
+    out.try_into().expect("14 pages")
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 14], page_order: [0,1,2,3,4,5,6,7,8,9,10,11,12,13], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, qq_avatar:true, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), task_sources: [true;3], task_keep_minutes: 30, task_hide_project: false, task_island_speed: true, task_island_progress: true, download_sources: [false,false,true], download_keep_minutes: 1440, download_island: true, download_island_speed: true, download_confirm_delete: true, caption_enabled: false, caption_autostart: false, caption_source: 0, caption_lang: "zh".into(), caption_history_mb: 20, caption_translate: false, caption_target_lang: "zh".into(), caption_show_partial: true, caption_on_island: true, caption_avoid: true, caption_python: String::new(), caption_engine: 0, caption_bar_width: 440, caption_translate_backend: 0, caption_api_url: "https://api.openai.com/v1".into(), caption_api_key: String::new(), caption_api_model: "gpt-4o-mini".into(), caption_model: "base".into(), caption_device: 0, caption_beam: 1 }
     }
 }
 
@@ -454,7 +527,11 @@ impl Settings {
     pub fn load() -> Self {
         let mut s = Self::default();
         let mut resident_custom_seen=false;
-        for (k, v) in read_kv(&config_dir().join("settings.txt")) {
+        let kv=read_kv(&config_dir().join("settings.txt"));
+        // 旧分支配置带实时字幕键；据此区分「旧分支 12 页」与「上游 11 页」两套历史页序，
+        // 两者长度可能同为 11，仅靠长度无法判断。
+        let branch_layout=kv.iter().any(|(k,_)|k=="caption_enabled");
+        for (k, v) in kv {
             match k.as_str() {
                 "settings_theme" => s.settings_theme=crate::settings_theme::SettingsTheme::parse(&v),
                 "display_id" => s.display_id = v,
@@ -486,8 +563,8 @@ impl Settings {
                 "hide_page_arrows" => s.hide_page_arrows = v == "1",
                 "page_order" => {
                     if let Ok(order)=v.split(',').map(str::parse::<usize>).collect::<Result<Vec<_>,_>>() {
-                        if (8..=s.page_order.len()).contains(&order.len()) && (0..order.len()).all(|page|order.contains(&page)) {
-                            s.page_order[..order.len()].copy_from_slice(&order);
+                        if (8..=14).contains(&order.len()) && (0..order.len()).all(|page|order.contains(&page)) {
+                            s.page_order=migrate_page_order(&order,!branch_layout);
                         }
                     }
                 }
@@ -508,12 +585,21 @@ impl Settings {
                 "performance_bar" => s.performance_bar = crate::performance::BarStyle::parse(&v),
                 "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics) & 0x1ff,
                 "performance_view" => s.performance_view = crate::performance::View::parse(&v),
-                "visible_pages" if (6..=11).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
-                    for (enabled,value) in s.visible_pages.iter_mut().zip(v.bytes()) { *enabled=value==b'1'; }
-                    for enabled in s.visible_pages[..9].iter_mut().skip(v.len()){*enabled=v.bytes().any(|b|b==b'1');}
+                "visible_pages" if (6..=14).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
+                    let mut flags=[true;14];
+                    for (index,value) in v.bytes().enumerate() {
+                        let index=if branch_layout {index}else{match index {9=>12,10=>13,_=>index}};
+                        if let Some(enabled)=flags.get_mut(index) { *enabled=value==b'1'; }
+                    }
+                    s.visible_pages=flags;
                 }
-                "hidden_settings_pages" if v.len()<=s.hidden_settings_pages.len() && v.bytes().all(|b| b==b'0' || b==b'1') => {
-                    for (hidden,value) in s.hidden_settings_pages.iter_mut().zip(v.bytes()) { *hidden=value==b'1'; }
+                "hidden_settings_pages" if v.len()<=14 && v.bytes().all(|b| b==b'0' || b==b'1') => {
+                    let mut flags=[false;14];
+                    for (index,value) in v.bytes().enumerate() {
+                        let index=if branch_layout {index}else{match index {9=>12,10=>13,_=>index}};
+                        if let Some(hidden)=flags.get_mut(index) { *hidden=value==b'1'; }
+                    }
+                    s.hidden_settings_pages=flags;
                 }
                 "read_notifications" => s.read_notifications=v=="1",
                 "wechat_notifications" => s.wechat_notifications=v=="1",
@@ -525,6 +611,44 @@ impl Settings {
                 "wechat_wake_shortcut" => s.wechat_wake_shortcut = v,
                 "qq_only" => s.qq_only=v=="1",
                 "notification_preview" => s.notification_preview=v=="1",
+        "qq_avatar" => s.qq_avatar=v=="1",
+                "task_sources" if v.len()==3 && v.bytes().all(|b|b==b'0'||b==b'1') => {
+                    for (enabled,value) in s.task_sources.iter_mut().zip(v.bytes()) { *enabled=value==b'1'; }
+                }
+                "task_keep_minutes" => s.task_keep_minutes = v.parse::<u32>().ok().filter(|v|[5,15,30,60,240].contains(v)).unwrap_or(30),
+                "task_hide_project" => s.task_hide_project = v=="1",
+                "task_island_speed" => s.task_island_speed = v=="1",
+                "task_island_progress" => s.task_island_progress = v=="1",
+                "download_sources" if v.len()==3 && v.bytes().all(|b|b==b'0'||b==b'1') => {
+                    for (enabled,value) in s.download_sources.iter_mut().zip(v.bytes()) { *enabled=value==b'1'; }
+                }
+                "download_keep_minutes" => s.download_keep_minutes = v.parse::<u32>().ok().filter(|v|[60,360,1440,10080].contains(v)).unwrap_or(1440),
+                "download_island" => s.download_island = v=="1",
+                "download_island_speed" => s.download_island_speed = v=="1",
+                "download_confirm_delete" => s.download_confirm_delete = v!="0",
+                "caption_enabled" => s.caption_enabled = v=="1",
+                "caption_autostart" => s.caption_autostart = v=="1",
+                "caption_source" => s.caption_source = v.parse::<u8>().ok().filter(|v|*v<=1).unwrap_or(0),
+                "caption_lang" => { if matches!(v.as_str(),"zh"|"en"|"mixed"|"ja"|"ko") { s.caption_lang = v.to_string(); } }
+                "caption_history_mb" => s.caption_history_mb = v.parse::<u32>().ok().filter(|v|(1..=500).contains(v)).unwrap_or(20),
+                "caption_translate" => s.caption_translate = v=="1",
+                "caption_target_lang" => {
+                    if matches!(v.as_str(),"zh"|"en"|"ja"|"ko") { s.caption_target_lang = v.to_string(); }
+                }
+                "caption_show_partial" => s.caption_show_partial = v!="0",
+                "caption_on_island" => s.caption_on_island = v!="0",
+                "caption_python" => s.caption_python = v.to_string(),
+                "caption_engine" => s.caption_engine = v.parse::<u8>().ok().filter(|v|*v<=1).unwrap_or(0),
+            "caption_bar_width" => s.caption_bar_width = v.parse::<u16>().ok().filter(|v|(360..=2536).contains(v)).unwrap_or(440),
+            "caption_translate_backend" => s.caption_translate_backend = v.parse::<u8>().ok().filter(|v|*v<=2).unwrap_or(0),
+            "caption_api_url" => s.caption_api_url = v,
+            "caption_api_key" => s.caption_api_key = v,
+            "caption_api_model" => s.caption_api_model = v,
+                "caption_model" => {
+                    if matches!(v.as_str(),"base"|"small") { s.caption_model = v.to_string(); }
+                }
+                "caption_device" => s.caption_device = v.parse::<u8>().ok().filter(|v|*v<=1).unwrap_or(0),
+                "caption_beam" => s.caption_beam = v.parse::<u8>().ok().filter(|v|(1..=5).contains(v)).unwrap_or(1),
                 "system_hud" => s.system_hud = v != "0",
                 "bluetooth_notifications" => s.bluetooth_notifications = v != "0",
                 "show_bluetooth" => s.show_bluetooth=v!="0",
@@ -635,6 +759,37 @@ impl Settings {
                 ("wechat_wake_shortcut".into(),self.wechat_wake_shortcut.chars().filter(|c| !c.is_control()).collect()),
                 ("qq_only".into(),(self.qq_only as u8).to_string()),
                 ("notification_preview".into(),(self.notification_preview as u8).to_string()),
+            ("qq_avatar".into(),(self.qq_avatar as u8).to_string()),
+                ("task_sources".into(), self.task_sources.iter().map(|enabled|if *enabled {'1'}else{'0'}).collect()),
+                ("task_keep_minutes".into(), self.task_keep_minutes.to_string()),
+                ("task_hide_project".into(), (self.task_hide_project as u8).to_string()),
+                ("task_island_speed".into(), (self.task_island_speed as u8).to_string()),
+                ("task_island_progress".into(), (self.task_island_progress as u8).to_string()),
+                ("download_sources".into(), self.download_sources.iter().map(|enabled|if *enabled {'1'}else{'0'}).collect()),
+                ("download_keep_minutes".into(), self.download_keep_minutes.to_string()),
+                ("download_island".into(), (self.download_island as u8).to_string()),
+                ("download_island_speed".into(), (self.download_island_speed as u8).to_string()),
+                ("download_confirm_delete".into(), (self.download_confirm_delete as u8).to_string()),
+                ("caption_enabled".into(), (self.caption_enabled as u8).to_string()),
+                ("caption_autostart".into(), (self.caption_autostart as u8).to_string()),
+                ("caption_source".into(), self.caption_source.to_string()),
+            ("caption_lang".into(), self.caption_lang.clone()),
+            ("caption_history_mb".into(), self.caption_history_mb.to_string()),
+                ("caption_translate".into(), (self.caption_translate as u8).to_string()),
+                ("caption_target_lang".into(), self.caption_target_lang.clone()),
+                ("caption_show_partial".into(), (self.caption_show_partial as u8).to_string()),
+                ("caption_on_island".into(), (self.caption_on_island as u8).to_string()),
+        ("caption_avoid".into(), (self.caption_avoid as u8).to_string()),
+                ("caption_python".into(), self.caption_python.clone()),
+                ("caption_engine".into(), self.caption_engine.to_string()),
+            ("caption_bar_width".into(), self.caption_bar_width.to_string()),
+            ("caption_translate_backend".into(), self.caption_translate_backend.to_string()),
+            ("caption_api_url".into(), self.caption_api_url.clone()),
+            ("caption_api_key".into(), self.caption_api_key.clone()),
+            ("caption_api_model".into(), self.caption_api_model.clone()),
+        ("caption_model".into(), self.caption_model.clone()),
+                ("caption_device".into(), self.caption_device.to_string()),
+                ("caption_beam".into(), self.caption_beam.to_string()),
                 ("system_hud".into(), (self.system_hud as u8).to_string()),
                 ("bluetooth_notifications".into(), (self.bluetooth_notifications as u8).to_string()),
                 ("show_bluetooth".into(),(self.show_bluetooth as u8).to_string()),
@@ -1255,3 +1410,6 @@ impl NotificationApps {
         self.items.push((id.to_string(),name.to_string(),enabled));self.save();enabled
     }
 }
+
+
+

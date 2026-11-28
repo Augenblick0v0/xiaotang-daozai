@@ -15,3 +15,11 @@
 Thumbs.db
 /编译并测试-Claude.cmd
 /编译测试版-Claude.cmd
+
+# 一次性探针脚本（本轮下载器数据源调研）
+/.probe/
+
+# Python 侧车缓存
+__pycache__/
+*.pyc
+

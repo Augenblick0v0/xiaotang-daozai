@@ -18,6 +18,7 @@ use crate::smtc::{NowPlaying, Transport};
 use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
 #[cfg(feature="sdk-js")]
 use std::time::Duration;
@@ -38,22 +39,42 @@ pub const MAIL_PAGE: usize = 5;
 pub const QUOTA_PAGE: usize = 6;
 pub const CALENDAR_PAGE: usize = 7;
 pub const WEATHER_PAGE: usize = 8;
-pub const PERFORMANCE_PAGE: usize = 9;
-pub const BLUETOOTH_PAGE: usize = 10;
+pub const TASK_PAGE: usize = 9;
+pub const DOWNLOAD_PAGE: usize = 10;
+pub const CAPTION_PAGE: usize = 11;
+pub const PERFORMANCE_PAGE: usize = 12;
+pub const BLUETOOTH_PAGE: usize = 13;
 pub(crate) const WEATHER_H: f32 = 232.0;
+pub(crate) const TASK_H: f32 = 232.0;
+pub(crate) const DOWNLOAD_H: f32 = 232.0;
+pub(crate) const CAPTION_H: f32 = 260.0;
 pub(crate) const CALENDAR_H: f32 = 216.0;
 pub const BAR_W: f32 = 163.0; // 收起药丸宽
 pub const BAR_H: f32 = 30.0; // 收起药丸高
 pub(crate) const HUD_W: f32 = 260.0;
 pub(crate) const LYRIC_BAR_W: f32 = 300.0;
+/// 收起药丸上的字幕条宽度：比歌词条宽，容得下原文 + 译文一行。
+pub(crate) const CAPTION_BAR_W: f32 = 440.0;
+/// 字幕条用两行：上面原文、下面译文（或正在增长的那半句）。
+/// 单行时再长也只能塞进一行省略号，读不到后半句——这是用户明确点名的毛病。
+pub(crate) const CAPTION_BAR_H: f32 = 56.0;
+pub(crate) const CAPTION_BAR_H_TR: f32 = 96.0;
 pub(crate) const HUD_TRACK_X: f32 = 48.0;
 pub(crate) const HUD_TRACK_W: f32 = 150.0;
 pub const BAR_W_MIN: f32 = 44.0; // 极简小条
 pub const BAR_H_MIN: f32 = 4.5;
+/// 有任务时收起药丸要额外撑开的宽度，给岛上角标 `[环][173 t/s]` 腾位置。
+/// 药丸平时只包住常驻内容（电池/宠物/时钟），左右各只剩 16 点，角标挤不进去；
+/// 撑开量平分到两侧，所以这里约等于「角标宽度 × 2」。
+pub(crate) const ISLAND_BADGE_W: f32 = 96.0;
+/// 只画进度环（不开速度）时的撑开量。
+pub(crate) const ISLAND_BADGE_RING_W: f32 = 24.0;
+/// 只画速度文字（不开进度环）时的撑开量：省掉环占的 11 点，字照旧放得下。
+pub(crate) const ISLAND_BADGE_TEXT_W: f32 = 64.0;
 pub const FLARE: f32 = 17.6; // 顶部外翻肩宽
 pub const FLARE_H: f32 = 16.0; // 外翻收敛高度
 pub const RAD: f32 = 33.0; // 底部圆角
-pub const WIN_W: f32 = 640.0; // 窗口（透明画布）
+pub const WIN_W: f32 = 2560.0; // 窗口（透明画布）
 pub const CANVAS_W: f32 = WIN_W + 320.0; // 保留右侧通知及阴影的完整空间，原岛仍按 WIN_W 定位。
 pub const WIN_H: f32 = 378.0 + PAGE_SHORTCUT_ROW_H; // 性能页展开 360 高，再留出投影
 /// 胶囊皮肤与屏幕顶边的间隙。
@@ -84,12 +105,12 @@ fn pill_shadow(painter:&egui::Painter,rect:Rect,radius:f32,strength:f32){
         painter.rect_filled(r,radius+grow*0.8,Color32::from_black_alpha((255.0*a*strength) as u8));
     }
 }
-pub(crate) const PAGE_NAMES: [&str; 11] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统性能", "无线设备"];
+pub(crate) const PAGE_NAMES: [&str; 14] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "AI 任务", "下载", "字幕", "系统性能", "无线设备"];
 pub(crate) const PAGE_SHORTCUT_KEYS: [&str; PAGE_NAMES.len()] = [
     "music", "focus", "health", "shelf", "tasks", "mail", "quota", "calendar", "weather",
-    "performance", "wireless",
+    "task", "download", "caption", "performance", "wireless",
 ];
-pub(crate) const PAGE_SETTINGS_TABS: [usize; 11] = [1,2,3,5,4,7,11,8,12,15,crate::extras::SETTINGS_TAB_WIRELESS];
+pub(crate) const PAGE_SETTINGS_TABS: [usize; 14] = [1,2,3,5,4,7,11,8,12,19,20,21,15,crate::extras::SETTINGS_TAB_WIRELESS];
 
 // ---------- 动效参数 ----------
 /// 悬停意图缓冲：光标停留这么久才真正展开（期间药丸轻微胀大作为反馈），防误触。
@@ -203,10 +224,17 @@ pub enum Cmd {
     ViewMessenger(Unread),
     #[cfg(windows)]
     OpenPluginNotice { source: String, id: String, session: String },
+    /// 直接把这条提醒从岛上清掉（右键点未读图标），账号不明的提醒只有这一条出路。
+    DismissUnread(Unread),
     OpenUrl(String),
     /// 需要键盘输入：外壳应让窗口可激活并取得焦点。
     Focus,
     Reveal(PathBuf),
+    /// AI 任务行被点开：回到那个客户端（DSH 就是 DeepSeek Harness 窗口），
+    /// 日志路径只作为「找不到窗口」时的兜底。
+    OpenTask(crate::task_scan::Source, Option<PathBuf>),
+    /// 下载页删掉一行：外壳把文件送进回收站（可撤销），不动记录本身。
+    DownloadDelete(PathBuf),
     Copy(String),
     Notify(String, String, NotificationSound),
     RequestNotifications,
@@ -843,6 +871,10 @@ pub struct App {
     /// 前台切换导致的强制收起：光标离开前不再自动展开。
     pub hover_lock: bool,
     pub(crate) reveal: f32,
+    /// 顶栏（电池/日期/时钟）的布局推进度；打开期间只往前推，不因换页回退。
+    pub(crate) header_m: f32,
+    /// 换页后还要记录几帧几何，供 page-switch 诊断用。
+    page_switch_frames: u8,
     position_drag: Option<PositionDrag>,
     /// 拖动中和松手落位期间的窗口位置（未取整），落定后回到 `settings.island_offset`。
     drag_glide: Option<anim::Spring>,
@@ -872,7 +904,8 @@ pub struct App {
     page_scroll_area: Option<Rect>,
     page_dir: f32,
     page_t0: f64,
-    dots: [Spring; 11],
+    slide: Spring,
+    dots: [Spring; 14],
     wheel_delta: f32,
     pub(crate) content_scroll: Option<(egui::Id, f32)>,
     wheel_at: f64,
@@ -975,6 +1008,8 @@ pub struct App {
     pub(crate) plugin_notice_ui: crate::plugin_notice_ui::NoticeUi,
     #[cfg(windows)]
     pub(crate) plugin_notice_host: crate::plugin_notice_settings::NoticeHost,
+    /// 每个未读账号最近一条通知的会话信息（跳会话地址、头像文件），按时间先后存放。
+    pub messenger_toasts:Vec<(Unread,std::sync::Arc<crate::qq_toast::QqToast>)>,
     messenger_scroll: f32,
     pub(crate) alerts: std::collections::VecDeque<Alert>,
     pub(crate) history: std::collections::VecDeque<Alert>,
@@ -1038,6 +1073,46 @@ pub struct App {
     pub(crate) resident: bar::Motion,
     pub(crate) performance: crate::performance::Monitor,
     pub(crate) resident_power: (Option<u8>,bool),
+    /// AI 任务页：后台扫描本机 Codex / Claude / DeepSeek 会话的进度。
+    pub(crate) task: crate::task_scan::Watcher,
+    /// 下载页：后台读取 IDM / FDM / Ghost 的最近下载任务。
+    pub(crate) download: crate::download_scan::Watcher,
+    /// 删除前的第二段确认：`(任务 id, 第一次点下的时刻)`，4 秒内再点才真删。
+    pub(crate) download_confirm: Option<(String, f64)>,
+    /// 被手动点掉的那条上岛卡片：同一轮下载里不再自动弹回来（收场后自动失效）。
+    pub(crate) download_dismissed: Option<String>,
+    /// 实时字幕：侧车状态与最近一次结果。
+    pub(crate) caption: crate::caption::Captions,
+    /// 实时字幕当前的启动参数；变了就重启侧车。
+    pub(crate) caption_cfg: Option<crate::caption::StartConfig>,
+    /// 「安装识别环境」的后台进度。
+    pub(crate) caption_install: crate::caption_ui::Installer,
+    /// 落盘的字幕记录（跨重启，按上限自动裁剪）。
+    pub(crate) caption_history: crate::caption_history::History,
+    /// 已经并进 `caption_history` 的条数，用来增量追加。
+    pub(crate) caption_saved: std::collections::HashMap<String, String>,
+    /// 页面上的导出/清空结果提示（文本 + 出现时刻）。
+    pub(crate) caption_notice: Option<(String, std::time::Instant)>,
+    /// 清空按钮的第一下（5 秒内再点才真清），防误触。
+    pub(crate) caption_clear_at: Option<std::time::Instant>,
+    /// 字幕记录的滚动位置（鼠标在列表上时由滚轮驱动）。
+    pub(crate) caption_scroll: f32,
+    /// 当前屏幕的逻辑宽度（物理像素 ÷ 缩放），用来夹住全宽字幕条。
+    pub(crate) screen_w: f32,
+    /// 记录列表可滚动到底的最大偏移，由列表渲染时回报。
+    pub(crate) caption_max_scroll: f32,
+    /// 岛上字幕每次换句的起始时间：用来做短促的向上滑入动画。
+    caption_at: f64,
+    caption_key: String,
+    pub(crate) caption_follow: bool,
+    /// 开机自动开启字幕只做一次，之后尊重用户的手动开关。
+    caption_boot: bool,
+    /// 云端翻译接口的模型列表（GET /models 的结果）。
+    pub(crate) caption_api_models: Vec<String>,
+    /// 云端接口测试/取模型的进行中状态与结果。
+    pub(crate) caption_api_busy: bool,
+    pub(crate) caption_api_status: Option<(String, bool, std::time::Instant)>,
+    pub(crate) caption_api_rx: Option<std::sync::mpsc::Receiver<Result<(Vec<String>, String), String>>>,
 }
 
 impl App {
@@ -1053,6 +1128,29 @@ impl App {
         });
         let settings = model::Settings::load();
         let clipboard_on = settings.clipboard_history;
+        let caption_history = crate::caption_history::History::load(
+            model::config_dir().join("caption-history.jsonl"),
+            (settings.caption_history_mb as usize).max(1) * 1024 * 1024,
+        );
+        // 上次会话的记录先铺进页面：停止、重启之后都还能往回翻。
+        let caption_seed: Vec<crate::caption::Line> = caption_history
+            .entries()
+            .iter()
+            .map(|entry| crate::caption::Line {
+                id: entry.id.clone(),
+                text: entry.text.clone(),
+                translation: entry.translation.clone(),
+                lang: entry.lang.clone(),
+                start: entry.start,
+                end: entry.end,
+                done: true,
+            })
+            .collect();
+        // 已经在盘上的句子算作「保存过」，否则首帧会把整份历史再写一遍，文件越长重复越多。
+        let caption_saved_seed: std::collections::HashMap<String, String> = caption_seed
+            .iter()
+            .map(|line| (line.id.clone(), line.translation.clone()))
+            .collect();
         let (bw, bh) = if settings.minimal { (BAR_W_MIN, BAR_H_MIN) } else { (BAR_W, BAR_H) };
         let focus_seconds=settings.focus_minutes as f32*60.0;
         let initial_lyrics=settings.lyrics_enabled;
@@ -1063,6 +1161,13 @@ impl App {
         #[cfg(not(feature="sdk-js"))]
         let status_pages = [];
         let initial_page = Self::visible_navigation_pages(&settings, &status_pages).next().unwrap_or(MUSIC_PAGE);
+        // 调试构建专用：不碰鼠标也能把某个页面渲染出来做视觉验收。release 里不会编译这两行。
+        #[cfg(debug_assertions)]
+        let initial_page = std::env::var("DAOZAI_START_PAGE")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|page| *page < PAGE_NAMES.len())
+            .unwrap_or(initial_page);
         let weather_source=crate::weather_source_ui::State::load();
         let mut weather=crate::weather::State::load(&settings.weather_city,settings.weather_position.as_ref());
         if weather_source.displayed==crate::weather_source_ui::Provider::Qweather {weather.snapshot=weather_source.runtime.snapshot();}
@@ -1098,7 +1203,7 @@ impl App {
             w: Spring::new(bw, CLOSE.0, CLOSE.1),
             h: Spring::new(bh, CLOSE.0, CLOSE.1),
             page_height: Spring::new(PH, OPEN_H.0, OPEN_H.1),
-            open: false,
+            open: cfg!(debug_assertions) && std::env::var("DAOZAI_START_OPEN").is_ok(),
             hover_since: None,
             leave_since: None,
             hover_open_area: None,
@@ -1106,6 +1211,8 @@ impl App {
             hold_open: false,
             hold_slot: 0.0,
             reveal: 0.0,
+            header_m: 0.0,
+            page_switch_frames: 0,
             position_drag: None,
             drag_glide: None,
             seam_guide:0.0, crossed_at:f64::NEG_INFINITY,
@@ -1128,6 +1235,7 @@ impl App {
             page_dir: 1.0,
             page_t0: -10.0,
             dots: std::array::from_fn(|i| Spring::new(if i == initial_page { 16.0 } else { 4.0 }, 380.0, 0.86)),
+            slide: Spring::new(0.0, 300.0, 0.9),
             wheel_delta: 0.0,
             content_scroll: None,
             wheel_at: -1.0,
@@ -1183,7 +1291,7 @@ impl App {
             settings_plugin:None,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: "尚未连接".into(),
-            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
+            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_toasts:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             #[cfg(windows)]
             plugin_notice_ui: Default::default(),
             #[cfg(windows)]
@@ -1219,6 +1327,32 @@ impl App {
             updates: crate::updates::State::load(model::config_dir().join("update-check.json")),
             supporters: crate::supporters::State::new(model::config_dir().join("supporters")),
             performance: Default::default(), resident: Default::default(), resident_power:(None,false),
+            task: crate::task_scan::Watcher::new(),
+            download: crate::download_scan::Watcher::new(),
+            download_confirm: None,
+            download_dismissed: None,
+            caption: {
+                let mut captions = crate::caption::Captions::new();
+                captions.seed_history(caption_seed);
+                captions
+            },
+            caption_cfg: None,
+            caption_install: crate::caption_ui::Installer::new(),
+            caption_history,
+            caption_saved: caption_saved_seed,
+            caption_notice: None,
+            caption_clear_at: None,
+            caption_scroll: 0.0,
+            screen_w: WIN_W,
+            caption_max_scroll: 0.0,
+            caption_at: 0.0,
+            caption_key: String::new(),
+            caption_follow: true,
+            caption_boot: false,
+            caption_api_models: Vec::new(),
+            caption_api_busy: false,
+            caption_api_status: None,
+            caption_api_rx: None,
         }
     }
 
@@ -2076,6 +2210,7 @@ impl App {
         self.page_from_offset = self.page_slide_offset(elapsed);
         self.page_from_elapsed = elapsed;
         self.page_from = self.page;
+        self.page_switch_frames = 14;
         self.page = page;
         if page==CALENDAR_PAGE {self.request_calendar_month(false);}
         self.page_dir = dir;
@@ -2128,15 +2263,46 @@ impl App {
 
     fn island_lyrics_active(&self)->bool {
         if self.side() {return false;}
+        // 实时字幕在跑时优先显示字幕：同一条药丸只能放一个，识别比歌词更该被看见。
+        if self.island_caption_active() {return false;}
         self.settings.island_lyrics && self.settings.visible_pages[0] && self.media.is_music() && self.media.playing
             && !self.browser_minimal_active
     }
+    /// 字幕条是否应当盖过全屏隐藏规则。主循环在 bin crate 里，不能读 crate 私有字段。
+    pub fn caption_bar_visible(&self)->bool {
+        // 轻量快照：只取状态与最后几条，别在悬停动画里 clone 整份历史。
+        let view=self.caption.island();
+        let visible=self.settings.caption_on_island
+            && !self.open
+            && !(self.browser_minimal_active && self.settings.caption_avoid)
+            && matches!(view.status,crate::caption::Status::Running|crate::caption::Status::Starting);
+        if let Ok(path)=std::env::var("DAOZAI_CAPTION_DEBUG") {
+            use std::sync::atomic::{AtomicU64,Ordering};
+            static LAST:AtomicU64=AtomicU64::new(0);
+            let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_millis() as u64).unwrap_or(0);
+            if now.saturating_sub(LAST.load(Ordering::Relaxed))>1000 {
+                LAST.store(now,Ordering::Relaxed);
+                if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    use std::io::Write;
+                    let _=writeln!(f,"{{\"island\":true,\"visible\":{},\"on\":{},\"open\":{},\"status\":\"{:?}\",\"history\":{},\"last\":\"{}\"}}",visible,self.settings.caption_on_island,self.open,view.status,view.lines.len(),view.lines.last().map(|l|l.text.chars().take(12).collect::<String>()).unwrap_or_default());
+                }
+            }
+        }
+        visible
+    }
+
+    /// 收起药丸上有没有实时字幕可画：开关打开、没展开、侧车在跑，且最近一句有原文。
+    fn island_caption_active(&self)->bool {
+        !self.side() && self.caption_bar_visible()
+    }
+    /// 药丸上的滚动内容：歌词优先，歌词不在时用实时字幕。
+    fn island_ticker_active(&self)->bool {self.island_lyrics_active()||self.island_caption_active()}
     pub(crate) fn compact_notices(&self)->bool {
         #[cfg(windows)]
         if self.notice.as_ref().is_some_and(|a| matches!(a.source, crate::extras::AlertSource::Plugin { .. })) {
             return false;
         }
-        self.island_lyrics_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||self.settings.notification_preview&&matches!(a.source,crate::extras::AlertSource::External(_)))
+        self.island_ticker_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||self.settings.notification_preview&&matches!(a.source,crate::extras::AlertSource::External(_)))
     }
 
     /// 换句、分段和展开高亮共用时间调整；正数延后，负数提前。
@@ -2199,11 +2365,43 @@ impl App {
     pub(crate) fn effective_minimal(&self)->bool {self.settings.minimal || self.browser_minimal_active}
     pub(crate) fn pet_enabled(&self)->bool {self.settings.pet && !self.effective_minimal() && !self.side()}
     pub(crate) fn pet_space(&self)->f32 {if self.pet_enabled(){44.0}else{0.0}}
+    /// 收起态岛角标要不要画、药丸要不要给它留位置：都按「这一帧真会画什么」算。
+    /// 药丸平时只包住常驻内容（左右各 16 点），所以留的位置要按角标宽度加倍（平分到两侧）。
+    fn island_badge_reserve(&self)->f32 {
+        if self.open || self.effective_minimal() {return 0.0;}
+        let Some(badge)=self.island_badge() else {return 0.0;};
+        // 两个来源各受自己的开关管：AI 任务看 `task_island_*`，下载看 `download_island_speed`
+        //（下载的进度环没有单独开关——读到真实百分比就该画出来）。
+        let (want_speed,want_ring)=match badge.rate_unit {
+            crate::task_ui::BadgeUnit::Tokens=>(self.settings.task_island_speed,self.settings.task_island_progress),
+            crate::task_ui::BadgeUnit::Bytes=>(self.settings.download_island_speed,true),
+        };
+        let ring=badge.progress.is_some()&&want_ring;
+        let speed=badge.rate>0.0&&want_speed;
+        match (ring,speed) {
+            (true,true)=>ISLAND_BADGE_W,
+            (false,true)=>ISLAND_BADGE_TEXT_W,
+            (true,false)=>ISLAND_BADGE_RING_W,
+            (false,false)=>0.0,
+        }
+    }
     fn lyric_focus_space(&self)->f32 {if self.pomo.running{crate::focus_bar::LYRIC_WIDTH+10.0}else{0.0}}
     fn lyric_bar_width(&self)->f32 {LYRIC_BAR_W+if self.pet_enabled(){48.0}else{0.0}+self.lyric_focus_space()}
+    fn caption_bar_width(&self)->f32 {
+        let base=if self.settings.caption_engine==1 {self.settings.caption_bar_width as f32}else{CAPTION_BAR_W};
+        (base+if self.pet_enabled(){48.0}else{0.0}+self.lyric_focus_space()).min(self.screen_w-24.0)
+    }
+    fn caption_bar_height(&self)->f32 {if self.caption.island().translate{CAPTION_BAR_H_TR}else{CAPTION_BAR_H}}
+
+    /// 当前滚动条用哪套宽度：歌词占位优先，其次字幕。
+    fn island_ticker_width(&self)->f32 {if self.island_lyrics_active(){self.lyric_bar_width()}else{self.caption_bar_width()}}
     fn notice_size(&self,a:&Alert)->(f32,f32) {
         if matches!(a.source, crate::extras::AlertSource::MailCode(..)) { return (270.0,60.0); }
-        let (width,height)=if a.meeting.is_some(){(360.0,136.0)}else if a.source==crate::extras::AlertSource::Internal && a.title=="蓝牙设备"{(HUD_W,48.0)}else if a.is_hud(){(HUD_W,38.0)}else{(334.0,44.0)};
+        let (width,height)=if a.meeting.is_some(){(360.0,136.0)}
+            else if a.download.is_some(){(334.0,56.0)}
+            else if a.source==crate::extras::AlertSource::Internal && a.title=="蓝牙设备"{(HUD_W,48.0)}
+            else if a.is_hud(){(HUD_W,38.0)}
+            else {(334.0,44.0)};
         (width,height)
     }
     pub fn set_pet(&mut self,enabled:bool) {
@@ -2219,6 +2417,11 @@ impl App {
         }else{mail}
     }
     fn base_size(&self) -> (f32, f32) {
+        // 实时字幕在跑的时候，药丸优先给字幕：通知/角标会把它整个盖掉，
+        // 用户看到的就是「开了字幕但岛上什么都没有」。
+        if !self.open && self.island_caption_active() {
+            return (self.caption_bar_width(),self.caption_bar_height());
+        }
         if !self.compact_notices()&&!self.open {
             if let Some(a)=&self.notice {let (width,height)=self.notice_size(a);return (width+self.pet_space(),height);}
         }
@@ -2231,7 +2434,9 @@ impl App {
         } else if self.effective_minimal()&&self.notification_bell().is_none() {
             (BAR_W_MIN, BAR_H_MIN)
         } else {
-            (self.resident.target.width.min(self.resident_limit()), BAR_H)
+            // 有任务角标时药丸撑开一点：药丸只包住常驻内容，不预留就画不进 `[环][173 t/s]`。
+            // 撑开量平分到两侧（内容仍居中），所以留的是角标宽度的两倍。
+            ((self.resident.target.width+self.island_badge_reserve()).min(WIN_W-32.0), BAR_H)
         }
     }
 
@@ -2307,7 +2512,7 @@ impl App {
             }
             if self.page==TODO_PAGE && self.plugins.has_card(){return PH+46.0;}
         }
-        if self.page==PERFORMANCE_PAGE {crate::performance_ui::PAGE_H}else if self.page==BLUETOOTH_PAGE {194.0}else if self.page==CALENDAR_PAGE {CALENDAR_H}else if self.page==WEATHER_PAGE {WEATHER_H}else if self.page==6{176.0}else if self.page==5&&self.mail.open_uid.is_some(){236.0}else{PH}
+        if self.page==PERFORMANCE_PAGE {crate::performance_ui::PAGE_H}else if self.page==BLUETOOTH_PAGE {194.0}else if self.page==CALENDAR_PAGE {CALENDAR_H}else if self.page==WEATHER_PAGE {WEATHER_H}else if self.page==TASK_PAGE {TASK_H}else if self.page==DOWNLOAD_PAGE {DOWNLOAD_H}else if self.page==CAPTION_PAGE {CAPTION_H}else if self.page==6{176.0}else if self.page==5&&self.mail.open_uid.is_some(){236.0}else{PH}
     }
 
     // ---------------------------------------------------------------
@@ -2315,6 +2520,11 @@ impl App {
     // ---------------------------------------------------------------
     pub fn frame(&mut self, ui: &mut egui::Ui, win: Rect, env: &Env) -> FrameOut {
         let ctx = ui.ctx().clone();
+        let ppp = ctx.pixels_per_point().max(0.1);
+        if let Some(display) = crate::display_layout::selected(&self.displays, &self.settings.display_id) {
+            let width = (display.bounds.right - display.bounds.left) as f32 / ppp;
+            if width > 200.0 { self.screen_w = width; }
+        }
         #[cfg(feature="sdk-js")]
         {
             self.pet.expressions.set_sheets(self.plugins.appearance_pet());
@@ -2334,6 +2544,11 @@ impl App {
         self.fullscreen_hidden=env.fullscreen_hidden;
         self.quota_tick();
         self.weather_tick();
+        self.task_tick();
+        self.task_island_tick();
+        self.download_tick();
+        self.download_island_tick();
+        self.caption_tick();
         self.current_hour=env.hour();
         self.system_idle=env.idle_seconds;
         self.dt = dt;
@@ -2449,7 +2664,7 @@ impl App {
         }
         if self.pet_enabled() {
             if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
-            else if self.island_lyrics_active() {layout.x[bar::PET]=Some(60.0-self.lyric_bar_width()/2.0);}
+            else if self.island_ticker_active() {layout.x[bar::PET]=Some(60.0-self.island_ticker_width()/2.0);}
         }
         let centered=!self.island_lyrics_active() && (self.notice.is_none() || self.open);
         self.resident.step(layout,dt,ctx.style().animation_time>0.0&&bar::animations_enabled(),centered);
@@ -2554,6 +2769,10 @@ impl App {
                 let cursor=env.cursor.unwrap()-(self.content_origin(win)+offset).to_vec2();
                 let mail_reading=inside && self.page==5 && self.mail.open_uid.is_some();
                 let mail_list=self.page==5 && !self.mail.accounts.is_empty() && self.mail.open_uid.is_none() && self.mail_list_bounds().contains(cursor);
+                // 字幕页：鼠标在记录列表上时滚轮只滚列表，别把整页翻走。
+                let list_top=if self.caption.view().translate{114.0}else{90.0};
+                let caption_list=self.page==CAPTION_PAGE
+                    && Rect::from_min_max(Pos2::new(15.0,list_top),Pos2::new(404.0,226.0)).contains(cursor);
                 let music_volume=self.page==0 && (Rect::from_min_max(Pos2::new(354.0,106.0),Pos2::new(380.0,130.0)).contains(cursor)
                     || self.music_volume_open && self.music_volume_bounds().contains(cursor));
                 #[cfg(feature="sdk-js")]
@@ -2568,7 +2787,14 @@ impl App {
                     }).is_some_and(|area|area.contains(cursor));
                 #[cfg(not(feature="sdk-js"))]
                 let status_scroll=false;
-                if mail_reading || mail_list || music_volume || status_scroll {self.wheel_delta=0.0;}
+                if caption_list {
+                    // 滚轮单位本身就是点（一格约 50），再乘 48 会把一屏直接甩到顶。
+                    let next=(self.caption_scroll-scroll).clamp(0.0,self.caption_max_scroll);
+                    self.caption_follow=next>=self.caption_max_scroll-2.0;
+                    self.caption_scroll=next;
+                    self.wheel_delta=0.0;
+                    ctx.input_mut(|i|{i.raw_scroll_delta=Vec2::ZERO;i.smooth_scroll_delta=Vec2::ZERO;});
+                } else if mail_reading || mail_list || music_volume || status_scroll {self.wheel_delta=0.0;}
                 else {
                     // 累积高精度滚轮的小幅输入；停顿或反向时丢弃上一段余量。
                     if self.t-self.wheel_at>0.18 || self.wheel_delta*scroll<0.0 {self.wheel_delta=0.0;}
@@ -2641,6 +2867,11 @@ impl App {
 
         // ---------- 绘制 ----------
         let p = self.progress();
+        if self.page_switch_frames>0 {
+            self.page_switch_frames-=1;
+            let fit=((WIN_W-32.0)/self.resident.target.width).min(1.0);
+            crate::resources::append_log(&crate::model::config_dir().join("diagnostics"),"page-switch",&format!("换到页 {}｜打开 {}｜p {:.3}｜高 {:.1}/{:.1}｜reveal {:.3}｜顶栏 {:.3}｜收缩 {:.3}",self.page,self.open,p,self.h.pos,self.h.target,self.reveal,self.header_m,fit));
+        }
         let (sx, sy) = self.drag_scale();
         // 拿起放大不能超出透明画布，否则两端会被切掉。
         let (max_w, max_h) = if side {(crate::side_dock::SIDE_W, crate::side_dock::SIDE_H)} else {(win.width(), WIN_H)};
@@ -2658,7 +2889,7 @@ impl App {
         let notice_shape=notice_rect.map(|r|Rect::from_min_max(Pos2::new(r.left()-36.0,r.top()),r.max));
         let body=messenger_rect.filter(|_|outside_badge.is_none()).map_or(panel,|badge|panel.union(badge));
         let body=notice_shape.map_or(body,|notice|body.union(notice));
-        let minimal_strip = self.effective_minimal() && !self.island_lyrics_active() && self.notice.is_none() && self.notification_bell().is_none();
+        let minimal_strip = self.effective_minimal() && !self.island_ticker_active() && self.notice.is_none() && self.notification_bell().is_none();
         let minimal_pill = minimal_strip && pc < 0.02;
         let flare = if minimal_pill || pill { 0.0 } else { lerp(5.0, FLARE, pc) };
         let k = (w / PW).clamp(0.3, 1.1);
@@ -2731,6 +2962,10 @@ impl App {
 
         // 内容只随形体「揭开」：不缩放，按面板裁剪，到 55% 才开始淡入
         let reveal = if self.open { smoothstep(0.50, 0.97, p) } else { smoothstep(0.55, 0.92, p) };
+        // 进度按「当前高度 / 目标高度」算，换到更高的页面（比如天气页 232 比音乐页 140 高）时
+        // 目标高度一变大，算出来的进度会瞬间回落，已经露出的日期和时钟就会闪一下。
+        // 打开期间只允许内容越来越清楚，已经被裁掉的部分不会因为换页重新淡入。
+        let reveal = if self.open { reveal.max(self.reveal) } else { reveal };
         self.reveal = reveal;
         let mut origin = self.content_origin(win)+offset;
         if bottom {origin.y=panel.top();}
@@ -2739,8 +2974,8 @@ impl App {
         self.cursor_local = env.cursor.map(|p| base.to_local(p));
 
         let mut top_bar_notice=None;
-        let banner=!self.compact_notices()&&self.notice.is_some()&&!self.open;
-        let restoring_lyrics=!self.open&&self.notice.is_none()&&self.island_lyrics_active()&&self.hud_notice.as_ref().is_some_and(|a|a.meeting.is_some()||a.source!=crate::extras::AlertSource::Internal);
+        let banner=!self.compact_notices()&&self.notice.is_some()&&!self.open&&!self.island_caption_active();
+        let restoring_lyrics=!self.open&&self.notice.is_none()&&self.island_ticker_active()&&self.hud_notice.as_ref().is_some_and(|a|a.meeting.is_some()||a.source!=crate::extras::AlertSource::Internal);
         let fading_hud=!self.compact_notices()&&!self.open&&self.hud_notice.as_ref().is_some_and(|a|a.is_hud())&&(banner||self.hud_alpha>0.003);
         if fading_hud {
             let from=self.resident.target.width;let to=HUD_W+self.pet_space();
@@ -2797,7 +3032,7 @@ impl App {
             }else{
                 let horizontal=!(self.side() && self.notice.is_none());
                 let scale=self.messenger_stack_appear();
-                self.draw_unread_stack(&c.scaled(0.0,0.0,scale).faded(scale),horizontal,&mut cmds);
+                self.draw_unread_stack(&ctx,&c.scaled(0.0,0.0,scale).faded(scale),horizontal,&mut cmds);
             }
             keep_colors.push((from,crate::skin_paint::shape_count(&ctx,layer)));
         }
@@ -2818,8 +3053,8 @@ impl App {
         if pet_alpha>0.004 && !minimal_pill {
             let y=(h.min(self.base_size().1)-BAR_H).max(0.0)/2.0;
             // 吉祥物跟随皮肤换色：浅色底上变成深色版本，保持清晰。
-            let fit=if self.notice.is_some(){1.0}else{self.resident_fit()};
-            self.pet.draw(&base.scaled(cx-origin.x,15.0,fit).shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.resident.position(bar::PET),self.t,palette);
+            let fit=if self.island_ticker_active()||self.notice.is_some(){1.0}else{((WIN_W-32.0)/self.resident.target.width).min(1.0)};
+            self.pet.draw(&base.scaled(cx-origin.x,15.0,fit).shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.resident.position(bar::PET),self.t,self.skin_palette());
         }
         let previous_scroll=self.content_scroll.take();
         let mut page_transition=false;
@@ -2972,7 +3207,7 @@ impl App {
         let (pinned_repaint, pinned_animating, pinned_animation_ended) = (None,false,false);
         let animating=transitioning || ambient || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
         // 交互形变保持 60 帧，媒体 30 帧；小表情 20 帧，睡眠 10 帧，静态界面每秒核对提醒。
-        let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})
+        let repaint_after=std::time::Duration::from_secs_f64(if transitioning||!self.w.settled(0.5)||!self.h.settled(0.5){1.0/120.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})
             .min(canvas_repaint.unwrap_or(std::time::Duration::MAX))
             .min(pinned_repaint.unwrap_or(std::time::Duration::MAX));
         cmds.append(&mut self.pending);
@@ -3188,16 +3423,24 @@ impl App {
             if cy< -slot || cy>height+slot {continue;}
             let scale=u.source.adapter().icon_scale;
             crate::extras::messenger_icon(&inner.scaled(x,cy,scale),x,cy,u.source);
-            inner.circle(x+10.0,cy-9.0,2.6,Color32::from_rgb(255,72,72));
+            let avatar=self.messenger_avatar(ctx,u);
             let tag=self.unread_tag(i).map(|tag|tag.to_string()).or_else(||(u.unidentified()).then(||"?".to_string()));
+            if let Some(texture)=&avatar{
+                // 头像挂在企鹅右下角；有头像时红点让位，未读数字挪到右上角，两者不打架。
+                inner.avatar_circle(x+9.5,cy+9.5,6.5,texture);
+            }else{
+                inner.circle(x+10.0,cy-9.0,2.6,Color32::from_rgb(255,72,72));
+            }
             if let Some(tag)=tag{
-                inner.circle(x+10.0,cy+8.5,6.0,Color32::from_gray(238));
-                inner.centered_text(x+10.0,cy+8.5,&tag,8.5,W::Bold,Color32::from_gray(28),H::Center);
+                let (tx,ty,r,size)=if avatar.is_some(){(x+9.5,cy-9.5,5.5,8.0)}else{(x+10.0,cy+8.5,6.0,8.5)};
+                inner.circle(tx,ty,r,Color32::from_gray(238));
+                inner.centered_text(tx,ty,&tag,size,W::Bold,Color32::from_gray(28),H::Center);
             }
             let name=if u.unidentified(){format!("{} · 账号未确认",u.source.name())}
                 else{match self.unread_tag(i){Some(n)=>format!("{} · 账号 {n}",u.source.name()),None=>u.source.name().to_string()}};
-            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i)).on_hover_text(format!("查看{name}"));
+            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i)).on_hover_text(format!("查看{name}（右键关闭提醒）"));
             if button.clicked(){cmds.push(Cmd::ViewMessenger(u));}
+            if button.secondary_clicked(){cmds.push(Cmd::DismissUnread(u));}
         }
         let health=self.health_badges();
         let health_offset=self.pending_messengers.len();
@@ -3220,7 +3463,7 @@ impl App {
     }
 
     /// 收起时的未读入口：每个来源一个图标加小红点（同一来源多个账号合成一个）。只有一条时点它直接跳转，多条时展开面板挑选。
-    fn draw_unread_stack(&mut self,c:&Card,horizontal:bool,cmds:&mut Vec<Cmd>){
+    fn draw_unread_stack(&mut self,ctx:&egui::Context,c:&Card,horizontal:bool,cmds:&mut Vec<Cmd>){
         let sources=self.unread_sources();
         let health=self.health_badges();
         let count=self.pending_messengers.len();
@@ -3229,24 +3472,32 @@ impl App {
         let icons=icons+self.plugin_notice_ui.collapsed_count();
         let step=unread_step(horizontal);
         let at=|k:usize|if horizontal {(16.0+step*k as f32,14.0)}else{(16.0,14.0+step*k as f32)};
+        // 头像只按消息来源算（健康提醒没有头像）。
+        let avatars=(0..sources.len()).map(|k|self.pending_messengers.iter().copied().find(|u|u.source==sources[k]).and_then(|u|self.messenger_avatar(ctx,u))).collect::<Vec<_>>();
         for k in 0..sources.len() {
             let (x,y)=at(k);
             let scale=sources[k].adapter().collapsed_icon_scale;
             crate::extras::messenger_icon(&c.scaled(x,y,scale),x,y,sources[k]);
+            // 有头像就挂在图标右下角；没有头像的来源仍用右上角小红点表示未读。
+            match &avatars[k] {
+                Some(texture)=>c.avatar_circle(x+7.5,y+7.5,5.5,texture),
+                None=>c.circle(x+8.0,y-7.0,2.6,Color32::from_rgb(255,59,48)),
+            }
         }
         for (i,kind) in health.iter().enumerate(){let (x,y)=at(sources.len()+i);kind.icon(c,x,y,0.7);}
-        // 每个来源图标右上角一个小红点，不显示数字。
-        for k in 0..sources.len()+health.len() {let (x,y)=at(k);c.circle(x+8.0,y-7.0,2.6,Color32::from_rgb(255,59,48));}
+        // 健康提醒没有头像，仍用右上角小红点；消息来源的红点已在上面按「有没有头像」二选一画过。
+        for k in sources.len()..icons {let (x,y)=at(k);c.circle(x+8.0,y-7.0,2.6,Color32::from_rgb(255,59,48));}
         let length=self.unread_stack_len(horizontal);
         let messenger_length=if icons==sources.len(){length}else{sources.len() as f32*step+if horizontal{5.0}else{3.0}};
         let (w,h)=if horizontal {(messenger_length,BAR_H)}else{(32.0,messenger_length)};
         if count==1 {
             let u=self.pending_messengers[0];
-            let button=c.hit(0.0,0.0,w,h,u.source.name()).on_hover_text(format!("查看{}",u.source.name()));
+            let button=c.hit(0.0,0.0,w,h,u.source.name()).on_hover_text(format!("查看{}（右键关闭提醒）",u.source.name()));
             if button.clicked(){cmds.push(Cmd::ViewMessenger(u));}
+            if button.secondary_clicked(){cmds.push(Cmd::DismissUnread(u));}
         }else if count>1 {
-            let button=c.hit(0.0,0.0,w,h,"messenger-stack").on_hover_text(format!("{count} 条未读 · 展开挑选"));
-            if button.clicked(){self.reveal_unread();}
+            let button=c.hit(0.0,0.0,w,h,"messenger-stack").on_hover_text(format!("{count} 条未读 · 展开挑选（展开后右键单个图标可以关掉）"));
+            if button.clicked()||button.secondary_clicked(){self.reveal_unread();}
         }
         #[cfg(windows)]
         self.draw_plugin_notice_stack(c,horizontal,sources.len()+health.len(),step,length,cmds);
@@ -3777,8 +4028,13 @@ impl App {
     // ---------------------------------------------------------------
     fn shared_header(&mut self, base: &Card, cx: f32, p: f32, reveal: f32, env: &Env, resident_day: Option<&ResidentDay>) {
         let local_cx = cx - base.origin.x;
-        let fit = self.resident_fit();
-        let fitted=base.scaled(local_cx,15.0,lerp(fit,1.0,p));
+        // 顶栏（电池/日期/时钟）的布局推进度。换到更高的页面时 p 会瞬间回落，若直接用 p，
+        // 时钟会从小药丸字号跳回大字号再跳回来，看起来像「闪一下」；打开期间只往前推进。
+        let m = anim::ease_in_out(smoothstep(0.0, 0.85, p));
+        let m = if self.open { m.max(self.header_m) } else { m };
+        self.header_m = m;
+        let fit=((WIN_W-32.0)/self.resident.target.width).min(1.0);
+        let fitted=base.scaled(local_cx,15.0,lerp(fit,1.0,m));
         let base=&fitted;
         let lyric=self.island_lyric().map(|(index,_)|index);
         let lyric_alpha=if self.island_lyrics_active() {1.0-smoothstep(0.0,0.35,p)}else{0.0};
@@ -3816,7 +4072,144 @@ impl App {
         if lyric_alpha>=0.997 {return;}
         let header=base.faded(1.0-lyric_alpha);
         let base=&header;
-        let m = anim::ease_in_out(smoothstep(0.0, 0.85, p));
+        // 实时字幕条：没有歌词时占用药丸，替代时钟区。两行——上行原文、下行译文；
+        // 单行时再长也只能看前半句，所以药丸在这时会长高（见 base_size / CAPTION_BAR_H）。
+        if !self.island_lyrics_active() && self.island_caption_active() {
+            let view=self.caption.island();
+            // 药丸优先显示「最近一条已译好的」：最新一句常常还在等译文，
+            // 只显示原文会让「原文字语言 + 译文目标语言」这个承诺落空。
+            // 岛上是「最新一句」的镜像：先跟最新原文，再补译文。
+            // 不能为了等译文停在旧句上——展开页已经到下一句，药丸还挂在上一句就是脱节。
+            // 只看本场新内容：上一场留下的旧句不该在刚开启时冒充「正在识别」。
+            // 岛上是「从上到下」的滚动窗口：上面一句、下面最新一句；
+            // 有新句时整块向上滑一小段，像提词器一样换行，而不是硬跳。
+            // 岛上是「滚动文本窗」：把本场句子连成一段，按宽度换行，只留最后两行
+            // （开翻译时原文两行 + 译文两行）。不是「一句一行」——那会在长句换行时变四行。
+            let recent: Vec<&crate::caption::Line> = view.lines.iter()
+                .filter(|line| !line.text.trim().is_empty())
+                .collect();
+            let join = |items: Vec<&str>| -> String {
+                let mut out = String::new();
+                for item in items {
+                    let item = item.trim();
+                    if item.is_empty() || out.ends_with(item) { continue; }
+                    // 英文句子之间必须有空格：只按「上一个字符是不是标点」判断会
+                    // 得到 "do.but" 这种粘连（标点本身就属于上一句）。
+                    let last = out.chars().last();
+                    let first = item.chars().next();
+                    let ascii_boundary = last.is_some_and(|c| c.is_ascii()) && first.is_some_and(|c| c.is_ascii());
+                    let needs_space = last.is_some_and(|c| c.is_whitespace() || matches!(c, '，' | '。' | '！' | '？' | '、' | '；' | '：'));
+                    if !out.is_empty() && !needs_space && ascii_boundary {
+                        out.push(' ');
+                    }
+                    out.push_str(item);
+                }
+                out
+            };
+            // 只取最新一句：把最近四句拼成一段再截最后两行，永远只能看到尾巴，
+            // 用户会觉得「实时字幕显示全了，岛上却没显示全」。
+            // 同时保留上一句：上一句的译文常常比下一句晚到，只画最后一句会让
+            // 它刚翻好就随下一句跳走，看起来像「没翻完就跳了」。
+            let tail: Vec<&crate::caption::Line> = recent.iter().rev().take(2).rev().copied().collect();
+            let original = join(tail.iter().map(|line| line.text.as_str()).collect());
+            let translated = join(tail.iter().map(|line| line.translation.as_str()).filter(|t| !t.trim().is_empty()).collect());
+            // 只在「换句」时做一次上滑；同一句还在增长时不要每帧重置动画。
+            let key = recent.last().map(|line| line.id.clone()).unwrap_or_default();
+            if self.caption_key != key { self.caption_key = key; self.caption_at = self.t; }
+            let anim = ((self.t - self.caption_at) / 0.22).clamp(0.0, 1.0) as f32;
+            let slide = (1.0 - anim) * 8.0;
+            let caption_alpha = 1.0 - smoothstep(0.0, 0.35, p);
+            if caption_alpha > 0.003 {
+                let c = base.faded(caption_alpha);
+                let content_width = self.caption_bar_width() - self.lyric_focus_space();
+                let width = self.w.pos.max(content_width);
+                let left = local_cx - width / 2.0;
+                let right = left + content_width - 12.0;
+                // 语言标签只往左让一点，别为了躲吉祥物整块右移。
+                let mut x = left + if self.pet_enabled() { 64.0 } else { 12.0 };
+                // 刚开启时 UIA 还没吐出语言，不能因此把 [ZH] 变成一个小圆点；
+                // 用设置里的识别语言兜底，标签始终可见。
+                let lang = if view.lang.trim().is_empty() { self.settings.caption_lang.clone() } else { view.lang.clone() };
+                let tag = if lang.trim().is_empty() || lang == "mixed" { String::new() } else { crate::caption_ui::language_tag(&lang) };
+                let tag = if view.translate && !view.target.trim().is_empty() && !tag.is_empty() {
+                    format!("[{tag}>{}]", crate::caption_ui::language_tag(&view.target))
+                } else {
+                    format!("[{tag}]")
+                };
+                if tag == "[]" {
+                    c.circle(x + 3.0, 20.0, 2.2, theme::CYAN);
+                    x += 12.0;
+                } else {
+                    x += c.text(x, 20.0, &tag, 10.0, W::Semibold, theme::CYAN, H::Left) + 7.0;
+                }
+                let avail = (right - x).max(60.0);
+                let wrap = |text: &str, size: f32, weight: W| -> Vec<String> {
+                    let mut lines: Vec<String> = Vec::new();
+                    let mut current = String::new();
+                    let mut used = 0.0f32;
+                    for ch in text.chars() {
+                        // 估算宽度即可：每字符跑一次 text_w 会在长句上明显拖慢悬停动画。
+                        let w = if ch.is_ascii() { size * 0.56 } else { size };
+                        if used + w > avail && !current.is_empty() {
+                            // 英文按词换行：逐字硬切会把 "wish / we" 拆成孤零零的一行。
+                            if ch.is_ascii() && !ch.is_whitespace() {
+                                if let Some(space) = current.rfind(' ') {
+                                    let rest = current.split_off(space + 1);
+                                    lines.push(std::mem::take(&mut current));
+                                    current = rest;
+                                } else {
+                                    lines.push(std::mem::take(&mut current));
+                                }
+                            } else {
+                                lines.push(std::mem::take(&mut current));
+                            }
+                            used = current.chars().map(|c| if c.is_ascii() { size * 0.56 } else { size }).sum();
+                        }
+                        current.push(ch);
+                        used += w;
+                    }
+                    if !current.is_empty() { lines.push(current); }
+                    lines
+                };
+                let mut row = |text: &str, size: f32, weight: W, color: egui::Color32, y: &mut f32| {
+                    for line in wrap(text, size, weight) {
+                        c.text(x, *y + slide, &line, size, weight, color, H::Left);
+                        *y += size + 5.0;
+                    }
+                };
+                let orig_rows = wrap(&original, 12.0, W::Semibold);
+                let orig: Vec<String> = orig_rows.iter().rev().take(2).rev().cloned().collect();
+                let tr_rows = if view.translate { wrap(&translated, 11.0, W::Regular) } else { Vec::new() };
+                let tr: Vec<String> = tr_rows.iter().rev().take(2).rev().cloned().collect();
+                // 整块垂直居中：两行时不要贴着岛顶，四行时也别压到圆角。
+                let block = (orig.len() + tr.len()).max(1);
+                let mut y = (self.caption_bar_height() - (block as f32 - 1.0) * 17.0) / 2.0 + 6.0;
+                if orig.is_empty() {
+                    c.text(x, 26.0, "正在听…", 12.0, W::Regular, theme::DIM, H::Left);
+                } else {
+                    for line in &orig { row(line, 12.0, W::Semibold, theme::WHITE, &mut y); }
+                }
+                if view.translate {
+                    if tr.is_empty() {
+                        if !original.trim().is_empty() {
+                            if view.translate_error.trim().is_empty() {
+                                c.text(x, y + 11.0 + slide, "翻译中…", 10.5, W::Regular, theme::DIM, H::Left);
+                            } else {
+                                let error = c.fit(&format!("翻译失败：{}", view.translate_error), 9.5, W::Regular, (right - x).max(80.0));
+                                c.text(x, y + 11.0 + slide, &error, 9.5, W::Regular, theme::RED, H::Left);
+                            }
+                        }
+                    } else {
+                        for line in &tr { row(line, 11.0, W::Regular, theme::CYAN, &mut y); }
+                    }
+                }
+            }
+            if self.pomo.running {
+                let width = self.w.pos;
+                crate::focus_bar::draw(&base, local_cx + width / 2.0 - 14.0 - crate::focus_bar::LYRIC_WIDTH / 2.0, self.caption_bar_height() / 2.0, self.t, &self.pomo, self.phase_secs(self.pomo.phase), true);
+            }
+            return;
+        }
         let clock = self.settings.clock_text(&env.clock);
         let show_battery=self.settings.show_battery && env.battery.is_some();
 
@@ -3863,6 +4256,55 @@ impl App {
         }
         if a_head > 0.0 {
             paint::clock(&base.faded(a_head),cpos.0,cpos.1-0.5,&clock,size::CLOCK*fit);
+        }
+        // 收起态岛角标：`[环][速度]`。
+        // 谁先来：正在跑的下载（字节/秒）压过 AI 任务（token/秒），两者共用这一处版式，
+        // 单位由 `rate_unit` 决定。只在收起、非极简、对应设置打开时画；
+        // 展开后任务页/下载页本身有更完整的呈现。
+        // 歌词/字幕占着药丸（它们比常驻内容宽得多）时不画：那会儿药丸里是封面和文字，
+        // 角标压上去只会糊成一片，等滚动条退场自然就回来了。
+        let badge_quiet = lyric_alpha <= 0.003
+            && !self.island_ticker_active()
+            && self.notice.is_none()
+            && !self.hud_notice.as_ref().is_some_and(|a| a.is_hud());
+        if self.island_badge_reserve() > 0.0 && badge_quiet {
+            if let Some(badge)=self.island_badge() {
+                let ring_r=5.5;
+                let (speed_on,ring_on)=match badge.rate_unit {
+                    crate::task_ui::BadgeUnit::Tokens=>(self.settings.task_island_speed,self.settings.task_island_progress),
+                    crate::task_ui::BadgeUnit::Bytes=>(self.settings.download_island_speed,true),
+                };
+                let show_speed=speed_on && badge.rate>0.0;
+                let text=if show_speed {
+                    match badge.rate_unit {
+                        crate::task_ui::BadgeUnit::Tokens=>if badge.rate>=1000.0 {format!("{:.1}k t/s",badge.rate/1000.0)}else{format!("{:.0} t/s",badge.rate)},
+                        // 下载按 MB/s 报；不到 1 MB/s 换成 KB/s，别写着 `0.0 MB/s`。
+                        crate::task_ui::BadgeUnit::Bytes=>if badge.rate>=1.0 {format!("{:.1} MB/s",badge.rate)}else{format!("{:.0} KB/s",badge.rate*1024.0)},
+                    }
+                } else {String::new()};
+                let progress=if ring_on {badge.progress} else {None};
+                // 右对齐贴在常驻内容左边：常驻布局以药丸中心居中，它的墨水从
+                // `local_cx - layout.width/2 + 16` 起排（16 是布局自带的内边距）。
+                // 预留出来的那点宽度由中心平分，所以从这条墨水线往回排一定落在空地。
+                // 文字用右对齐锚（不靠量出来的宽度定位）：量宽和实际的字形宽度差一两个点
+                // 也只会把环推歪一点，不会让字压到电池/时钟上。
+                let ink_left=local_cx-layout.width/2.0+16.0;
+                let anchor=ink_left-8.0;
+                if show_speed {
+                    base.text(anchor,18.6,&text,9.5,W::Regular,theme::GRAY,H::Right);
+                }
+                if let Some(progress)=progress {
+                    let ring_x=anchor-base.text_w(&text,9.5,W::Regular)-4.0-ring_r*2.0;
+                    let center=(ring_x+ring_r,BAR_H/2.0);
+                    base.ring(center.0,center.1,ring_r,2.0,theme::DIM);
+                    let sweep=progress.clamp(0.0,1.0);
+                    if sweep>0.002 {
+                        base.arc(center.0,center.1,ring_r,-FRAC_PI_2,-FRAC_PI_2+TAU*sweep,2.0,theme::SOFT_GREEN);
+                    }
+                }
+                // 速度会随 token 继续涨：一秒重画一次就够，别为了角标整岛狂转。
+                base.ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000));
+            }
         }
         // 日期随内容淡入，从药丸方向轻轻滑出
         if reveal > 0.0 {
@@ -3997,6 +4439,10 @@ impl App {
         let gaze = env.cursor.map(|p| [((p.x-cx)/28.0).clamp(-3.0,3.0), ((p.y-top-15.0)/40.0).clamp(-1.0,1.5)])
             .unwrap_or([(self.t as f32 * 0.35).sin()*0.8, 0.0]);
         self.pet.step(state, self.t, self.dt, gaze, visible);
+        // 播字幕时吉祥物必须一直在场：它一打瞌睡就会淡出，看起来像「表情时有时无」。
+        if self.island_caption_active() && matches!(self.pet.state, PetState::Dozing | PetState::Sleeping) {
+            self.pet.state = PetState::Awake;
+        }
     }
 
     // ---------------------------------------------------------------
@@ -4120,6 +4566,8 @@ impl App {
             8 if self.weather.solar_open => ("日出", "日落", theme::YELLOW),
             PERFORMANCE_PAGE => ("系统", "性能", crate::performance_ui::CPU_COLOR),
             8 => ("当地", "天气", theme::CYAN),
+            TASK_PAGE => ("AI", "任务", theme::SOFT_GREEN),
+            10 | CAPTION_PAGE => return,
             // 详情页的标题带返回箭头，由页面自己画。
             BLUETOOTH_PAGE if self.wireless_focus.is_some() && self.wireless_devices.len()>1 => return,
             BLUETOOTH_PAGE => ("无线", "设备", theme::CYAN),
@@ -4308,6 +4756,9 @@ impl App {
             6 => self.page_quota(c,&actions),
             PERFORMANCE_PAGE => self.page_performance(c),
             8 => self.page_weather(c,&actions,env,cmds),
+            TASK_PAGE => self.page_task(c, env, cmds),
+            DOWNLOAD_PAGE => self.page_download(c, env, cmds),
+            CAPTION_PAGE => self.page_caption(c, env, cmds),
             BLUETOOTH_PAGE => self.page_wireless(c,env),
             CALENDAR_PAGE => self.page_calendar(c,header,env),
             _ => self.page_settings(c),
@@ -4721,3 +5172,11 @@ impl App {
         }
     }
 }
+
+
+
+
+
+
+
+

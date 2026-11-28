@@ -116,6 +116,7 @@ windows = { version = "0.58", features = [
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
   "Win32_UI_Shell",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
   "Media_Control",
   "Foundation",
@@ -140,6 +141,7 @@ imap = "2.4"
 imap-proto = "0.10.2"
 native-tls = "0.2"
 keyring = { version = "3", features = ["windows-native"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 egui-wgpu = { version = "0.31", default-features = false, features = ["surface-test"] }

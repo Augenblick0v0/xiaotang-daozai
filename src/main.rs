@@ -719,10 +719,12 @@ impl eframe::App for Shell {
                 self.system_ready=true;
                 self.fullscreen=observation.fullscreen;
             }
-            self.hidden=!self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
+            // 看视频时全屏隐藏会自动生效，但实时字幕正是给全屏视频用的，
+            // 所以字幕在跑的时候绕过这条规则，否则字幕永远看不到。
+            let caption_visible=self.app.caption_bar_visible();
+            self.hidden=!caption_visible && !self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
-            if self.app.effective_skin().is_glass() && !self.hidden {
-                let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
+            if self.app.effective_skin().is_glass() && !self.hidden {                let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
                 let ppp=ctx.pixels_per_point();
                 if let Some(origin)=self.native.as_ref().and_then(|w|w.logical_origin(ppp)) {
                     let points=self.app.backdrop_points(self.horizontal_width);
@@ -766,9 +768,9 @@ impl eframe::App for Shell {
                 while let Ok(event)=rx.try_recv(){match event {
                     daozai::system::Incoming::Revoked=>{self.app.settings.read_notifications=false;self.app.settings.save();},
                     daozai::system::Incoming::Status(s)=>self.app.listener_status=s,
-                    daozai::system::Incoming::Message(a,id,b,target)=>{
+                    daozai::system::Incoming::Message(a,id,b,target,toast)=>{
                         if target.is_some_and(|target|self.messengers.track(target)==Err(OpenError::Exited)){continue;}
-                        self.app.receive_notification_from(a,id,b,target.map(|target|target.unread));
+                        self.app.receive_notification_toast(a,id,b,target.map(|target|target.unread),toast);
                     }
                 }}
             }
@@ -1090,6 +1092,8 @@ impl eframe::App for Shell {
                             messenger::windows::trace(format!("唤起 {} 账号 {}：未开始，上一次唤起还没结束",unread.source.name(),unread.pid));
                             self.app.messenger_unavailable(OpenError::Busy.message(unread.source));ctx.request_repaint();continue;
                         }
+                        // 通知里带了会话地址就直接跳那一条聊天（等价于用户点系统通知），下面再把窗口抬到前台。
+                        if let Some(uri)=self.app.messenger_launch(unread){daozai::native::open_uri(&uri);}
                         match self.messengers.request(unread,&self.app.settings).start(ctx.clone()){
                             Ok(rx)=>self.tray_opening=Some((unread,rx)),
                             Err(error)=>{
@@ -1098,6 +1102,13 @@ impl eframe::App for Shell {
                                 self.app.messenger_unavailable(error.message(unread.source));ctx.request_repaint();
                             }
                         }
+                    }
+                }
+                Cmd::DismissUnread(unread)=>{
+                    if self.app.pending_messengers.contains(&unread){
+                        #[cfg(windows)] messenger::windows::trace(format!("手动关闭{}提醒 账号 {}",unread.source.name(),unread.pid));
+                        self.app.discard_unread(unread);
+                        ctx.request_repaint();
                     }
                 }
                 Cmd::RestartApp=>{
@@ -1136,6 +1147,27 @@ impl eframe::App for Shell {
                 },
                 Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status="已断开，不再读取 Windows 通知".into();}},
                 Cmd::Reveal(p)=>{let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));},
+                Cmd::DownloadDelete(p)=>{
+                    // 送回收站，不是真删：失败时只在 stderr 留一行，岛上不弹窗（列表下一轮自己会消失）。
+                    match trash_file(&p) {
+                        Ok(())=>self.app.say("已移到回收站"),
+                        Err(error)=>eprintln!("删除下载文件失败：{}（{error}）",p.display()),
+                    }
+                },
+                Cmd::OpenTask(source,log)=>{
+                    #[cfg(windows)]
+                    let focused=source.window_exe().is_some_and(|exe| daozai::native::focus_process_window(exe));
+                    #[cfg(not(windows))]
+                    let focused=false;
+                    if focused {
+                        // 已经跳到那个客户端了，日志不用再打开。
+                    } else if let Some(p)=log {
+                        let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));
+                        self.app.say(format!("没找到{}窗口，已打开会话记录",source.label()));
+                    } else {
+                        self.app.say(format!("没找到{}窗口",source.label()));
+                    }
+                },
                 Cmd::QuotaChooseFile=>{
                     #[cfg(windows)] match daozai::system::pick_files_for("选择 AI 账号的登录 JSON 文件",false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say("无法选择登录文件")}
                 },
@@ -1449,6 +1481,53 @@ fn open_path_result(p:&std::path::Path,result:windows::core::Result<()>,choose:i
 #[cfg(not(windows))]
 fn open_path(_p: &std::path::Path)->Result<(),String> {Ok(())}
 
+/// `pFrom` 要的是「双 null 结尾」的宽字符串：路径 + `\0` + `\0`。
+/// 单独拆出来是为了能测——拼错了要么删错东西，要么删不掉。
+#[cfg(windows)]
+fn double_null_terminated(p: &std::path::Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut wide: Vec<u16> = p.as_os_str().encode_wide().collect();
+    wide.push(0);
+    wide.push(0);
+    wide
+}
+
+/// 删下载文件：走 shell 的 `FO_DELETE` + `FOF_ALLOWUNDO`，文件进回收站，用户还能撤回来。
+///
+/// **不要**换成 `std::fs::remove_file`——那是直接抹掉，用户点了「删除」就再也找不回来了。
+#[cfg(windows)]
+fn trash_file(p: &std::path::Path) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{
+        SHFileOperationW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, SHFILEOPSTRUCTW,
+    };
+    if p.as_os_str().is_empty() {
+        return Err("路径为空".into());
+    }
+    let from = double_null_terminated(p);
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: Default::default(),
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        pTo: PCWSTR::null(),
+        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0) as u16,
+        fAnyOperationsAborted: Default::default(),
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: PCWSTR::null(),
+    };
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 {
+        return Err(format!("SHFileOperationW 返回 {code}"));
+    }
+    if op.fAnyOperationsAborted.as_bool() {
+        return Err("用户取消了删除".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn trash_file(_p: &std::path::Path) -> Result<(), String> { Err("只有 Windows 支持移入回收站".into()) }
+
 #[cfg(all(test,windows))]
 mod open_path_tests {
     use super::*;
@@ -1490,6 +1569,40 @@ mod open_path_tests {
             let actual=open_path_result(std::path::Path::new(path),result,||panic!("非文件关联问题不能弹出打开方式"));
             assert_eq!(actual.is_ok(),success);
         }
+    }
+}
+
+#[cfg(all(test,windows))]
+mod trash_tests {
+    use super::*;
+
+    /// `pFrom` 拼错的两种下场：删错东西、或者根本删不掉。
+    #[test]
+    fn pfrom_keeps_the_whole_path_and_ends_with_two_nulls(){
+        let path=std::path::Path::new("C:\\下载\\岛屿 报告.zip");
+        let wide=double_null_terminated(path);
+        assert!(wide.len()>=4);
+        assert_eq!(wide[wide.len()-1],0);
+        assert_eq!(wide[wide.len()-2],0);
+        // 去掉结尾两个 0 应该完整还原原路径（中间不能有提前出现的 0）。
+        let restored=String::from_utf16(&wide[..wide.len()-2]).unwrap();
+        assert_eq!(restored,"C:\\下载\\岛屿 报告.zip");
+    }
+
+    #[test]
+    fn empty_path_is_refused_before_touching_the_shell(){
+        assert!(trash_file(std::path::Path::new("")).is_err());
+    }
+
+    /// 真删一次：文件应当被「移走」（进回收站），原位置不再存在。
+    /// 跑法：`cargo test --bin daozai pfrom -- --ignored --test-threads=1`
+    #[test]
+    #[ignore]
+    fn trash_moves_a_temp_file_into_the_recycle_bin(){
+        let path=std::env::temp_dir().join(format!("daozai-trash-{}.txt",std::process::id()));
+        std::fs::write(&path,b"fixture").unwrap();
+        assert_eq!(trash_file(&path),Ok(()));
+        assert!(!path.exists(),"送回收站之后原位置不该还留着文件");
     }
 }
 
@@ -1604,3 +1717,4 @@ fn run() -> eframe::Result<()> {
         result
     })
 }
+

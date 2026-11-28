@@ -48,6 +48,8 @@ pub(crate) struct Alert {
     pub bluetooth: Option<(crate::bt::DeviceKind, bool)>,
     pub meeting: Option<(crate::mail::Meeting, String)>,
     pub unread: Option<crate::app::Unread>,
+    /// 下载卡片：带上它就换成「文件名 + 进度条 + 速度」那套版式（见 `download_ui`）。
+    pub download: Option<crate::download_ui::DownloadNotice>,
 }
 impl Alert {
     pub(crate) fn health(&self)->Option<HealthReminder> {
@@ -312,6 +314,7 @@ impl App {
             bluetooth: None,
             meeting: None,
             unread: None,
+            download: None,
         };
         self.enqueue_alert(a, system);
     }
@@ -319,7 +322,7 @@ impl App {
         self.enqueue_alert(Alert {
             source: AlertSource::Internal,
             title: "会议提醒".into(), body: format!("{} · {} · {}", meeting.title, meeting.at, source),
-            page, at: self.t, duration: 12.0, bluetooth: None, meeting: Some((meeting, source)), unread: None,
+            page, at: self.t, duration: 12.0, bluetooth: None, meeting: Some((meeting, source)), unread: None, download: None,
         }, true);
     }
     pub(crate) fn new_mail_alert(&mut self, body: String) {
@@ -329,7 +332,7 @@ impl App {
     pub(crate) fn mail_code_alert(&mut self, account: String, uid: u32, body: String) {
         self.enqueue_alert(Alert {
             source: AlertSource::MailCode(account,uid), title: "新邮件".into(), body,
-            page: crate::app::MAIL_PAGE, at: self.t, duration: 8.0, bluetooth: None, meeting: None, unread: None,
+            page: crate::app::MAIL_PAGE, at: self.t, duration: 8.0, bluetooth: None, meeting: None, unread: None, download: None,
         }, false);
     }
     pub(crate) fn bluetooth_alert(&mut self, device: &crate::bt::Device, connected: bool) {
@@ -346,6 +349,7 @@ impl App {
             bluetooth: Some((device.kind, connected)),
             meeting: None,
             unread: None,
+            download: None,
         };
         self.enqueue_alert(a, false);
     }
@@ -485,7 +489,7 @@ impl App {
         self.mark_messenger(client,unread.pid,unread.window);
         if pending{return;}
         self.notification_bell_at=self.t;self.notification_bell_until=self.t+4.5;
-        self.enqueue_alert(Alert{source:AlertSource::Messenger(client),title:client.name().into(),body:format!("有新消息 · 请到{}查看",client.name()),page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread:Some(unread)},false);
+        self.enqueue_alert(Alert{source:AlertSource::Messenger(client),title:client.name().into(),body:format!("有新消息 · 请到{}查看",client.name()),page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread:Some(unread),download:None},false);
     }
     pub fn set_messenger_status(&mut self,client:crate::app::Messenger,status:String){self.messenger_statuses.insert(client,status);}
     pub fn messenger_status(&self,client:crate::app::Messenger)->&str{self.messenger_statuses.get(&client).map(String::as_str).unwrap_or("")}
@@ -493,6 +497,36 @@ impl App {
         self.receive_notification_from(app,id,body,None);
     }
     pub fn receive_notification_from(&mut self,app:String,id:String,body:String,unread:Option<crate::app::Unread>){
+        self.receive_notification_toast(app,id,body,unread,None);
+    }
+    /// 系统通知带上了 QQ 的会话信息时，先照常入队，再把「跳哪条会话 / 用哪个头像」记到对应账号上。
+    pub fn receive_notification_toast(&mut self,app:String,id:String,body:String,unread:Option<crate::app::Unread>,toast:Option<std::sync::Arc<crate::qq_toast::QqToast>>){
+        let client=crate::app::Messenger::from_notification_id(&id);
+        self.receive_notification_from_inner(app,id,body,unread);
+        let Some(toast)=toast else{return};
+        let Some(client)=client else{return};
+        if client.adapter().capture!=crate::messenger::Capture::SystemToast{return;}
+        let unread=unread.filter(|u|u.source==client && u.pid!=0).unwrap_or(crate::app::Unread::of(client));
+        self.remember_messenger_toast(unread,toast);
+    }
+    fn remember_messenger_toast(&mut self,unread:crate::app::Unread,toast:std::sync::Arc<crate::qq_toast::QqToast>){
+        self.messenger_toasts.retain(|(current,_)|*current!=unread);
+        self.messenger_toasts.push((unread,toast));
+        while self.messenger_toasts.len()>8 {self.messenger_toasts.remove(0);}
+    }
+    /// 这个账号最近一条通知的会话跳转地址。
+    pub fn messenger_launch(&self,unread:crate::app::Unread)->Option<String>{
+        self.toast_of(unread).and_then(|toast|toast.launch.clone())
+    }
+    /// 这个账号最近一条通知的头像文件；设置里关掉头像时直接不取（也不读文件）。
+    pub(crate) fn messenger_avatar(&self,ctx:&egui::Context,unread:crate::app::Unread)->Option<egui::TextureHandle>{
+        if !self.settings.qq_avatar{return None;}
+        avatar_texture(ctx,&self.toast_of(unread)?.avatar.clone()?)
+    }
+    fn toast_of(&self,unread:crate::app::Unread)->Option<&crate::qq_toast::QqToast>{
+        self.messenger_toasts.iter().rev().find(|(current,_)|*current==unread).or_else(||self.messenger_toasts.iter().rev().find(|(current,_)|current.source==unread.source)).map(|(_,toast)|toast.as_ref())
+    }
+    fn receive_notification_from_inner(&mut self,app:String,id:String,body:String,unread:Option<crate::app::Unread>){
         if !self.settings.read_notifications || id.is_empty() || !crate::messenger::NotificationFilter::for_settings(&self.settings).allows(&id){return;}
         if crate::messenger::suppresses_toast(&app,&id,crate::messenger::toast_suppression(&self.settings)){return;}
         let client=crate::app::Messenger::from_notification_id(&id).filter(|client|client.adapter().capture==crate::messenger::Capture::SystemToast);
@@ -510,18 +544,21 @@ impl App {
             if let Some(code)=crate::otp::extract("",&text,&[]) {text=crate::mail_privacy::mask(&text,&code.text);}
             text
         }else{"收到新通知 · 内容已隐藏".into()};
-        self.enqueue_alert(Alert{source:AlertSource::External(id),title,body,page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread},false);
+        self.enqueue_alert(Alert{source:AlertSource::External(id),title,body,page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread,download:None},false);
     }
     pub fn reveal_messenger_notice(&mut self,unread:crate::app::Unread){
         if !unread.source.adapter().dismiss_unread || !self.pending_messengers.contains(&unread){return;}
         let body=if unread.pid==0{"消息账号暂无法确认"}else{"暂时无法打开对应窗口"};
         let source=if unread.source.adapter().capture==crate::messenger::Capture::Taskbar{AlertSource::Messenger(unread.source)}else{AlertSource::External(unread.source.adapter().notification_id.into())};
-        self.notice=Some(Alert{source,title:unread.source.name().into(),body:body.into(),page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread:Some(unread)});
+        self.notice=Some(Alert{source,title:unread.source.name().into(),body:body.into(),page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread:Some(unread),download:None});
         self.notification_bell_at=self.t;self.notification_bell_until=self.t+4.5;
     }
     pub(crate) fn tick_alerts(&mut self) {
         self.pending_messengers.retain(|u|u.source.enabled(&self.settings) && (u.source.adapter().capture!=crate::messenger::Capture::SystemToast
             || self.notification_apps.items.iter().any(|(key,_,on)|key==u.source.adapter().notification_id && *on)));
+        // 提醒被清掉后，它的会话信息和头像也没有意义了，跟着一起扔。
+        let pending=self.pending_messengers.clone();
+        self.messenger_toasts.retain(|(unread,_)|pending.contains(unread));
         let allowed=|a:&Alert|match &a.source {
             AlertSource::Internal=>!self.fullscreen_hidden || a.health().is_none(),
             AlertSource::MailCode(..)=>!self.fullscreen_hidden,
@@ -600,6 +637,37 @@ impl App {
             if notice_button(&nc,226.0,12.0,60.0,"关闭","external-dismiss"){
                 self.notice=None;
                 self.notification_bell_until=0.0;
+            }
+            return;
+        }
+        if let Some(d)=&a.download {
+            // 下载卡片：一条任务占满整张卡——托盘图标、文件名、`大小 · 速度 · 百分比`，
+            // 底下一条细进度条。点卡片本体去下载页，右上角的 ✕ 只收起这张卡。
+            let tint=crate::download_ui::state_color(d.state);
+            crate::paint::tray(&nc,20.0,21.0,14.0,0.0,tint,Color32::from_white_alpha(26));
+            nc.centered_text(42.0,13.0,&nc.fit(&d.name,11.5,W::Semibold,246.0),11.5,W::Semibold,theme::WHITE,H::Left);
+            nc.centered_text(42.0,29.0,&nc.fit(&d.detail,10.0,W::Regular,246.0),10.0,W::Regular,theme::GRAY,H::Left);
+            let (bar_x,bar_w)=(16.0,302.0);
+            nc.fill(bar_x,44.0,bar_w,3.5,1.75,Color32::from_white_alpha(28));
+            if let Some(progress)=d.percent {
+                nc.fill(bar_x,44.0,(bar_w*progress.clamp(0.0,1.0)).max(3.5),3.5,1.75,tint);
+            } else if d.state.is_active() {
+                // 在跑但还没记到字节（Ghost 就是这样）：跑一段来回的条，不伪造 0%。
+                let w=bar_w*0.32;
+                let phase=((self.t*0.55)%1.0) as f32;
+                nc.fill(bar_x+(bar_w-w)*phase,44.0,w,3.5,1.75,tint.linear_multiply(0.55));
+            }
+            if nc.hit(0.0,0.0,290.0,40.0,"download-open").clicked(){
+                self.show_page(crate::app::DOWNLOAD_PAGE);
+            }
+            let close=nc.hit(296.0,2.0,22.0,22.0,"download-dismiss");
+            let (close_hover,_)=nc.hover_t(&close);
+            crate::paint::close(&nc,307.0,13.0,4.0,if close_hover>0.01{theme::WHITE}else{theme::DIM});
+            if close.clicked(){
+                // 记下「这条已经被手动收起」：同一轮下载里不再自动弹回来，
+                // 收起态药丸上的角标（进度环 + 速度）接手显示。
+                self.download_dismissed=Some(d.id.clone());
+                self.notice=None;
             }
             return;
         }
@@ -875,11 +943,11 @@ mod tests {
 
     #[test]
     fn settings_groups_keep_every_page_reachable() {
-        let groups = ["通用", "音乐", "专注与健康", "专注与健康", "待办与置物", "待办与置物", "消息提醒", "邮箱", "日程", "关于", "页面管理", "AI 额度", "天气", "外观", "位置", "系统性能", "无线设备"];
-        for (tab, expected) in groups.iter().enumerate() {
+        let groups = [(0usize,"通用"),(1,"音乐"),(2,"专注与健康"),(3,"专注与健康"),(4,"待办与置物"),(5,"待办与置物"),(6,"消息提醒"),(7,"邮箱"),(8,"日程"),(9,"关于"),(10,"页面管理"),(11,"AI 额度"),(12,"天气"),(13,"外观"),(14,"位置"),(15,"系统性能"),(16,"无线设备"),(19,"AI 任务"),(20,"下载"),(21,"字幕")];
+        for (tab, expected) in groups {
             let matches: Vec<_> = SETTINGS_GROUPS.iter().filter(|(_,start,end,_)| (*start..=*end).contains(&tab)).collect();
             assert_eq!(matches.len(), 1, "页面 {tab} 必须且只能属于一个分组");
-            assert_eq!(matches[0].0, *expected);
+            assert_eq!(matches[0].0, expected);
         }
     }
 
@@ -1429,6 +1497,9 @@ fn settings_page_icon(page:usize)->egui::ImageSource<'static>{
         TODO_PAGE=>("tasks",include_bytes!("../assets/settings-icons/system/tasks.svg")),
         MAIL_PAGE=>("mail",include_bytes!("../assets/settings-icons/system/mail.svg")),
         QUOTA_PAGE=>("quota",include_bytes!("../assets/settings-icons/system/quota.svg")),
+        TASK_PAGE=>("ai-tasks",include_bytes!("../assets/settings-icons/system/tasks.svg")),
+        DOWNLOAD_PAGE=>("download",include_bytes!("../assets/settings-icons/system/download.svg")),
+        CAPTION_PAGE=>("caption",include_bytes!("../assets/settings-icons/system/caption.svg")),
         CALENDAR_PAGE=>("calendar",include_bytes!("../assets/settings-icons/system/calendar.svg")),
         PERFORMANCE_PAGE=>("performance",include_bytes!("../assets/settings-icons/system/performance.svg")),
         BLUETOOTH_PAGE=>("wireless",include_bytes!("../assets/device-icons/bluetooth-linear.svg")),
@@ -1445,7 +1516,7 @@ fn paint_wireless_settings_icon(ui:&egui::Ui,rect:egui::Rect,icon:egui::ImageSou
 /// 设置分页对应的功能模块（页面序号）；通用、外观、位置、消息提醒、关于、页面管理不属于任何模块。
 pub(crate) fn settings_tab_module(tab:usize)->Option<usize>{
     use crate::app::*;
-    match tab {1=>Some(MUSIC_PAGE),2=>Some(FOCUS_PAGE),3=>Some(WATER_PAGE),4=>Some(TODO_PAGE),5=>Some(SHELF_PAGE),7=>Some(MAIL_PAGE),8=>Some(CALENDAR_PAGE),11=>Some(QUOTA_PAGE),12=>Some(WEATHER_PAGE),15=>Some(PERFORMANCE_PAGE),SETTINGS_TAB_WIRELESS=>Some(BLUETOOTH_PAGE),_=>None}
+    match tab {1=>Some(MUSIC_PAGE),2=>Some(FOCUS_PAGE),3=>Some(WATER_PAGE),4=>Some(TODO_PAGE),5=>Some(SHELF_PAGE),7=>Some(MAIL_PAGE),8=>Some(CALENDAR_PAGE),11=>Some(QUOTA_PAGE),12=>Some(WEATHER_PAGE),15=>Some(PERFORMANCE_PAGE),SETTINGS_TAB_WIRELESS=>Some(BLUETOOTH_PAGE),19=>Some(TASK_PAGE),20=>Some(DOWNLOAD_PAGE),21=>Some(CAPTION_PAGE),_=>None}
 }
 
 pub(crate) fn settings_label(ui:&mut egui::Ui,text:&str){
@@ -1664,6 +1735,9 @@ fn setting_choices(ui:&mut egui::Ui,title:&str,value:&mut u32,values:[u32;3],uni
 pub(crate) const SETTINGS_TAB_APPEARANCE: usize = 13;
 pub(crate) const SETTINGS_TAB_POSITION: usize = 14;
 pub(crate) const SETTINGS_TAB_PAGES: usize = 10;
+pub(crate) const SETTINGS_TAB_TASK: usize = 19;
+pub(crate) const SETTINGS_TAB_DOWNLOAD: usize = 20;
+pub(crate) const SETTINGS_TAB_CAPTION: usize = 21;
 pub(crate) const SETTINGS_TAB_WIRELESS: usize = 16;
 #[cfg_attr(not(feature="sdk-js"),allow(dead_code))]
 pub(crate) const SETTINGS_TAB_PLUGINS: usize = 17;
@@ -1672,9 +1746,9 @@ pub(crate) const SETTINGS_TAB_PLUGIN_DETAIL: usize = 18;
 /// 侧栏：一项就是一页，不再有页内子标签。专注与健康（2、3）、待办与置物（4、5）各合成一页；
 /// 插件和关于固定在左下角，上方一条细线和功能页分开。
 /// 第四列是这一项之前的分组标题。
-const SETTINGS_GROUPS: [(&str,usize,usize,&str);15 + cfg!(feature="sdk-js") as usize] = [
+const SETTINGS_GROUPS: [(&str,usize,usize,&str);18 + cfg!(feature="sdk-js") as usize] = [
     ("通用",0,0,"岛仔"), ("外观",SETTINGS_TAB_APPEARANCE,SETTINGS_TAB_APPEARANCE,""), ("位置",SETTINGS_TAB_POSITION,SETTINGS_TAB_POSITION,""), ("页面管理",SETTINGS_TAB_PAGES,SETTINGS_TAB_PAGES,""),
-    ("音乐",1,1,"功能"), ("专注与健康",2,3,""), ("待办与置物",4,5,""), ("消息提醒",6,6,""), ("邮箱",7,7,""), ("日程",8,8,""), ("AI 额度",11,11,""), ("天气",12,12,""), ("系统性能",15,15,""), ("无线设备",SETTINGS_TAB_WIRELESS,SETTINGS_TAB_WIRELESS,""),
+    ("音乐",1,1,"功能"), ("专注与健康",2,3,""), ("待办与置物",4,5,""), ("消息提醒",6,6,""), ("邮箱",7,7,""), ("日程",8,8,""), ("AI 额度",11,11,""), ("天气",12,12,""), ("AI 任务",19,19,""), ("下载",20,20,""), ("字幕",21,21,""), ("系统性能",15,15,""), ("无线设备",SETTINGS_TAB_WIRELESS,SETTINGS_TAB_WIRELESS,""),
     #[cfg(feature="sdk-js")] ("插件",SETTINGS_TAB_PLUGINS,SETTINGS_TAB_PLUGINS,""),
     ("关于",9,9,""),
 ];
@@ -2060,6 +2134,21 @@ impl App {
                         ui.add_space(4.0);
                         ui.add_enabled_ui(on,|ui|self.weather_settings(ui));
                     }
+                    SETTINGS_TAB_TASK=>{
+                        let on=self.settings_feature_header(ui,crate::app::TASK_PAGE,"本机 Codex / Claude / DeepSeek 会话正在做什么",|_,_|{});
+                        ui.add_space(4.0);
+                        ui.add_enabled_ui(on,|ui|self.task_settings(ui));
+                    }
+                    SETTINGS_TAB_DOWNLOAD=>{
+                        let on=self.settings_feature_header(ui,crate::app::DOWNLOAD_PAGE,"Ghost Downloader 的最近下载",|_,_|{});
+                        ui.add_space(4.0);
+                        ui.add_enabled_ui(on,|ui|self.download_settings(ui));
+                    }
+                    SETTINGS_TAB_CAPTION=>{
+                        let on=self.settings_feature_header(ui,crate::app::CAPTION_PAGE,"本机声音转成实时字幕，可选翻译成目标语言",|_,_|{});
+                        ui.add_space(4.0);
+                        ui.add_enabled_ui(on,|ui|self.caption_settings(ui));
+                    }
                     11=>{
                         let on=self.settings_feature_header(ui,crate::app::QUOTA_PAGE,"每 3 分钟自动更新剩余额度",|_,_|{});
                         ui.add_space(4.0);
@@ -2099,7 +2188,7 @@ impl App {
                             if self.plugins.page_shortcut_settings(ui,&mut self.settings.show_page_shortcuts,&mut self.settings.hide_page_arrows) {
                                 ui.separator();
                             }
-                            let descriptions=["播放控制与同步歌词","番茄钟与休息计时","喝水与久坐提醒","临时收纳文件位置","任务清单与到期提醒","邮件摘要与验证码","Agent 剩余额度和账号切换","月历、邮件邀请与工作日程","当地天气与七日预报","处理器、显卡、内存、网络与磁盘","蓝牙设备连接状态与多来源电量"];
+                            let descriptions=page_descriptions();
                             settings_hint(ui,"拖动左侧手柄调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。");
                             use crate::model::OrderedPage;
                             #[derive(Clone)]
@@ -2586,7 +2675,8 @@ impl App {
                                         } else if ui.button("连接…").clicked(){open_connect=true;}
                                     });
                                 });
-                                sub(ui,"显示通知正文","适用于 QQ、Windows 通知和本机接入；屏幕共享时建议关闭",&mut self.settings.notification_preview);
+                                 sub(ui,"显示通知正文","适用于 QQ、Windows 通知和本机接入；屏幕共享时建议关闭",&mut self.settings.notification_preview);
+                                 sub(ui,"显示发送方头像","群消息显示群头像、私聊显示对方头像；只读取本机 QQ 的缓存图片",&mut self.settings.qq_avatar);
                                 // 收到过通知的应用可能有几十个：默认收起，展开后用可点选的标签排成几行，不再一应用一行。
                                 let before_apps=self.notification_apps.items.clone();
                                 let total=self.notification_apps.items.len();
@@ -3051,3 +3141,35 @@ fn support_codes_are_cropped_small_and_released_when_hidden(){
     let _=ctx.run(Default::default(),|_|{});
     assert_eq!(ctx.tex_manager().read().allocated().filter(|(_,meta)|meta.name=="qr").count(),0,"收起后应释放收款码贴图");
 }
+
+/// 头像贴图缓存：同一路径只解码一次，解码失败也记下来，避免每帧重试同一个坏文件。
+#[derive(Clone)]
+struct AvatarSlot{texture:Option<egui::TextureHandle>}
+
+fn avatar_texture(ctx:&egui::Context,path:&std::path::Path)->Option<egui::TextureHandle>{
+    if !crate::qq_toast::usable_avatar(path){return None;}
+    let key=egui::Id::new(("messenger-avatar",path));
+    if let Some(slot)=ctx.data_mut(|data|data.get_temp::<AvatarSlot>(key)){return slot.texture;}
+    // 群头像原图只有 100×100：缩到 64 就够画 13px 的圆圈，省显存也省一次大纹理上传。
+    // QQ 的头像缓存文件没有扩展名，只能按内容猜格式（`image::open` 依赖扩展名，这里不能用）。
+    let Ok(bytes)=std::fs::read(path) else{return None;};
+    let Ok(decoded)=image::load_from_memory(&bytes) else{ctx.data_mut(|data|data.insert_temp(key,AvatarSlot{texture:None}));return None;};
+    let side=64usize;
+    let pixels=image::imageops::resize(&decoded.to_rgba8(),side as u32,side as u32,image::imageops::FilterType::Triangle);
+    let color=egui::ColorImage::from_rgba_unmultiplied([side,side],pixels.as_raw());
+    let texture=ctx.load_texture(format!("messenger-avatar-{}",path.display()),color,egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data|data.insert_temp(key,AvatarSlot{texture:Some(texture.clone())}));
+    Some(texture)
+}
+
+
+
+/// 页面管理里每页的一句话说明：顺序与 `PAGE_NAMES` 一一对应。
+pub(crate) fn page_descriptions() -> &'static [&'static str] {
+    &["播放控制与同步歌词","番茄钟与休息计时","喝水与久坐提醒","临时收纳文件位置","任务清单与到期提醒","邮件摘要与验证码","Agent 剩余额度和账号切换","月历、邮件邀请与工作日程","当地天气与七日预报","AI 会话进度与等你确认","Ghost Downloader 最近下载","实时字幕原文与目标语言翻译","处理器、显卡、内存、网络与磁盘","蓝牙设备连接状态与多来源电量"]
+}
+
+
+
+
+
