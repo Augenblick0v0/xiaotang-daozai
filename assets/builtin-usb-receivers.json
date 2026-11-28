@@ -37,5 +37,6 @@
   { "vid": "7768", "pid": "642C", "name": "英菲克 IN9 星闪接收器" },
   { "vid": "391D", "pid": "2A06", "name": "VGN V87 Pro V2 2.4G 接收器" },
   { "vid": "0C45", "pid": "FEFE", "name": "Sonix 2.4G 键盘接收器" },
-  { "vid": "320F", "pid": "7063", "name": "漫步者 HECATE G4M PRO 2.4G 接收器" }
+  { "vid": "320F", "pid": "7063", "name": "漫步者 HECATE G4M PRO 2.4G 接收器" },
+  { "vid": "35BB", "pid": "A009", "name": "漫步者 HECATE G2 Wireless 7.1 2.4G 接收器" }
 ]

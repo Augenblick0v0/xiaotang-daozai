@@ -11,6 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 const REPORT_LEN: usize = 20;
 const REPORT_ID: u8 = 0x13;
+const CMD_IDENTITY: u8 = 0x05;
 const CMD_ONLINE: u8 = 0x07;
 const CMD_BATTERY: u8 = 0x4a;
 const ONLINE_TIMEOUT: Duration = Duration::from_millis(400);
@@ -35,14 +36,26 @@ pub(super) fn read(instance: &str) -> Option<(u8, Option<bool>)> {
         return None;
     }
     let mut handle = collection.open()?;
-    if !shared_by && query_online(&mut handle) != Some(true) {
-        return None;
+    let mut charging_verified = !shared_by;
+    if !shared_by {
+        match query(&mut handle, CMD_ONLINE, ONLINE_TIMEOUT, parse_online) {
+            Some(true) => {}
+            None if instance.starts_with(r"USB\VID_3554&PID_FA09\")
+                && !any_keyboard_key_pressed() => {
+                // A75 的原厂驱动按配对型号区分共用接收器，并用 0x4A 查询电量。
+                // 在线查询未回应时，须先收到 A75 的型号回包。
+                query(&mut handle, CMD_IDENTITY, ONLINE_TIMEOUT, parse_a75_identity)?;
+                charging_verified = false;
+            }
+            _ => return None,
+        }
     }
     // 固件在响应 0x4A 配置查询期间可能丢失同时刻的按键抬起包，按键按下时跳过本轮读取。
     if any_keyboard_key_pressed() {
         return None;
     }
-    query_battery(&mut handle, !shared_by)
+    let (level, charging) = query(&mut handle, CMD_BATTERY, BATTERY_TIMEOUT, parse_battery)?;
+    Some((level, charging.filter(|_| charging_verified)))
 }
 
 fn checksum(bytes: &[u8]) -> u8 {
@@ -79,6 +92,16 @@ fn parse_online(report: &[u8]) -> Option<bool> {
     Some(frame[5] != 0)
 }
 
+fn parse_a75_identity(report: &[u8]) -> Option<()> {
+    // LEOBOG ONE 的 Dev/kb/A75/KB.ini 中定义的 Psd。
+    // https://www.leobog.com/drive/
+    let frame = valid_frame(report, CMD_IDENTITY)?;
+    (frame[1..4] == [CMD_IDENTITY, 1, 0]
+        && (frame[4] & 0x0f) >= 6
+        && frame[5..11] == [3, 0, 0, 0, 0, 0x65])
+        .then_some(())
+}
+
 fn parse_battery(report: &[u8]) -> Option<(u8, Option<bool>)> {
     let frame = valid_frame(report, CMD_BATTERY)?;
     let payload_len = frame[4] & 0x0f;
@@ -98,27 +121,19 @@ fn parse_battery(report: &[u8]) -> Option<(u8, Option<bool>)> {
     Some((level, charging))
 }
 
-fn query_online(handle: &mut Handle) -> Option<bool> {
-    let deadline = Instant::now() + ONLINE_TIMEOUT;
-    if !handle.write(&request(CMD_ONLINE), deadline) {
+fn query<T>(
+    handle: &mut Handle,
+    command: u8,
+    timeout: Duration,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> Option<T> {
+    let deadline = Instant::now() + timeout;
+    if !handle.write(&request(command), deadline) {
         return None;
     }
     while Instant::now() < deadline {
-        if let Some(online) = parse_online(&handle.read(deadline)?) {
-            return Some(online);
-        }
-    }
-    None
-}
-
-fn query_battery(handle: &mut Handle, charging_verified: bool) -> Option<(u8, Option<bool>)> {
-    let deadline = Instant::now() + BATTERY_TIMEOUT;
-    if !handle.write(&request(CMD_BATTERY), deadline) {
-        return None;
-    }
-    while Instant::now() < deadline {
-        if let Some((level, charging)) = parse_battery(&handle.read(deadline)?) {
-            return Some((level, charging.filter(|_| charging_verified)));
+        if let Some(value) = parse(&handle.read(deadline)?) {
+            return Some(value);
         }
     }
     None
@@ -137,6 +152,26 @@ fn any_keyboard_key_pressed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a75_requires_the_driver_model_code_in_a_valid_identity_reply() {
+        let mut frame = [0; REPORT_LEN];
+        // 按 LEOBOG ONE 的 A75 型号指纹组装的回包夹具。
+        frame[..11].copy_from_slice(&[0x13, 0x05, 1, 0, 10, 3, 0, 0, 0, 0, 0x65]);
+        frame[19] = checksum(&frame[..19]);
+        assert_eq!(parse_a75_identity(&frame), Some(()));
+        assert_eq!(parse_a75_identity(&frame[..19]), None);
+        assert_eq!(parse_a75_identity(&request(0x05)), None);
+
+        for (index, value) in [(1, 0x4a), (2, 0x81), (3, 1), (4, 5), (10, 0xca)] {
+            let mut other = frame;
+            other[index] = value;
+            other[19] = checksum(&other[..19]);
+            assert_eq!(parse_a75_identity(&other), None);
+        }
+        frame[19] ^= 1;
+        assert_eq!(parse_a75_identity(&frame), None);
+    }
 
     #[test]
     fn compx_keyboard_formats_requests_and_parses_captured_responses() {
