@@ -108,6 +108,7 @@
           "storage",
           "timer",
           "action",
+          "browser.open",
           "event",
           "notice",
           "network",
@@ -873,6 +874,10 @@
       }
     },
     {
+      "if": {"properties": {"capabilities": {"contains": {"const": "browser.open"}}}},
+      "then": {"properties": {"capabilities": {"contains": {"const": "action"}}}}
+    },
+    {
       "if": {"properties": {"runtime": {"const": "material"}}},
       "then": {
         "required": ["entry", "material", "settings"],
@@ -1030,7 +1035,7 @@
           "dataVersion": {"const": 1},
           "entry": {"pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.js$"},
           "capabilities": {
-            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "event", "notice", "island.pinned"]},
+            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "browser.open", "event", "notice", "island.pinned"]},
             "contains": {"const": "status.page"}
           },
           "permissions": {

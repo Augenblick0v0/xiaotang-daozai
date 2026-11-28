@@ -48,6 +48,7 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "timer", runtime: "js", role: Role::Helper },
     Capability { name: "storage", runtime: "js", role: Role::Helper },
     Capability { name: "action", runtime: "js", role: Role::Helper },
+    Capability { name: "browser.open", runtime: "js", role: Role::Helper },
     Capability { name: "event", runtime: "js", role: Role::Helper },
     Capability { name: "notice", runtime: "js", role: Role::Helper },
     Capability {
@@ -128,6 +129,9 @@ pub(super) fn check(runtime: &str, owner: &str, names: &[String]) -> Result<Vec<
     }
     if seen.contains("action") && !seen.contains("status.page") {
         return Err("按钮和表单需要同时声明 status.page".into());
+    }
+    if seen.contains("browser.open") && !seen.contains("action") {
+        return Err("打开浏览器链接需要同时声明 action".into());
     }
     if seen.contains("status.canvas") && !seen.contains("status.page") {
         return Err("自绘画布需要同时声明 status.page".into());

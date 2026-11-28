@@ -478,3 +478,92 @@ fn host_actions_validate_links_and_dispatch_without_running_script() -> Result<(
     assert_eq!(host.records[ID].storage["items"], json!([]));
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn saved_browser_links_require_an_explicit_confirmation() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut host = fixture.host()?;
+    let mut manifest: Value = serde_json::from_str(MANIFEST)?;
+    let capabilities = manifest["capabilities"].as_array_mut().unwrap();
+    capabilities.push(json!("browser.open"));
+    let package = host.records.get_mut(ID).unwrap().package.as_mut().unwrap();
+    package.manifest = Manifest::decode(&manifest.to_string())?;
+    assert!(package.manifest.source_kind().is_none());
+    let mut status: PluginStatus = serde_json::from_value(json!({
+        "state": "idle", "label": "Bookmarks",
+        "items": [{"label": "Saved link", "open": "HTTPS://example.org/a?x=1#section"}]
+    }))?;
+    for invalid in [
+        "http://example.org/", "file:///C:/test", "javascript:alert(1)",
+        "https://user@example.org/", "https://@example.org/", "https://example.org:444/",
+        "https://127.0.0.1/", "https://[::1]/", "https://example.localhost/",
+        "https://myhost.local/", "https://localhost/", "https:///example.org/",
+        "https://example.org/a b", "https://example.org/\\local",
+    ] {
+        status.items[0].open = Some(invalid.into());
+        assert!(package.manifest.check_action_links(&status).is_err(), "{invalid}");
+    }
+    status.items[0].open = Some("HTTPS://example.org/a?x=1#section".into());
+    assert!(package.manifest.check_action_links(&status).is_ok());
+    let current = revision(&host);
+    host.status.insert(ID.into(), Ok((current, status)));
+    let ctx = egui::Context::default();
+    let opened = |out: &egui::FullOutput| {
+        out.platform_output.commands.iter().filter_map(|command| match command {
+            egui::OutputCommand::OpenUrl(url) => Some(url.url.clone()), _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let initial = ctx.run(Default::default(), |ctx| {
+        assert!(!host.submit_action(ctx, ID, current.wrapping_sub(1), ClickTarget::Item(0)));
+        assert!(!host.confirm_browser_link(ctx, ID, current));
+        assert!(host.submit_action(ctx, ID, current, ClickTarget::Item(0)));
+        assert!(!host.submit_action(ctx, ID, current, ClickTarget::Item(0)));
+    });
+    assert!(opened(&initial).is_empty());
+    assert!(!host.interactions.has_call(ID));
+    let rejected = ctx.run(Default::default(), |ctx| {
+        assert!(!host.confirm_browser_link(ctx, ID, current.wrapping_add(1)));
+        assert!(!host.confirm_browser_link(ctx, ID, current));
+        assert!(host.submit_action(ctx, ID, current, ClickTarget::Item(0)));
+        host.cancel_browser_link();
+        assert!(!host.confirm_browser_link(ctx, ID, current));
+    });
+    assert!(opened(&rejected).is_empty());
+    let confirmed = ctx.run(Default::default(), |ctx| {
+        assert!(host.submit_action(ctx, ID, current, ClickTarget::Item(0)));
+        assert!(host.confirm_browser_link(ctx, ID, current));
+        assert!(!host.confirm_browser_link(ctx, ID, current));
+    });
+    assert_eq!(opened(&confirmed), ["https://example.org/a?x=1#section"]);
+    assert!(host.submit_action(&ctx, ID, current, ClickTarget::Item(0)));
+    {
+        use super::super::management_test::{click, frame, has_text};
+        crate::theme::load_fonts(&ctx);
+        let mut draw = |ui: &mut egui::Ui| {
+            host.draw_browser_link_confirmation(ui.ctx(), ID, current, false);
+        };
+        frame(&ctx, vec![], &mut draw);
+        let dialog = frame(&ctx, vec![], &mut draw);
+        assert!(has_text(&dialog, "example.org"));
+        assert!(has_text(&dialog, "https://example.org/a?x=1#section"));
+        assert!(opened(&dialog).is_empty());
+        click(&ctx, crate::tr!("取消", "Cancel"), draw);
+    }
+    assert!(host.interactions.browser_link.is_none());
+    assert!(host.submit_action(&ctx, ID, current, ClickTarget::Item(0)));
+    host.interactions.browser_link.as_mut().unwrap().created =
+        std::time::Instant::now() - std::time::Duration::from_secs(31);
+    assert!(!host.confirm_browser_link(&ctx, ID, current));
+    Ok(())
+}
+
+#[test]
+fn browser_open_requires_status_page_and_action() {
+    let check = |owner, names: &[&str]| {
+        capabilities::check("js", owner, &names.iter().map(|name| name.to_string()).collect::<Vec<_>>())
+    };
+    assert!(check("status", &["status.page", "browser.open"]).is_err());
+    assert!(check("tasks", &["card", "action", "browser.open"]).is_err());
+    assert!(check("status", &["status.page", "action", "browser.open"]).is_ok());
+}

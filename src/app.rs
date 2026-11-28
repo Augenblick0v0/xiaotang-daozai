@@ -2086,6 +2086,8 @@ impl App {
     /// 带过渡地切到某页。`dir` > 0 表示内容从右侧进入。
     pub(crate) fn go(&mut self, page: usize, dir: f32) {
         if page == self.page || !self.module_on(page) { return; }
+        #[cfg(feature="sdk-js")]
+        self.plugins.cancel_browser_link();
         if self.drag_departing {
             self.drag_departing=false;
             self.drag_saved=None;
@@ -4303,6 +4305,7 @@ impl App {
             let privacy_blocked=!self.open
                 || self.status_values_blocked(env);
             let visible=self.open && !env.fullscreen_hidden && !env.screen_locked;
+            if !visible && c.live {self.plugins.cancel_browser_link();}
             let page_card=if visible {c.clone()} else {c.ghost()};
             let interaction=self.plugins.draw_status_controls(&page_card,id,backdrop,privacy_blocked);
             #[cfg(windows)]

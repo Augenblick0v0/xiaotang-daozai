@@ -385,7 +385,7 @@ impl Credential {
     }
 }
 
-fn valid_host(host: &str) -> bool {
+pub(super) fn valid_host(host: &str) -> bool {
     host.len() <= 253
         && host.contains('.')
         && !host.to_ascii_lowercase().ends_with(".localhost")

@@ -115,8 +115,16 @@ impl NoticeHistory {
     }
 }
 
+struct BrowserLinkRequest {
+    plugin_id: String,
+    revision: u64,
+    url: Url,
+    created: std::time::Instant,
+}
+
 #[derive(Default)]
 pub(super) struct InteractionState {
+    browser_link: Option<BrowserLinkRequest>,
     pub(super) revision: u64,
     pub(super) forms: BTreeMap<String, Values>,
     pub(super) notices: BTreeMap<String, ScriptNotice>,
@@ -144,12 +152,18 @@ impl InteractionState {
         self.calls.remove(id);
         self.forms.remove(id);
         self.notices.remove(id);
+        if self.browser_link.as_ref().is_some_and(|request| request.plugin_id == id) {
+            self.browser_link = None;
+        }
     }
 
     pub(super) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.calls.retain(|id, _| keep(id));
         self.forms.retain(|id, _| keep(id));
         self.notices.retain(|id, _| keep(id));
+        if self.browser_link.as_ref().is_some_and(|request| !keep(&request.plugin_id)) {
+            self.browser_link = None;
+        }
     }
 }
 
@@ -160,12 +174,18 @@ impl Manifest {
             .any(|capability| capability == name)
     }
 
-    fn open_action_url(&self, raw: &str) -> Option<Url> {
-        // 打开链接沿用联网取数的域名白名单；只声明 hosts 的清单也可以用。
-        #[cfg(windows)]
-        let network = self.network.as_ref()?;
+    // 只有已声明的精确域名可以跳过确认。新能力不授予 HTTP 读取权限。
+    fn open_action_url(&self, raw: &str) -> Option<(Url, bool)> {
+        #[cfg(not(windows))]
+        let _ = raw;
         #[cfg(not(windows))]
         return None;
+        #[cfg(windows)]
+        self.windows_action_url(raw)
+    }
+
+    #[cfg(windows)]
+    fn windows_action_url(&self, raw: &str) -> Option<(Url, bool)> {
         if raw.len() > 2048
             || raw.chars().any(|ch| ch.is_control() || ch == '\\')
             || !raw.get(..8)?.eq_ignore_ascii_case("https://")
@@ -179,12 +199,26 @@ impl Manifest {
         let Host::Domain(host) = url.host()? else {
             return None;
         };
-        (url.scheme() == "https"
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.port_or_known_default() == Some(443)
-            && network.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host)))
-        .then_some(url)
+        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+            || url.port_or_known_default() != Some(443)
+        {
+            return None;
+        }
+        let listed = self.network.as_ref().is_some_and(|network| {
+            network.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host))
+        });
+        if listed {
+            return Some((url, false));
+        }
+
+        // 非白名单地址只能走用户确认。拒绝本机名、IP 字面量与非标准端口。
+        let domain = host.trim_end_matches('.');
+        (self.has_capability("browser.open")
+            && !raw.chars().any(char::is_whitespace)
+            && super::source_https::valid_host(domain)
+            && !domain.ends_with(".localhost")
+            && !domain.ends_with(".local"))
+        .then_some((url, true))
     }
 
     pub(super) fn check_action_links(&self, status: &PluginStatus) -> Result<()> {
@@ -192,7 +226,7 @@ impl Manifest {
             .chain(status.items.iter().filter_map(|item| item.open.as_deref()));
         for link in links {
             if self.open_action_url(link).is_none() {
-                return Err(fail("动作链接须为清单 network.hosts 中的 HTTPS 地址"));
+                return Err(fail("动作链接须为允许的 HTTPS 地址；未声明域名需要 browser.open"));
             }
         }
         Ok(())
@@ -206,7 +240,7 @@ impl Manifest {
                 }
                 if let Hit::Open(url) = hit {
                     if self.open_action_url(url).is_none() {
-                        return Err(fail("动作链接须为清单 network.hosts 中的 HTTPS 地址"));
+                        return Err(fail("动作链接须为允许的 HTTPS 地址；未声明域名需要 browser.open"));
                     }
                 }
             }
@@ -382,10 +416,68 @@ impl LocalPlugins {
         response.canvas_animating = live.animating;
         response.canvas_scroll = live.scroll_area;
         response.canvas_repaint = live.repaint_after;
-        if let Some(action) = action.or_else(|| live.hit.map(ClickTarget::Canvas)) {
-            self.submit_action(c.ui.ctx(), id, revision, action);
+        if c.live {
+            let ctx = c.ui.ctx();
+            let waiting = self.interactions.browser_link.is_some();
+            self.draw_browser_link_confirmation(ctx, id, revision, privacy_blocked);
+            if !waiting {
+                if let Some(action) = action.or_else(|| live.hit.map(ClickTarget::Canvas)) {
+                    self.submit_action(ctx, id, revision, action);
+                }
+            }
         }
         response
+    }
+
+    pub(crate) fn cancel_browser_link(&mut self) {
+        self.interactions.browser_link = None;
+    }
+
+    fn draw_browser_link_confirmation(
+        &mut self, ctx: &egui::Context, id: &str, revision: u64, privacy_blocked: bool,
+    ) {
+        let Some(request) = self.interactions.browser_link.as_ref() else { return };
+        if privacy_blocked || request.plugin_id != id || request.revision != revision
+            || request.created.elapsed() >= std::time::Duration::from_secs(30)
+        {
+            self.interactions.browser_link = None;
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(30).saturating_sub(request.created.elapsed()));
+        let plugin = &self.records[id].package.as_ref().unwrap().manifest.name;
+        let url = &request.url;
+        let modal = egui::Modal::new(egui::Id::new("plugin-confirm-browser-link")).show(ctx, |ui| {
+            ui.set_width(245.0);
+            ui.heading(crate::tr!("在浏览器中打开？", "Open in browser?"));
+            ui.label(crate::tr!("来自插件：{}", "From plugin: {}"; plugin));
+            ui.strong(url.host_str().unwrap_or_default());
+            egui::ScrollArea::vertical().max_height(84.0).show(ui, |ui| {
+                ui.add(egui::Label::new(url.as_str()).wrap());
+            });
+            ui.horizontal(|ui| {
+                let cancel = ui.button(crate::tr!("取消", "Cancel")).clicked();
+                let open = ui.button(crate::tr!("打开链接", "Open link")).clicked();
+                (cancel, open)
+            }).inner
+        });
+        if modal.inner.1 {
+            self.confirm_browser_link(ctx, id, revision);
+        } else if modal.inner.0 || modal.should_close() {
+            self.interactions.browser_link = None;
+        }
+    }
+
+    fn confirm_browser_link(&mut self, ctx: &egui::Context, id: &str, revision: u64) -> bool {
+        let Some(request) = self.interactions.browser_link.take() else { return false };
+        if request.plugin_id != id || request.revision != revision
+            || request.created.elapsed() >= std::time::Duration::from_secs(30)
+            || !matches!(self.status.get(id), Some(Ok((current, _))) if *current == revision)
+            || !matches!(self.status_page(id), Some((_, Some(_), StatusHealth::Ready)))
+        {
+            return false;
+        }
+        ctx.open_url(egui::OpenUrl::new_tab(request.url));
+        true
     }
 
     fn action_available(&self, id: &str) -> bool {
@@ -403,6 +495,9 @@ impl LocalPlugins {
             return false;
         };
         if !matches!(self.status.get(id), Some(Ok((current, _))) if *current == revision) {
+            return false;
+        }
+        if self.interactions.browser_link.is_some() {
             return false;
         }
         let (action, open, copy) = match target {
@@ -436,10 +531,17 @@ impl LocalPlugins {
         };
         if let Some(raw) = open {
             let manifest = &self.records[id].package.as_ref().unwrap().manifest;
-            let Some(url) = manifest.open_action_url(raw) else {
+            let Some((url, confirm)) = manifest.open_action_url(raw) else {
                 return false;
             };
-            ctx.open_url(eframe::egui::OpenUrl::new_tab(url));
+            if confirm {
+                self.interactions.browser_link = Some(BrowserLinkRequest {
+                    plugin_id: id.to_owned(), revision, url, created: std::time::Instant::now(),
+                });
+                ctx.request_repaint();
+            } else {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
             return true;
         }
         if let Some(text) = copy {
