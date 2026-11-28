@@ -152,12 +152,6 @@ fn record(value:Snapshot)->String {
     if timeout+outdated+lost+oom+other+submitted>0 {
         let _=write!(line," wgpu_skipped={} wgpu_surface_timeout={timeout} wgpu_surface_outdated={outdated} wgpu_surface_lost={lost} wgpu_surface_oom={oom} wgpu_surface_other={other} wgpu_skip_submit={submitted}",timeout+outdated+lost+oom+other);
     }
-    let [allocated,reserved,allocations,blocks]=GPU_ALLOCATOR.each_ref().map(|value|value.load(Ordering::Relaxed));
-    if reserved>0 {
-        let _=write!(line," gpu_allocated={allocated} gpu_reserved={reserved} gpu_allocations={allocations} gpu_blocks={blocks}");
-    }
-    let [local,shared]=GPU_SEGMENTS.each_ref().map(|value|value.load(Ordering::Relaxed));
-    if local+shared>0 {let _=write!(line," gpu_local={local} gpu_shared={shared}");}
     #[cfg(windows)]
     {
         let (created,reused)=wgpu::hal::dx12::upload_buffer_stats();
@@ -168,6 +162,12 @@ fn record(value:Snapshot)->String {
     for lane in [&POLLER,&ARTWORK,&COVER,&LYRICS,&NATIVE_LYRICS,&CONTROL,&VOLUME,&ASYNC,&ASYNC_ARTWORK,&MONITOR] {
         let _=write!(line," {}={}/{}/{}/{}",lane.name,lane.active(),lane.limit,lane.started.load(Ordering::Relaxed),lane.denied.load(Ordering::Relaxed));
     }
+    let [allocated,reserved,allocations,blocks]=GPU_ALLOCATOR.each_ref().map(|value|value.load(Ordering::Relaxed));
+    if reserved>0 {
+        let _=write!(line," gpu_allocated={allocated} gpu_reserved={reserved} gpu_allocations={allocations} gpu_blocks={blocks}");
+    }
+    let [local,shared]=GPU_SEGMENTS.each_ref().map(|value|value.load(Ordering::Relaxed));
+    if local+shared>0 {let _=write!(line," gpu_local={local} gpu_shared={shared}");}
     line.push('\n');line
 }
 
