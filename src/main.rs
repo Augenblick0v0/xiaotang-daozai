@@ -31,6 +31,9 @@ struct Shell {
     _resource_monitor:Option<daozai::resources::Monitor>,
     resource_at:PollClock,
     guard_notified:bool,
+    /// 兼容渲染（DX12）的显卡与内存检查：岛换到别的显卡驱动的屏幕、或内存失控时重启岛仔。
+    #[cfg(windows)]
+    renderer_watch:RendererWatch,
     media_enabled: smtc::Poller,
     /// 刚点过播放控制或音量时，短时间内按最快频率采样，让按钮状态及时回显。
     media_fast_until: Option<Instant>,
@@ -252,9 +255,19 @@ impl Shell {
         }
     }
 
+    /// 先拉起新进程（它会等本进程退出），再像托盘「退出」一样摘图标后结束。拉起失败时返回 false。
+    fn restart_app(&mut self)->bool {
+        let args:&[&str]=if profiling_island(){&["--sdk-profile-island"]}else{&[]};
+        if !diagnostics::spawn_replacement_with_args(args){return false;}
+        self.app.save_window_before_exit();
+        #[cfg(windows)] if let Some(tray)=&self.tray {tray.exit_process();}
+        std::process::exit(0);
+    }
+
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         diagnostics::graphics(cc);
         let running_compat=cc.wgpu_render_state.is_some();
+        daozai::renderer::set_compat_dx12(cc.wgpu_render_state.as_ref().is_some_and(|state|state.adapter.get_info().backend==eframe::wgpu::Backend::Dx12));
         diagnostics::startup("加载本地配置");
         let mut app = App::new(&cc.egui_ctx, Options::default());
         #[cfg(all(windows, feature = "sdk-material"))]
@@ -366,6 +379,8 @@ impl Shell {
             music_volume_rx:None,
             _resource_monitor:daozai::resources::Monitor::start(daozai::model::config_dir().join("diagnostics")),
             resource_at:PollClock::default(),
+            #[cfg(windows)]
+            renderer_watch:RendererWatch::default(),
             guard_notified:false,
             media_enabled,
             media_fast_until: None,
@@ -604,10 +619,25 @@ impl eframe::App for Shell {
             daozai::resources::TEXTURES.store(count,std::sync::atomic::Ordering::Relaxed);
             daozai::resources::TEXTURE_BYTES.store(bytes,std::sync::atomic::Ordering::Relaxed);
             daozai::resources::GALLEYS.store(ctx.fonts(|fonts|fonts.num_galleys_in_cache()),std::sync::atomic::Ordering::Relaxed);
+            if let Some(report)=_frame.wgpu_render_state().and_then(|state|state.device.generate_allocator_report()) {
+                let values=[report.total_allocated_bytes as usize,report.total_reserved_bytes as usize,report.allocations.len(),report.blocks.len()];
+                for (slot,value) in daozai::resources::GPU_ALLOCATOR.iter().zip(values) {slot.store(value,std::sync::atomic::Ordering::Relaxed);}
+            }
+            #[cfg(windows)]
+            if let Some(usage)=_frame.wgpu_render_state().and_then(|state|dxgi_memory_usage(&state.adapter)) {
+                for (slot,value) in daozai::resources::GPU_SEGMENTS.iter().zip(usage) {slot.store(value,std::sync::atomic::Ordering::Relaxed);}
+            }
             self.resource_at=PollClock::now();
         }
         let music_on=self.app.module_on(app::MUSIC_PAGE);
         let guarded=daozai::resources::GUARD.tripped();
+        #[cfg(windows)]
+        if let Some(state)=_frame.wgpu_render_state() {
+            if let Some(reason)=self.renderer_watch.check(state,guarded) {
+                diagnostics::note_renderer_restart(&reason);
+                self.restart_app();
+            }
+        }
         if music_on && guarded && !self.guard_notified {
             // 资源保护熔断：停止音乐会话轮询（含封面、网易云日志）与歌词查询，保住用户电脑，重启后恢复。
             self.guard_notified=true;self.app.opts.fetch_lyrics=false;
@@ -1138,12 +1168,7 @@ impl eframe::App for Shell {
                     }
                 }
                 Cmd::RestartApp=>{
-                    // 先拉起新进程（它会等本进程退出），再像托盘「退出」一样摘图标后结束。
-                    if diagnostics::spawn_replacement(){
-                        self.app.save_window_before_exit();
-                        #[cfg(windows)] if let Some(tray)=&self.tray {tray.exit_process();}
-                        std::process::exit(0);
-                    }else{self.app.say(daozai::tr!("无法重新启动岛仔，请从托盘退出后手动打开", "Could not restart Daozai. Quit from the tray and reopen it."));}
+                    if !self.restart_app(){self.app.say(daozai::tr!("无法重新启动岛仔，请从托盘退出后手动打开", "Could not restart Daozai. Quit from the tray and reopen it."));}
                 }
                 Cmd::Open(p) => {if let Err(e)=open_path(&p){self.app.say(e);}},
                 Cmd::OpenUrl(url)=>{
@@ -1578,6 +1603,52 @@ fn main() -> std::process::ExitCode {
 }
 
 // 性能复测使用独立数据目录，避开日常岛仔的托盘和安装信息。
+/// 本进程在 DX12 适配器上的显存（本地段）与共享内存（非本地段）占用，由系统按进程统计，含驱动内部分配。
+#[cfg(windows)]
+fn dxgi_memory_usage(adapter:&eframe::wgpu::Adapter)->Option<[usize;2]> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::{IDXGIAdapter3,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL};
+    let raw=unsafe{adapter.as_hal::<eframe::wgpu::hal::api::Dx12,_,_>(|hal|hal.map(|adapter|adapter.raw_dxgi_adapter().clone()))}?;
+    let adapter:IDXGIAdapter3=raw.cast().ok()?;
+    let query=|group|{
+        let mut info=windows::Win32::Graphics::Dxgi::DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        unsafe{adapter.QueryVideoMemoryInfo(0,group,&mut info)}.ok().map(|()|info.CurrentUsage as usize)
+    };
+    Some([query(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?,query(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)?])
+}
+
+/// 兼容渲染（DX12）运行中的检查，见 `graphics::select_display_adapter`。
+#[cfg(windows)]
+#[derive(Default)]
+struct RendererWatch { checked:PollClock, mismatches:u8, done:bool }
+
+#[cfg(windows)]
+impl RendererWatch {
+    /// 返回需要重启的原因。每个进程最多触发一次。
+    fn check(&mut self,state:&eframe::egui_wgpu::RenderState,guarded:bool)->Option<String> {
+        if self.done || !daozai::renderer::compat_dx12() {return None;}
+        // 资源保护已熔断且内存严重超标：DX12 在这台电脑上内存失控（#351），下次启动改用 Vulkan。
+        if guarded {
+            let private=daozai::resources::snapshot().map_or(0,|value|value.private_bytes);
+            if private>=1536*1024*1024 && daozai::renderer::request_backend_fallback(&format!("{:.1}GB",private as f64/(1u64<<30) as f64)) {
+                self.done=true;
+                return Some(format!("Direct3D 12 内存失控（{} MB），改用 Vulkan",private>>20));
+            }
+        }
+        if !self.checked.ready(Duration::from_secs(5)) {return None;}
+        self.checked=PollClock::now();
+        let moved=graphics::island_monitor().is_some_and(|island|{
+            !graphics::adapter_monitors(&state.adapter).contains(&island)
+                && state.available_adapters.iter().any(|adapter|graphics::adapter_monitors(adapter).contains(&island))
+        });
+        // 连续两次（约 10 秒）都不一致才重启，避免拖动或插拔屏幕的过程中反复切换。
+        self.mismatches=if moved {self.mismatches+1} else {0};
+        if self.mismatches<2 || !diagnostics::display_adapter_restart_allowed() {return None;}
+        self.done=true;
+        Some(format!("岛所在的屏幕改由另一块显卡驱动（当前 {}），重启以换用该显卡",state.adapter.get_info().name))
+    }
+}
+
 fn profiling_island()->bool {
     cfg!(feature="sdk-js") && std::env::var_os("DAOZAI_DATA_DIR").is_some() && std::env::args().any(|a|a=="--sdk-profile-island")
 }

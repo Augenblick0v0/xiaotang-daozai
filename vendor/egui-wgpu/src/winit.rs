@@ -672,7 +672,9 @@ impl Painter {
         profiling::function_scope!();
         let readback_region = readback_region.filter(|_| capture_data.len() == 1);
 
-        let capture = !capture_data.is_empty();
+        // 在途读回已达上限时本帧不截图，丢弃这次请求，由调用方下一帧重新请求。
+        let capture = !capture_data.is_empty()
+            && self.screen_capture_state.as_ref().is_none_or(CaptureState::can_capture);
         let mut vsync_sec = 0.0;
 
         let Some(render_state) = self.render_state.as_mut() else {
