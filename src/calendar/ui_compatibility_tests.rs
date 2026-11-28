@@ -25,6 +25,8 @@ fn caldav_login_page_blocks_saving_but_empty_calendar_can_be_saved() {
         };
         h.app.calendar.test_password = "test-password".into();
         h.app.calendar.testing = true;
+        h.app.calendar.form.show_add_dialog();
+        h.app.calendar.form.close_after_save = true;
         let result = mock_caldav_connection(cfg.provider, &cfg.username, status, content_type, body);
         h.app.calendar_event(result);
         let saved = load_configs();
@@ -33,6 +35,8 @@ fn caldav_login_page_blocks_saving_but_empty_calendar_can_be_saved() {
 
         assert_eq!(h.app.calendar.connected, expected_saved, "{status} {body}");
         assert_eq!(h.app.calendar.note_error, !expected_saved);
+        assert_eq!(h.app.calendar.form.open, !expected_saved);
+        assert!(!h.app.calendar.form.close_after_save);
         if expected_saved {
             assert_eq!(saved.len(), 1);
             assert_eq!(saved[0].username, cfg.username);

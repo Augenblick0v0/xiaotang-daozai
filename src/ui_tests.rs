@@ -1217,6 +1217,40 @@ fn calendar_combines_platforms_and_settings_tabs_do_not_filter_events() {
 }
 
 #[test]
+fn switching_calendar_provider_preserves_add_dialog_and_guide() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    use crate::calendar::{Config, Provider};
+    let cfg=Config{provider:Provider::ICloud,username:"saved-calendar".into(),href:None,server:None};
+    crate::calendar::save_config(&cfg).unwrap();
+    h.app.calendar=crate::app::CalendarState::load();
+    assert_eq!(h.app.calendar.form.provider,Provider::ICloud);
+
+    h.app.calendar.form.show_add_dialog();
+    h.app.select_calendar_provider(Provider::Custom);
+    assert!(h.app.calendar.form.open && h.app.calendar.form.guide_open);
+    assert!(h.app.calendar.config.is_none());
+
+    h.app.calendar.form.guide_open=false;
+    h.app.select_calendar_provider(Provider::ICloud);
+    assert!(h.app.calendar.form.open);
+    assert!(!h.app.calendar.form.guide_open);
+    assert_eq!(h.app.calendar.config.as_ref(),Some(&cfg));
+}
+
+// 窗口关闭后重新打开不应继承上次测试的自动关闭意图。
+#[test]
+fn reopened_calendar_dialog_does_not_inherit_save_close_intent() {
+    let mut form=crate::app::CalendarForm::default();
+    form.show_add_dialog();
+    form.close_after_save=true;
+    form.dismiss_add_dialog();
+    form.show_add_dialog();
+    assert!(form.open && form.guide_open);
+    assert!(!form.close_after_save);
+}
+
+#[test]
 fn switching_music_source_discards_previous_lyrics() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
