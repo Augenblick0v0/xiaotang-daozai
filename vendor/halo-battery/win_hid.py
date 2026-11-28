@@ -16,9 +16,10 @@ INTERFACE = re.compile(r"&mi_([0-9a-f]{2})(?:&|#)", re.IGNORECASE)
 HIDP_STATUS_SUCCESS = 0x00110000
 
 
-def _report_pair_verified(dll, preparsed, report_id, size):
+def _report_pair_verified(dll, preparsed, input_id, size, *, output_id=None):
     # 仅在描述符的预解析数据中初始化输入与输出报告，不与设备交换报告。
-    for report_type in (0, 1):
+    ids = (input_id, input_id if output_id is None else output_id)
+    for report_type, report_id in enumerate(ids):
         report = ctypes.create_string_buffer(size)
         if (dll.HidP_InitializeReportForID(report_type, report_id, preparsed, report, size)
                 != HIDP_STATUS_SUCCESS or report[0] != bytes((report_id,))):
@@ -145,6 +146,25 @@ class WindowsHid:
                     and (caps.InputReportByteLength, caps.OutputReportByteLength) == (17, 17)
                     and _report_pair_verified(dll, preparsed, 0x08, 17)
                 )
+                vid_pid = attributes.vendor, attributes.product
+                usage = caps.UsagePage, caps.Usage
+                io_lengths = caps.InputReportByteLength, caps.OutputReportByteLength
+                ipi_qi_pro_report_verified = (
+                    vid_pid == (0x3554, 0xFB4F) and interface == 1 and usage == (0xFF02, 0x0002)
+                    and io_lengths == (17, 17) and _report_pair_verified(dll, preparsed, 0x08, 17)
+                )
+                dragonfly_3_se_report_verified = (
+                    vid_pid == (0x391D, 0x1A01) and interface == 2 and usage == (0xFF01, 0x0010)
+                    and io_lengths == (65, 65) and _report_pair_verified(dll, preparsed, 0, 65)
+                )
+                flydigi_apex5_report_verified = (
+                    vid_pid == (0x37D7, 0x2501) and interface == 2 and usage == (0xFFA0, 0x0001)
+                    and io_lengths == (32, 32) and _report_pair_verified(dll, preparsed, 0x04, 32, output_id=0x03)
+                )
+                rog_delta_ii_report_verified = (
+                    vid_pid == (0x0B05, 0x1AFA) and interface == 3 and usage == (0xFF00, 0x0001)
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0xCC, 64)
+                )
             finally:
                 dll.HidD_FreePreparsedData(preparsed)
             return {
@@ -160,6 +180,10 @@ class WindowsHid:
                 "gm01_report_verified": gm01_report_verified,
                 "vt9_air_report_verified": vt9_air_report_verified,
                 "atk_nano_report_verified": atk_nano_report_verified,
+                "ipi_qi_pro_report_verified": ipi_qi_pro_report_verified,
+                "dragonfly_3_se_report_verified": dragonfly_3_se_report_verified,
+                "flydigi_apex5_report_verified": flydigi_apex5_report_verified,
+                "rog_delta_ii_report_verified": rog_delta_ii_report_verified,
                 **strings,
             }
         finally:
