@@ -1000,7 +1000,7 @@ impl LocalPlugins {
         let mut response = ui.add_enabled(!self.market_busy() && has_cover, market_button(ui, label));
         if state == MarketStatus::Update {
             let installed = &self.records[&entry.id].package.as_ref().unwrap().manifest.version;
-            response = response.on_hover_text(format!("已安装 v{installed}，更新到 v{}", entry.version));
+            response = response.on_hover_text(crate::tr!("已安装 v{installed}，更新到 v{}", "Installed v{installed}, update to v{}"; entry.version));
         }
         if response.clicked() {
             self.notice = self
