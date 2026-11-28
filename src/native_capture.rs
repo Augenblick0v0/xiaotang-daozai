@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 
 #[link(name = "ntdll")]
@@ -37,6 +37,7 @@ pub(super) type Targets = [Option<Target>; 4];
 #[derive(Default)]
 pub(super) struct Exclusion {
     active: bool,
+    clear_pending: bool,
     error: Option<String>,
 }
 
@@ -49,7 +50,18 @@ fn apply_system(target: Target, enabled: bool) -> Result<(), String> {
     unsafe { SetWindowDisplayAffinity(target.hwnd, affinity) }.map_err(|error| {
         let action = if enabled { "启用" } else { "取消" };
         format!("{}无法{action}截图排除（{}）", target.name, error.code())
-    })
+    })?;
+    if !enabled {
+        // Some window types do not expose affinity for readback. A successful set
+        // is authoritative unless the readback succeeds and contradicts it.
+        let mut observed = 0;
+        if unsafe { GetWindowDisplayAffinity(target.hwnd, &mut observed) }.is_ok()
+            && observed != WDA_NONE.0
+        {
+            return Err(format!("{}仍被系统标记为不参与录制", target.name));
+        }
+    }
+    Ok(())
 }
 
 fn clear(
@@ -58,7 +70,9 @@ fn clear(
 ) -> Option<String> {
     let mut first_error = None;
     for target in targets {
-        if let Err(error) = apply(target, false) {
+        // A target can be mid-transition; retry that target once, without
+        // reapplying the change to any window that was already cleared.
+        if let Err(error) = apply(target, false).or_else(|_| apply(target, false)) {
             first_error.get_or_insert(error);
         }
     }
@@ -77,8 +91,6 @@ impl Exclusion {
 
     #[cfg(feature = "sdk-material")]
     pub(super) fn ensure(&mut self, targets: Targets) -> Result<bool, String> {
-        use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
-
         self.ensure_with(targets, supported, |target| {
             let mut affinity = 0;
             unsafe { GetWindowDisplayAffinity(target.hwnd, &mut affinity) }
@@ -126,7 +138,7 @@ impl Exclusion {
         system_supported: impl FnOnce() -> bool,
         apply: impl FnMut(Target, bool) -> Result<(), String>,
     ) {
-        if self.active == desired {
+        if self.active == desired && (desired || !self.clear_pending) {
             return;
         }
         self.apply_to_targets(desired, targets, system_supported, apply);
@@ -142,7 +154,9 @@ impl Exclusion {
         self.error = None;
         if !desired {
             self.active = false;
-            self.error = clear(targets.into_iter().flatten(), apply);
+            self.error = clear(targets.into_iter().flatten(), apply)
+                .map(|error| format!("{error}。请从托盘退出并重新启动岛仔。"));
+            self.clear_pending = self.error.is_some();
             return;
         }
         if !system_supported() {
@@ -156,6 +170,7 @@ impl Exclusion {
             }
         }
         self.active = true;
+        self.clear_pending = false;
     }
 
     pub(super) fn add(&mut self, target: Target, existing: Targets) {
@@ -220,8 +235,10 @@ impl Exclusion {
         apply: impl FnMut(Target, bool) -> Result<(), String>,
     ) {
         self.active = false;
-        self.error = Some(match clear(targets, apply) {
-            Some(rollback_error) => format!("{error}。{rollback_error}"),
+        let rollback_error = clear(targets, apply);
+        self.clear_pending = rollback_error.is_some();
+        self.error = Some(match rollback_error {
+            Some(rollback_error) => format!("{error}。{rollback_error}。请从托盘退出并重新启动岛仔。"),
             None => error,
         });
     }
@@ -400,12 +417,52 @@ mod tests {
                 (3, true),
                 (1, false),
                 (2, false),
+                (2, false),
                 (3, false)
             ]
         );
         let error = state.take_error().unwrap();
         assert!(error.contains("新底板失败"));
         assert!(error.contains("旧分层窗口恢复失败"));
+    }
+
+    #[test]
+    fn capture_exclusion_retries_only_the_window_that_failed_to_clear() {
+        let mut state = Exclusion::default();
+        let targets = [Some(target(1)), Some(target(2)), Some(target(3)), Some(target(4))];
+        state.set_with(true, targets, || true, |_, _| Ok(()));
+        let mut changes = Vec::new();
+        state.set_with(false, targets, || true, |window, enabled| {
+            assert!(!enabled);
+            let id = window.hwnd.0 as usize;
+            let failed_once = id == 2 && !changes.contains(&id);
+            changes.push(id);
+            if failed_once { Err("暂时无法清除".into()) } else { Ok(()) }
+        });
+        assert_eq!(changes, [1, 2, 2, 3, 4]);
+        assert!(!state.clear_pending);
+        assert!(state.take_error().is_none());
+    }
+
+    #[test]
+    fn repeated_off_can_finish_clear_after_a_persistent_error() {
+        let mut state = Exclusion::default();
+        let targets = [Some(target(1)), Some(target(2)), None, None];
+        state.set_with(true, targets, || true, |_, _| Ok(()));
+        state.set_with(false, targets, || true, |window, _| {
+            if window.hwnd == target(2).hwnd { Err("清除失败".into()) } else { Ok(()) }
+        });
+        assert!(state.clear_pending);
+        assert!(state.take_error().is_some_and(|error| error.contains("托盘")));
+        let mut cleared = Vec::new();
+        state.set_with(false, targets, || true, |window, enabled| {
+            assert!(!enabled);
+            cleared.push(window.hwnd.0 as usize);
+            Ok(())
+        });
+        assert_eq!(cleared, [1, 2]);
+        assert!(!state.clear_pending);
+        assert!(state.take_error().is_none());
     }
 
     #[test]
