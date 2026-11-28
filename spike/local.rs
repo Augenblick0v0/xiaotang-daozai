@@ -1659,6 +1659,12 @@ impl LocalPlugins {
         {
             return Err(fail("请检查设置格式和取值范围"));
         }
+        // 重新保存置顶轮播时，解除便签内临时选择的单张常驻。
+        if id == "daozai.notes" && v.get("pin_mode").is_some_and(|mode| mode == "rotate") {
+            if let Some(storage) = r.storage.as_object_mut() {
+                storage.remove("pin_override");
+            }
+        }
         r.values = v;
         self.put(id, r)?;
         self.forget_view(id);
