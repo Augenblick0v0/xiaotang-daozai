@@ -46,6 +46,7 @@ function refresh({ settings, today }) {
 | 皮肤 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.skin`，入口 `theme.json` | 设置 → 外观 → 皮肤 |
 | 功能图标 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.icon`，入口 `icons.json` | 设置 → 外观 → 功能图标，替换设置侧栏及功能标题卡图标 |
 | 吉祥物表情 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.pet`，入口 `expressions.json` | 设置 → 外观 → 吉祥物表情，沿用原动作的触发时机与帧速 |
+| 吉祥物角色 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.pet-body`，入口 `body.json` | 设置 → 外观 → 岛体显示 → 吉祥物角色，替换收起态的整只吉祥物 |
 | 画布字体 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.font`，入口 `fonts.json` | 在已安装插件中启用，画布文字按名称引用 |
 | 歌词配色 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.lyrics`，入口 `lyrics.json` | 设置 → 音乐 → 歌词 |
 | 底部快捷切换 · 已实现 | 声明 `runtime: "assets"`、`owner: "pages"` 和 `navigation.shortcuts`，在 `shortcuts.json` 配置选中配色 | 展开岛仔，点击底部图标直达已启用页面。设置归属「页面管理」 |
@@ -57,7 +58,27 @@ action 接收按钮 ID 和表单值，event 接收事件名和事件数据。两
 
 岛仔用一张能力表核对清单（[能力表](../../spike/capabilities.rs)）。每种能力写明需要的运行环境、落在哪里，以及能否和别的能力同时声明。`owner` 只决定插件设置放在哪个设置页，以及哪个模块关掉时整个插件暂停。脚本插件的归属可选 tasks、calendar、quota、status，并且至少要带上这个归属自己的输出：tasks 带 card，calendar 带 card 或 calendar.marker，quota 带 quota.source，status 带 status.page。材质、皮肤、图标、表情、快捷切换和无线设备兼容包各自独占一个包。外观资源包只声明一种能力，`permissions` 填 `{}`，`settings` 填 `[]`。
 
-外观资源包由 `plugin.json`、入口文件和 `cover.png` 组成，本地开发目录也可带说明文件。皮肤、图标和表情的集市 ZIP 上限为 832 KiB，字体包另有文件限制。各类入口使用 UTF-8 JSON。
+外观资源包由 `plugin.json`、入口文件和 `cover.png` 组成，本地开发目录也可带说明文件。皮肤、图标、表情和吉祥物角色的集市 ZIP 上限为 832 KiB，字体包另有文件限制。各类入口使用 UTF-8 JSON。
+
+吉祥物角色包还包含 `body.json` 引用的 PNG。支持透明背景，文件放在包根目录，文件名由最多 64 个小写英文字母、数字、连字符或下划线加 `.png` 组成，`cover.png` 专用于封面。每张图最长边 2048 像素，角色 PNG 合计最多 512 KiB，`body.json` 最多 8 KiB。
+
+```json
+{
+  "version": 1,
+  "states": {
+    "idle": { "image": "mascot.png" },
+    "hover": {
+      "image": "hover.png",
+      "animation": { "frameWidth": 96, "frameHeight": 96, "columns": 4, "frameCount": 7, "fps": 12, "loop": false }
+    }
+  }
+}
+```
+
+- `idle` 必填。可选动作包括 `hover`（悬停）、`music`（听歌）、`focus`（专注）、`sleep`（睡着）、`happy`（完成操作）、`satisfied`（喝水反馈）、`warning`（低电量或断网）、`wake`（唤醒）、`doze`（打瞌睡）。没有配置的动作使用同一角色的 `idle`。
+- 省略 `animation` 时显示整张图。动画图集按从左到右、从上到下排帧，按实际帧数向上取整使用整行，末行可留空。帧率为每秒 1–60 帧，一个动作最多 240 帧。状态切入时从第一帧开始，`loop: false` 播完停在末帧，切换时机由宿主决定。关闭系统动画时显示第一帧。
+- 安装并启用后可在外观设置预览首帧并选择角色。角色按原比例缩放，保留素材色彩。切回「内置」可继续使用之前选中的表情包。停用或卸载所选角色包时自动回到内置角色。
+- [单张 PNG 示例包](../../spike/examples/ginger-cat/plugin.json)可以在开发者工具中加载。复制目录后，修改 `plugin.json` 的 ID、名称和作者，替换 `mascot.png` 与封面，再用 `--plugin-test` 和 `--plugin-pack` 校验、打包。
 
 歌词配色包的 `lyrics.json` 写成 `{"active":"#FFC069","inactive":"#9EA8B5"}`，至少填写一个颜色。启用包后在「设置 → 音乐 → 歌词配色」选择，`active` 对应当前歌词，`inactive` 对应其余歌词。省略的颜色沿用内置值。
 

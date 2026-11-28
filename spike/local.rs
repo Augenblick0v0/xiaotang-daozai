@@ -11,6 +11,8 @@ pub(crate) mod plugin_file_drop;
 pub(crate) mod plugin_keyboard;
 #[path = "appearance_assets.rs"]
 pub(crate) mod appearance_assets;
+#[path = "pet_body.rs"]
+pub(crate) mod pet_body;
 #[path = "canvas_images.rs"]
 mod canvas_images;
 #[path = "capabilities.rs"]
@@ -62,6 +64,7 @@ use cover::{CoverPng, COVER_FILE};
 use interactions::{Call, EventName, InteractionState, NoticeHistory, ScriptNotice};
 use script_settings::{valid_field, valid_fields, Choice};
 use package_data::PackageData;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use source_read::{SourceGrant, SourceKind};
@@ -238,6 +241,8 @@ struct Package {
     canvas_images: canvas_images::CanvasImages,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     font_assets: font_assets::Bundle,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pet_body_images: BTreeMap<String, String>,
     #[serde(skip)]
     page_shortcut_colors: OnceLock<BTreeMap<String, [u8; 3]>>,
     #[serde(skip)]
@@ -786,7 +791,7 @@ impl Manifest {
 }
 
 fn validate_code_free_files(
-    dir: &Path, manifest: &Path, entry: &Path, material: bool, fonts: Option<&font_assets::Entry>,
+    dir: &Path, manifest: &Path, entry: &Path, material: bool, extra_file: impl Fn(&Path) -> bool,
 ) -> Result<()> {
     let (package_type, entry_type) = if material { ("材质包", "WGSL") } else { ("外观资源包", "JSON") };
     let mut folders = vec![dir.to_path_buf()];
@@ -822,7 +827,7 @@ fn validate_code_free_files(
                     && path != manifest
                     && path != dir.join(COVER_FILE)
                     && !description
-                    && !fonts.is_some_and(|fonts| fonts.files().any(|file| path == dir.join(file))))
+                    && !extra_file(&path))
             {
                 return Err(fail(&format!(
                     "{package_type}只能包含 plugin.json、一个 {entry_type} 入口、cover.png 和说明文件",
@@ -870,6 +875,12 @@ impl Package {
         let mut package = Self::from_entry(manifest, source, cover)?;
         package.data = data;
         package.settings_info_rows()?;
+        package.read_pet_body(|name, limit| {
+            let file = cover::open_plain_file(&base.join(name), "吉祥物图片必须是包根目录的普通文件")?;
+            let mut bytes = Vec::new();
+            file.take(limit + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })?;
         let manifest = &package.manifest;
         if manifest.is_material() || manifest.appearance_kind().is_some() {
             if path.file_name().and_then(|name| name.to_str()) != Some("plugin.json") {
@@ -879,7 +890,11 @@ impl Package {
                     "外观资源包清单必须命名为 plugin.json"
                 }));
             }
-            validate_code_free_files(&base, &base.join("plugin.json"), &resolved, manifest.is_material(), package.font_entry())?;
+            validate_code_free_files(&base, &base.join("plugin.json"), &resolved, manifest.is_material(), |path| {
+                package.font_entry().is_some_and(|fonts| fonts.files().any(|file| path == base.join(file)))
+                    || path.strip_prefix(&base).ok().and_then(Path::to_str)
+                        .is_some_and(|name| package.pet_body_images.contains_key(name))
+            })?;
         }
         if let Some(entry) = package.font_entry() {
             package.font_assets = font_assets::read_local(entry, &base, package.font_base_size()?)?;
@@ -901,13 +916,16 @@ impl Package {
             data: BTreeMap::new(),
             canvas_images: BTreeMap::new(),
             font_assets: BTreeMap::new(),
+            pet_body_images: BTreeMap::new(),
             page_shortcut_colors: OnceLock::new(),
             appearance: OnceLock::new(),
             settings_info: OnceLock::new(),
         };
         package.validate_mail_view()?;
         package.validate_page_shortcut_colors()?;
-        package.validate_appearance()?;
+        if package.manifest.appearance_kind() != Some(appearance_assets::Kind::PetBody) {
+            package.validate_appearance()?;
+        }
         #[cfg(windows)]
         if package.manifest.is_wireless() {
             package.wireless_table()?;
@@ -916,8 +934,37 @@ impl Package {
     }
 
     fn validate_appearance(&self) -> Result<()> {
+        if self.manifest.appearance_kind() != Some(appearance_assets::Kind::PetBody)
+            && !self.pet_body_images.is_empty()
+        {
+            return Err(fail("只有吉祥物角色包可以包含角色图片"));
+        }
         if let Some(kind) = self.manifest.appearance_kind().filter(|_| self.appearance.get().is_none()) {
-            let _ = self.appearance.set(appearance_assets::Pack::decode(kind, &self.source)?);
+            let pack = appearance_assets::Pack::decode(kind, &self.source, |name, limit| {
+                let text = self.pet_body_images.get(name).ok_or_else(|| fail(&format!("缺少吉祥物图片 {name}")))?;
+                if text.len() as u64 > limit.div_ceil(3) * 4 {
+                    return Err(fail("吉祥物图片合计超过 512 KiB"));
+                }
+                Ok(STANDARD.decode(text)?)
+            })?;
+            if let appearance_assets::Pack::PetBody(body) = &pack {
+                if body.files().count() != self.pet_body_images.len() {
+                    return Err(fail("吉祥物快照包含未声明的图片"));
+                }
+            }
+            let _ = self.appearance.set(pack);
+        }
+        Ok(())
+    }
+
+    fn read_pet_body(&mut self, load: impl FnMut(&str, u64) -> Result<Vec<u8>>) -> Result<()> {
+        use appearance_assets::{Kind, Pack};
+        if self.manifest.appearance_kind() == Some(Kind::PetBody) {
+            let pack = Pack::decode(Kind::PetBody, &self.source, load)?;
+            if let Pack::PetBody(body) = &pack {
+                self.pet_body_images = body.files().map(|(name, bytes)| (name.to_owned(), STANDARD.encode(bytes))).collect();
+            }
+            let _ = self.appearance.set(pack);
         }
         Ok(())
     }

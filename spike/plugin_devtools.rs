@@ -51,6 +51,7 @@ impl WatchedPackage {
         let mut files = Self::files(base, &record.origin, &package.manifest.entry, &manifest);
         files.extend(package.canvas_images.keys().map(|name| base.join(name)));
         files.extend(package.font_assets.keys().map(|name| base.join(name)));
+        files.extend(package.pet_body_images.keys().map(|name| base.join(name)));
         let stamps = Self::read_stamps(&files);
         Self {
             files,

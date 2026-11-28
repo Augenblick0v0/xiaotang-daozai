@@ -2355,6 +2355,7 @@ impl App {
         #[cfg(feature="sdk-js")]
         {
             self.pet.expressions.set_sheets(self.plugins.appearance_pet());
+            self.pet.set_body(self.plugins.appearance_pet_body());
             self.plugins.sync_canvas_fonts(&ctx);
         }
         #[cfg(all(windows, feature = "sdk-material"))]
@@ -3037,6 +3038,10 @@ impl App {
         let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})
             .min(canvas_repaint.unwrap_or(std::time::Duration::MAX))
             .min(pinned_repaint.unwrap_or(std::time::Duration::MAX));
+        #[cfg(feature="sdk-js")]
+        let repaint_after=if pet_visible {
+            repaint_after.min(self.pet.body_frame_delay().unwrap_or(std::time::Duration::MAX))
+        } else { repaint_after };
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
         #[cfg(feature="sdk-js")]
