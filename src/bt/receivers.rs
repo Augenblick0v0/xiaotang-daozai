@@ -403,7 +403,7 @@ fn run_scans(
                 .as_ref()
                 .map(|ids| receiver_snapshot(active.as_deref(), ids));
             if let Some(devices) = &latest {
-                battery.sync(devices, active.as_deref(), now);
+                battery.sync(devices, active.as_deref(), now, enhanced_executable.is_some());
                 let changed_ids = if scanned {
                     // 两次扫描之间重插时，实例 ID 可能相同，Windows 的到达时间会变化。
                     if enhanced_executable.is_some() {

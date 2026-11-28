@@ -25,7 +25,7 @@ def row(provider, path=b"control", **changes):
     metadata = {
         "path": path, "vendor_id": provider.receiver[0], "product_id": provider.receiver[1],
         "interface_number": provider.interfaces[0] if provider.interfaces else 1,
-        "usage_page": provider.usage[0], "usage": provider.usage[1],
+        "usage_page": (provider.usage or (0xFF00, 1))[0], "usage": (provider.usage or (0xFF00, 1))[1],
     }
     if identity := provider.identity_string:
         metadata[identity[0]] = identity[1].upper()
@@ -237,10 +237,89 @@ class FeedbackReceiversTests(unittest.TestCase):
         self.assertEqual(self.poll(provider, device, row(provider)), [])
         self.assertEqual(len(device.writes), 1)
 
+    def test_xiaomi_mouse_uses_unnumbered_reports_and_rejects_sleep(self):
+        reader = readers.XiaomiMouse4ProProvider
+        device = FakeDevice((33, 33, 0), [
+            report("00 16 02 01 00", 32),
+            report("00 16 01 01 64", 32),
+            report("00 16 02 01 55", 32),
+        ])
+        status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging_known), (85, False))
+        self.assertEqual(device.writes, [("output", report("00 00 16", 33))])
+
+    def test_cetra_uses_lower_earbud_reading_and_ignores_case_capacity(self):
+        reader = readers.RogCetraSpeedNovaProvider
+        device = FakeDevice((64, 64, 0), [
+            report("CC 12 07 00 00 FF AA", 64),
+            report("CC 12 07 00 00 05 50 42 11", 64),
+            report("CC 12 08 00 00 02", 64),
+        ])
+        status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging, status.charging_known), (66, True, True))
+        self.assertEqual(device.writes, [("output", report("CC 12 07", 64)),
+                                         ("output", report("CC 12 08", 64))])
+
+    def test_atk_headset_checks_input_length_and_rejects_disconnected(self):
+        reader = readers.AtkN9V2UltraProvider
+        device = FakeDevice((22, 64, 0), [
+            report("55 65 64 1A", 22), report("55 65 4A 03", 64), report("55 65 49 03", 22),
+        ])
+        status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging), (73, True))
+        self.assertEqual(device.writes, [("output", report("55 65 01", 64))])
+
+    def test_s9_pro_uses_feature_reply_with_ack_and_charging_bit(self):
+        reader = readers.EweadnS9ProProvider
+        request = report("03 20 50 00 00 4F 81", 64)
+        for reply, expected in ((report("03 50 00 00 00 01 C9", 16), (73, True)),
+                                (report("03 50 00 07 00 01 49", 64), (73, False)),
+                                (report("03 50 01 07 00 01 49", 64), None),
+                                (request, None)):
+            with self.subTest(reply=reply):
+                device = FakeDevice((0, 0, 64), [reply])
+                with patch.object(readers.time, "sleep"):
+                    statuses = self.poll(reader, device, row(reader, usage_page=0xFF06, usage=1))
+                self.assertEqual([(s.level, s.charging) for s in statuses], [expected] if expected else [])
+                self.assertEqual(device.writes, [("feature", request)])
+                self.assertEqual(device.reads, [("feature", 3, 64)])
+
+    def test_stinger_core_rejects_offline_receiver_and_estimates_voltage(self):
+        reader = readers.HyperXStingerCoreProvider
+        request = report("FF 07 00 FD 04 00 00 02 82 03 05 29 0F 00 00 03 68 10 00 00", 32)
+        offline = FakeDevice((0, 0, 32), [report("FF 05", 32)])
+        with patch.object(readers.time, "sleep"):
+            self.assertEqual(self.poll(reader, offline, row(reader)), [])
+        self.assertEqual(offline.writes, [("feature", request)])
+        device = FakeDevice((0, 0, 32), [
+            request, report("FF 01 00", 32),
+            report("FF 05 00 00 00 00 00 00 00 00 00 01", 32),
+            report("FF 12 05 00 00 00 00 00 00 03 00 FF FF", 32),
+            report("FF 12 05 00 00 00 00 00 00 03 00 42 0F", 32),
+        ])
+        with patch.object(readers.time, "sleep"):
+            status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging, status.approx), (70, False, "about 70%"))
+        self.assertEqual(device.writes, [("feature", request),
+                                         ("feature", report("FF 07 00 FD 04 0C F1 02 01 04 F0 0C", 32))])
+
+    def test_vgn_s99_reads_only_the_s99_on_its_shared_receiver_id(self):
+        reader = readers.VgnS99Provider
+        request = report("04 00 00 1A 06", 64)
+        device = FakeDevice((64, 64, 0), [request, report("04 00 00 1A 06 00 00 00 5D", 64)])
+        other = row(reader, b"other-keyboard", product_string="VGN N75 PRO 2.4G Dongle")
+        status, = self.poll(reader, device, other, row(reader))
+        self.assertEqual((status.level, status.charging_known), (93, False))
+        self.assertEqual(device.opened, [b"control"])
+        self.assertEqual(device.writes, [("output", request)])
+
     def test_new_readers_require_the_report_descriptor_and_unambiguous_collection(self):
         for provider in (readers.IpiQiProProvider, readers.VgnDragonfly3SeProvider,
                          readers.FlydigiApex5Provider,
-                         readers.RogDeltaIiProvider):
+                         readers.RogDeltaIiProvider, readers.RogCetraSpeedNovaProvider,
+                         readers.XiaomiMouse4ProProvider, readers.AtkN9V2UltraProvider,
+                         readers.EweadnS9ProProvider, readers.HyperXStingerCoreProvider,
+                         readers.AtkNanoMProvider):
             with self.subTest(provider=provider.name):
                 device = FakeDevice((0, 0, 0))
                 self.assertEqual(self.poll(provider, device,

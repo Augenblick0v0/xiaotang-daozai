@@ -17,6 +17,12 @@ const ONLINE_TIMEOUT: Duration = Duration::from_millis(400);
 const BATTERY_TIMEOUT: Duration = Duration::from_millis(800);
 
 pub(super) fn read(instance: &str) -> Option<(u8, Option<bool>)> {
+    // 01BB 的实测样本仅确认直接读电量及校验和，保留充电状态未知。
+    // https://github.com/wushuai0802/myfinder-device-battery/blob/main/engine/tests/test_vgn_beiying.py
+    let shared_by = instance.starts_with(r"USB\VID_258A&PID_01BB\");
+    if any_keyboard_key_pressed() {
+        return None;
+    }
     let mut matches = usb_hid::collections(instance).into_iter().filter(|c| {
         (c.usage_page, c.usage) == (0xff02, 0x0002)
             && c.input_len == REPORT_LEN
@@ -29,14 +35,14 @@ pub(super) fn read(instance: &str) -> Option<(u8, Option<bool>)> {
         return None;
     }
     let mut handle = collection.open()?;
-    if query_online(&mut handle) != Some(true) {
+    if !shared_by && query_online(&mut handle) != Some(true) {
         return None;
     }
     // 固件在响应 0x4A 配置查询期间可能丢失同时刻的按键抬起包，按键按下时跳过本轮读取。
     if any_keyboard_key_pressed() {
         return None;
     }
-    query_battery(&mut handle)
+    query_battery(&mut handle, !shared_by)
 }
 
 fn checksum(bytes: &[u8]) -> u8 {
@@ -60,7 +66,7 @@ fn valid_frame(report: &[u8], command: u8) -> Option<&[u8]> {
     if frame[0] != REPORT_ID
         || (frame[1] & 0x7f) != command
         || (frame[2] & 0x80) != 0
-        || (frame[4] & 0x0f) == 0
+        || !(1..=14).contains(&(frame[4] & 0x0f))
         || frame[19] != checksum(&frame[..19])
     {
         return None;
@@ -105,14 +111,14 @@ fn query_online(handle: &mut Handle) -> Option<bool> {
     None
 }
 
-fn query_battery(handle: &mut Handle) -> Option<(u8, Option<bool>)> {
+fn query_battery(handle: &mut Handle, charging_verified: bool) -> Option<(u8, Option<bool>)> {
     let deadline = Instant::now() + BATTERY_TIMEOUT;
     if !handle.write(&request(CMD_BATTERY), deadline) {
         return None;
     }
     while Instant::now() < deadline {
-        if let Some(reading) = parse_battery(&handle.read(deadline)?) {
-            return Some(reading);
+        if let Some((level, charging)) = parse_battery(&handle.read(deadline)?) {
+            return Some((level, charging.filter(|_| charging_verified)));
         }
     }
     None

@@ -87,7 +87,11 @@ PIDS = {
 # PR #407, pinned 675198a6b37bb221, Delux M900 Pro receiver capture:
 # 1D57:FA65, input 03 3F 40 01 4A = 74%. This adds a passive observed
 # model, not a request or a claim about its FA60 sibling.
-MODEL_NAMES = {(0xFA65, 0x3F): "Delux M900 Pro"}
+# 主仓 PR #373 在 IN10 上抓到 03 93 40 01 32，0x93 也在厂商的共用名单里。
+MODEL_NAMES = {
+    (0xFA65, 0x3F): "Delux M900 Pro",
+    (0xFA65, 0x93): "英菲克 8K 无线鼠标",
+}
 
 REPORT_ID = 0x03                    # hidapi hands it back first on Windows
 CMD_BATTERY = 0x40
