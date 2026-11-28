@@ -240,6 +240,53 @@ fn wireless_receiver_zero_percent_is_not_an_unknown_reading() {
 }
 
 #[test]
+fn wireless_powered_receiver_can_pin_and_recovers_after_reconnect() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.bluetooth_battery_notifications=false;
+    let mut powered=powered_receiver_fixture();
+    powered.id="usb:test#mouse".into();
+    powered.receiver_icon_kind=Some(DeviceKind::Mouse);
+    set_level(&mut powered,0);
+    let unknown=receiver_fixture();
+    h.receivers=vec![powered.clone(),unknown.clone()];
+    open_page(&mut h);
+    let resident_ids=|h:&H| h.app.wireless_resident().into_iter().map(|d|d.id).collect::<Vec<_>>();
+    assert_eq!(resident_ids(&h),[powered.id.clone()],"自动常驻纳入有效的 0% 读数");
+    let tile=h.ctx.read_response(egui::Id::new(("card",true,("wireless-device",powered.id.as_str())))).unwrap();
+    h.click(tile.rect.center());
+    h.frame(vec![]);
+    let pin=h.ctx.read_response(egui::Id::new(("card",true,("wireless-pin",powered.id.as_str())))).expect("有电量的接收器详情应有常驻开关");
+    h.click(pin.rect.center());
+    assert!(resident_ids(&h).is_empty());
+    h.click(pin.rect.center());
+    assert_eq!(resident_ids(&h),[powered.id.clone()]);
+    assert_eq!(crate::model::Settings::load().bluetooth_pinned,[powered.id.clone()]);
+
+    h.t+=1.0/60.0;
+    let out=h.ctx.run(egui::RawInput{time:Some(h.t),screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(640.0,390.0))),..Default::default()},|ctx|{
+        egui::CentralPanel::default().show(ctx,|ui|h.app.wireless_resident_settings(ui));
+    });
+    h.shapes=out.shapes;
+    let labels=texts(&h);
+    assert!(labels.iter().any(|s|s.contains(&powered.name)&&s.contains("0%")));
+    assert!(!labels.iter().any(|s|s.contains(&unknown.name)));
+
+    let mut stale=powered.clone();
+    stale.reading.as_mut().unwrap().observed-=crate::bt::FRESH_FOR+std::time::Duration::from_secs(1);
+    h.receivers=vec![stale,unknown.clone()];
+    h.frame(vec![]);
+    assert!(resident_ids(&h).is_empty(),"旧读数不应继续上岛");
+    h.receivers=vec![unknown.clone()];
+    h.frame(vec![]);
+    assert!(resident_ids(&h).is_empty());
+    assert_eq!(h.app.settings.bluetooth_pinned,[powered.id.clone()],"断读或拔掉设备不能清掉手动勾选");
+    h.receivers=vec![powered.clone(),unknown];
+    h.frame(vec![]);
+    assert_eq!(resident_ids(&h),[powered.id]);
+}
+
+#[test]
 fn wireless_page_tracks_receiver_extensions_without_losing_bluetooth_or_builtin_receivers() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
