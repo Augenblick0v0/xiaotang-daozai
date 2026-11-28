@@ -65,7 +65,7 @@ impl Kind {
             Self::Skin => 4096,
             Self::Icon => 128 * 1024,
             Self::Pet => 768 * 1024,
-            Self::PetBody => 8 * 1024,
+            Self::PetBody => super::pet_body::SOURCE_LIMIT,
             Self::Font => 4096,
         }
     }
@@ -81,9 +81,7 @@ pub(super) enum Pack {
 }
 
 impl Pack {
-    pub(super) fn decode(
-        kind: Kind, source: &str, load: impl FnMut(&str, u64) -> Result<Vec<u8>>,
-    ) -> Result<Self> {
+    pub(super) fn decode(kind: Kind, source: &str) -> Result<Self> {
         if source.len() as u64 > kind.limit() {
             return Err(fail("外观资源入口文件过大"));
         }
@@ -91,7 +89,7 @@ impl Pack {
             Kind::Skin => Self::Skin(SkinPack::decode(source)?),
             Kind::Icon => Self::Icon(parse_icons(source)?),
             Kind::Pet => Self::Pet(Arc::new(parse_expressions(source)?)),
-            Kind::PetBody => Self::PetBody(Arc::new(super::pet_body::Body::read(source, load)?)),
+            Kind::PetBody => return Err(fail("吉祥物角色包需要加载 PNG 图片")),
             Kind::Font => Self::Font(font_assets::Entry::decode(source)?),
         })
     }

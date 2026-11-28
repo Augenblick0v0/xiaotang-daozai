@@ -855,18 +855,21 @@ impl Package {
             return Err(fail("只有吉祥物角色包可以包含角色图片"));
         }
         if let Some(kind) = self.manifest.appearance_kind().filter(|_| self.appearance.get().is_none()) {
-            let pack = appearance_assets::Pack::decode(kind, &self.source, |name, limit| {
-                let text = self.pet_body_images.get(name).ok_or_else(|| fail(&format!("缺少吉祥物图片 {name}")))?;
-                if text.len() as u64 > limit.div_ceil(3) * 4 {
-                    return Err(fail("吉祥物图片合计超过 512 KiB"));
-                }
-                Ok(STANDARD.decode(text)?)
-            })?;
-            if let appearance_assets::Pack::PetBody(body) = &pack {
+            let pack = if kind == appearance_assets::Kind::PetBody {
+                let body = pet_body::Body::read(&self.source, |name, limit| {
+                    let text = self.pet_body_images.get(name).ok_or_else(|| fail(&format!("缺少吉祥物图片 {name}")))?;
+                    if text.len() as u64 > limit.div_ceil(3) * 4 {
+                        return Err(fail("吉祥物图片合计超过 512 KiB"));
+                    }
+                    Ok(STANDARD.decode(text)?)
+                })?;
                 if body.files().count() != self.pet_body_images.len() {
                     return Err(fail("吉祥物快照包含未声明的图片"));
                 }
-            }
+                appearance_assets::Pack::PetBody(Arc::new(body))
+            } else {
+                appearance_assets::Pack::decode(kind, &self.source)?
+            };
             let _ = self.appearance.set(pack);
         }
         Ok(())
@@ -875,11 +878,9 @@ impl Package {
     fn read_pet_body(&mut self, load: impl FnMut(&str, u64) -> Result<Vec<u8>>) -> Result<()> {
         use appearance_assets::{Kind, Pack};
         if self.manifest.appearance_kind() == Some(Kind::PetBody) {
-            let pack = Pack::decode(Kind::PetBody, &self.source, load)?;
-            if let Pack::PetBody(body) = &pack {
-                self.pet_body_images = body.files().map(|(name, bytes)| (name.to_owned(), STANDARD.encode(bytes))).collect();
-            }
-            let _ = self.appearance.set(pack);
+            let body = pet_body::Body::read(&self.source, load)?;
+            self.pet_body_images = body.files().map(|(name, bytes)| (name.to_owned(), STANDARD.encode(bytes))).collect();
+            let _ = self.appearance.set(Pack::PetBody(Arc::new(body)));
         }
         Ok(())
     }
