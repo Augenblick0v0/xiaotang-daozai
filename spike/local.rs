@@ -1135,6 +1135,32 @@ struct Job {
     fetch: std::sync::mpsc::Receiver<source_https::FetchState>,
     result: std::thread::JoinHandle<std::result::Result<Rendered, String>>,
 }
+#[cfg(windows)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct MarketBrowsePreferences {
+    list: bool,
+    paged: bool,
+}
+
+#[cfg(windows)]
+impl MarketBrowsePreferences {
+    const FILE: &'static str = "market-browse.json";
+
+    fn read(dir: &Path) -> Self {
+        fs::read(dir.join(Self::FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn write(self, dir: &Path) -> Result<()> {
+        fs::create_dir_all(dir)?;
+        crate::model::atomic_write(&dir.join(Self::FILE), &serde_json::to_vec(&self)?)?;
+        Ok(())
+    }
+}
+
 pub struct LocalPlugins {
     jobs: BTreeMap<String, Job>,
     devtools: devtools::DevTools,
@@ -1149,6 +1175,8 @@ pub struct LocalPlugins {
     market_job: Option<market_state::MarketJob>,
     #[cfg(windows)]
     market_favorites: BTreeMap<String, String>,
+    #[cfg(windows)]
+    market_browse_preferences: MarketBrowsePreferences,
     #[cfg(windows)]
     market_metrics: market_metrics::MarketMetrics,
     invalid: std::collections::BTreeSet<String>,
@@ -1192,6 +1220,8 @@ impl LocalPlugins {
             market_job: None,
             #[cfg(windows)]
             market_favorites: Default::default(),
+            #[cfg(windows)]
+            market_browse_preferences: MarketBrowsePreferences::read(&dir),
             #[cfg(windows)]
             market_metrics: market_metrics::MarketMetrics::open(&dir),
             invalid: Default::default(),

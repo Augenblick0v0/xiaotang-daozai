@@ -15,6 +15,9 @@ use eframe::egui::{self, Color32};
 use std::sync::Arc;
 
 #[cfg(windows)]
+#[path = "market_browse_model.rs"]
+mod market_browse_model;
+#[cfg(windows)]
 #[path = "market_browse_ui.rs"]
 mod market_browse_ui;
 #[cfg(windows)]
@@ -252,7 +255,7 @@ fn clamped_text(ui: &mut egui::Ui, text: &str, size: f32, rows: usize, tint: Col
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
     let height = ui.fonts(|fonts| fonts.row_height(&egui::FontId::proportional(size))) * rows as f32;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let clipped = galley.rows.len() >= rows && galley.text() != text;
+    let clipped = galley.elided;
     ui.painter().galley(rect.min, galley, tint);
     if clipped {
         response.on_hover_text(text);
@@ -380,24 +383,6 @@ fn segmented_counts(
             });
         });
     chosen.filter(|&index| index != selected)
-}
-
-/// 筛选用的圆角小标签。
-#[cfg(windows)]
-fn chip(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
-    let ctx = ui.ctx().clone();
-    let fill = if on { plugin_accent(ui) } else { card_color(ui) };
-    let text_color = if on { Color32::WHITE } else { muted_color(ui) };
-    let stroke = if on { plugin_accent(ui) } else { line_color(ui) };
-    let response = ui.add(
-        egui::Button::new(egui::RichText::new(text).size(12.0).color(text_color))
-            .fill(fill)
-            .stroke(egui::Stroke::new(1.0, stroke))
-            .corner_radius(11.0)
-            .min_size(egui::vec2(0.0, 22.0)),
-    );
-    let _ = ctx;
-    response
 }
 
 const PLUGIN_SWITCH_WIDTH: f32 = 38.0;
@@ -545,7 +530,7 @@ fn option_card(ui: &mut egui::Ui, title: &str, detail: &str, danger: bool) -> bo
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PluginPage {
     Market,
     Mine,
@@ -1001,6 +986,41 @@ impl LocalPlugins {
             } else {
                 PluginPage::Mine
             })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn settings_scroll_id(&self, ui: &egui::Ui) -> egui::Id {
+        let page = self.current_page(ui, self.visible_ids().is_empty());
+        egui::Id::new(("settings-plugin-list-scroll", page))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn market_visible(&self, ui: &egui::Ui) -> bool {
+        self.current_page(ui, self.visible_ids().is_empty()) != PluginPage::Mine
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn market_return_top(
+        &self,
+        ui: &mut egui::Ui,
+        scroll: &egui::scroll_area::ScrollAreaOutput<()>,
+    ) {
+        let viewport = scroll.inner_rect;
+        let available = scroll.content_size.y - viewport.height();
+        let threshold = (viewport.height() * 0.65).max(200.0).min((available - 24.0).max(48.0));
+        if available < 48.0 || scroll.state.offset.y < threshold {
+            return;
+        }
+        let size = egui::vec2(98.0, 30.0);
+        let rect = egui::Rect::from_min_size(viewport.right_bottom() - size - egui::vec2(18.0, 14.0), size);
+        let button = egui::Button::new(egui::RichText::new(crate::tr!("↑  回到顶部", "↑  Back to top")).size(12.0))
+            .fill(card_color(ui))
+            .stroke(egui::Stroke::new(1.0, plugin_accent(ui)))
+            .corner_radius(8.0);
+        if ui.put(rect, button).clicked() {
+            egui::scroll_area::State::default().store(ui.ctx(), scroll.id);
+            ui.ctx().request_repaint();
+        }
     }
 
     /// 标题行右侧的「集市 / 已安装」切换条。已安装后面跟弱化的数量，有可更新的插件时带紫点。

@@ -924,7 +924,8 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
         "空闲集市无需定时刷新"
     );
     click_button(&mut host, "收藏 0");
-    click_button(&mut host, "全部");
+    assert!(has_text(&frame(&ctx, vec![], |ui| draw(&mut host, ui)), "全部 0"));
+    click_button(&mut host, "收藏 0");
     click_button(&mut host, "已安装");
     click_button(&mut host, "去插件集市");
     click_button(&mut host, "本地测试");
@@ -1118,7 +1119,13 @@ fn header_tabs_keep_market_on_the_left_in_a_right_aligned_title_row() {
 #[cfg(windows)]
 #[test]
 fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result<()> {
-    let dir = std::env::temp_dir().join(format!("daozai-market-toolbar-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-market-toolbar-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos(),
+    ));
     fs::create_dir_all(&dir)?;
     let catalog = dir.join("catalog.json");
     let entries = [
@@ -1130,12 +1137,16 @@ fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result
         ("example.quota", "额度样例", "quota"),
         ("example.wireless", "无线样例", "wireless"),
     ]
-    .map(|(id, name, owner)| {
+    .into_iter()
+    .enumerate()
+    .map(|(index, (id, name, owner))| {
         serde_json::json!({
             "id": id, "name": name, "author": "示例作者", "version": "1.0.0",
             "owner": owner, "size": 1, "sha256": "0".repeat(64),
+            "presentation": {"updated_on": format!("2026-11-{:02}", index + 1)},
         })
-    });
+    })
+    .collect::<Vec<_>>();
     fs::write(&catalog, serde_json::to_vec(&serde_json::json!({
         "format": 1, "plugins": entries,
     }))?)?;
@@ -1157,7 +1168,7 @@ fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result
     };
     click_in(&ctx, size, "本地测试", &mut draw);
     let output = frame_in(&ctx, size, vec![], &mut draw);
-    let bounds = |label| {
+    let bounds = |output: &egui::FullOutput, label: &str| {
         output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == label => {
                 let rect = text.visual_bounding_rect();
@@ -1165,18 +1176,115 @@ fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result
                 Some(rect)
             }
             _ => None,
-        }).unwrap_or_else(|| panic!("找不到 {label}"))
+        }).unwrap_or_else(|| {
+            let actual: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            }).collect();
+            panic!("找不到 {label}，实际文字 {actual:?}")
+        })
     };
     let online = if option_env!("DAOZAI_TEST_BUILD").is_some() { "预览集市" } else { "官方" };
-    let channel_bottom = bounds(online).bottom().max(bounds("本地测试").bottom());
-    for label in ["全部", "外观", "页面管理", "独立功能", "日程", "待办与置物", "AI 额度", "无线设备"] {
-        assert!(bounds(label).top() > channel_bottom, "{label} 与频道工具行重叠");
+    let channel_bottom = bounds(&output, online).bottom().max(bounds(&output, "本地测试").bottom());
+    for label in ["全部 7", "日常工具 3", "行情资讯 0", "AI 额度 1", "外观与交互 2", "设备适配 1"] {
+        assert!(bounds(&output, label).top() > channel_bottom, "{label} 与频道工具行重叠");
+    }
+    for label in ["搜索插件名称、作者或用途", "最近更新", "卡片", "列表", "连续滚动", "分页"] {
+        bounds(&output, label);
     }
 
-    click_in(&ctx, size, "独立功能", &mut draw);
+    click_in(&ctx, size, "日常工具 3", &mut draw);
     let filtered = frame_in(&ctx, size, vec![], &mut draw);
-    assert!(has_text(&filtered, "功能样例"));
+    bounds(&filtered, "待办样例");
     assert!(!has_text(&filtered, "外观样例"));
+
+    let assert_no_pages = |output: &egui::FullOutput| {
+        for label in ["上一页", "2", "下一页"] {
+            assert!(!has_text(output, label), "此时不应显示分页控件 {label}");
+        }
+    };
+    click_in(&ctx, WINDOW, "全部 7", &mut draw);
+    let continuous = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    bounds(&continuous, "共 7 款插件");
+    assert_no_pages(&continuous);
+
+    click_in(&ctx, WINDOW, "分页", &mut draw);
+    let first_page = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    assert!(has_text(&first_page, "显示 1–6，共 7 款插件"));
+    assert!(has_text(&first_page, "无线样例"));
+    assert!(!has_text(&first_page, "外观样例"));
+    assert!(has_text(&first_page, "2"));
+
+    click_in(&ctx, WINDOW, "下一页", &mut draw);
+    let last_page = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    assert!(has_text(&last_page, "显示第 7 款，共 7 款插件"));
+    assert!(has_text(&last_page, "外观样例"));
+    assert!(!has_text(&last_page, "无线样例"));
+
+    click_in(&ctx, WINDOW, "列表", &mut draw);
+    let list_page = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    assert!(has_text(&list_page, "显示第 7 款，共 7 款插件"));
+    bounds(&list_page, "外观样例");
+    click_in(&ctx, WINDOW, "连续滚动", &mut draw);
+    let continuous_list = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    bounds(&continuous_list, "共 7 款插件");
+    assert_no_pages(&continuous_list);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(
+        dir.join("installed").join("market-browse.json"),
+    )?)?;
+    assert_eq!(saved["list"], serde_json::json!(true));
+    assert_eq!(saved["paged"], serde_json::json!(false));
+
+    click_in(&ctx, WINDOW, "分页", &mut draw);
+    let restored = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    assert!(has_text(&restored, "显示第 7 款，共 7 款插件"));
+    bounds(&restored, "2");
+    click_in(&ctx, WINDOW, "上一页", &mut draw);
+    assert!(has_text(
+        &frame_in(&ctx, WINDOW, vec![], &mut draw),
+        "显示 1–6，共 7 款插件",
+    ));
+
+    click_in(&ctx, WINDOW, "卡片", &mut draw);
+    click_in(&ctx, WINDOW, "2", &mut draw);
+    click_in(&ctx, WINDOW, "日常工具 3", &mut draw);
+    click_in(&ctx, WINDOW, "全部 7", &mut draw);
+    assert!(has_text(
+        &frame_in(&ctx, WINDOW, vec![], &mut draw),
+        "显示 1–6，共 7 款插件",
+    ));
+
+    click_in(&ctx, WINDOW, "2", &mut draw);
+    click_in(&ctx, WINDOW, "搜索插件名称、作者或用途", &mut draw);
+    let searched = frame_in(
+        &ctx,
+        WINDOW,
+        vec![egui::Event::Text("示例作者".into())],
+        &mut draw,
+    );
+    // 作者匹配全部七条，回到第一页是搜索交互触发，第二页仍可用。
+    assert!(has_text(&searched, "显示 1–6，共 7 款插件"));
+    assert!(has_text(&searched, "2"));
+    let narrowed = frame_in(
+        &ctx,
+        WINDOW,
+        vec![egui::Event::Text(" 无线".into())],
+        &mut draw,
+    );
+    assert!(has_text(&narrowed, "无线样例"));
+    assert!(!has_text(&narrowed, "功能样例"));
+    assert_no_pages(&narrowed);
+
+    click_in(&ctx, WINDOW, "列表", &mut draw);
+    let searched_list = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    bounds(&searched_list, "无线样例");
+    assert!(has_text(&searched_list, "显示第 1 款，共 1 款插件"));
+    assert_no_pages(&searched_list);
+    click_in(&ctx, WINDOW, "连续滚动", &mut draw);
+    let searched_continuous = frame_in(&ctx, WINDOW, vec![], &mut draw);
+    bounds(&searched_continuous, "无线样例");
+    bounds(&searched_continuous, "共 1 款插件");
+    assert_no_pages(&searched_continuous);
     fs::remove_dir_all(dir)?;
     Ok(())
 }
@@ -1233,9 +1341,12 @@ fn guide_opens_from_the_market_copies_a_prompt_and_stacks_the_template_form() {
         );
     };
     let market = frame_in(&ctx, WINDOW, vec![], |ui| draw(&mut host, ui));
+    let banner_title = "把你做的功能变成插件，放到集市给大家用";
+    assert!(has_text(&market, banner_title));
+    assert!(has_text(&market, "不会写代码也能跟着做，已经做好的功能也能搬进来"));
     assert!(has_text(&market, "看教程"));
     assert!(!has_text(&market, "做一个岛仔插件"));
-    click_in(&ctx, WINDOW, "看教程", |ui| draw(&mut host, ui));
+    click_in(&ctx, WINDOW, banner_title, |ui| draw(&mut host, ui));
     let guide = frame_in(&ctx, WINDOW, vec![], |ui| draw(&mut host, ui));
     let capabilities_title = "当前版本已开放的 SDK 能力";
     for expected in [

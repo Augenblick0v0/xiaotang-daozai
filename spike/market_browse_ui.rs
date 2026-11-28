@@ -1,24 +1,28 @@
 use super::*;
+use super::market_browse_model::{self as browse, Category, PageItem};
+
+#[path = "market_browse_controls.rs"]
+mod controls;
+#[path = "market_browse_list.rs"]
+mod list;
 
 fn detail_id() -> egui::Id {
     egui::Id::new("plugin-market-details")
-}
-
-fn filter_id() -> egui::Id {
-    egui::Id::new("plugin-market-filter")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MarketSort {
     Downloads,
     Latest,
+    Name,
 }
 
 impl MarketSort {
     fn label(self) -> &'static str {
         match self {
             Self::Downloads => crate::tr!("下载量", "Downloads"),
-            Self::Latest => crate::tr!("最新", "Newest"),
+            Self::Latest => crate::tr!("最近更新", "Recently updated"),
+            Self::Name => crate::tr!("插件名称", "Plugin name"),
         }
     }
 }
@@ -30,6 +34,10 @@ fn sort_entries(
 ) {
     use std::cmp::Reverse;
 
+    if order == MarketSort::Name {
+        entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
+        return;
+    }
     entries.sort_by_cached_key(|entry| {
         let count = if order == MarketSort::Downloads {
             downloads(&entry.id)
@@ -43,6 +51,158 @@ fn sort_entries(
             .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
         (Reverse(count), Reverse(date))
     });
+}
+
+#[derive(Clone)]
+struct MarketBrowse {
+    query: String,
+    category: Option<Category>,
+    favorites: bool,
+    order: MarketSort,
+    page: usize,
+    scroll_to_cards: bool,
+}
+
+impl MarketBrowse {
+    fn new(official: bool) -> Self {
+        Self {
+            query: String::new(),
+            category: None,
+            favorites: false,
+            order: if official {
+                MarketSort::Downloads
+            } else {
+                MarketSort::Latest
+            },
+            page: 1,
+            scroll_to_cards: false,
+        }
+    }
+}
+
+fn market_filter(ui: &mut egui::Ui, label: &str, count: usize, selected: bool) -> egui::Response {
+    let accent = plugin_accent(ui);
+    let text = if selected {
+        ui.visuals().strong_text_color()
+    } else {
+        muted_color(ui)
+    };
+    let mut title = egui::text::LayoutJob::default();
+    title.append(
+        label,
+        0.0,
+        egui::TextFormat::simple(egui::FontId::proportional(12.0), text),
+    );
+    title.append(
+        &format!(" {count}"),
+        2.0,
+        egui::TextFormat::simple(
+            egui::FontId::proportional(11.0),
+            if selected { text } else { muted_color(ui) },
+        ),
+    );
+    let fill = if selected {
+        paint::mix(card_color(ui), accent, 0.24)
+    } else {
+        card_color(ui)
+    };
+    let border = if selected {
+        paint::mix(line_color(ui), accent, 0.55)
+    } else {
+        line_color(ui)
+    };
+    ui.add(
+        egui::Button::new(title)
+            .selected(selected)
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, border))
+            .corner_radius(7.0)
+            .min_size(egui::vec2(0.0, 25.0)),
+    )
+}
+
+fn market_pagination(
+    ui: &mut egui::Ui,
+    range: std::ops::Range<usize>,
+    total: usize,
+    page: usize,
+    width: f32,
+) -> Option<usize> {
+    ui.separator();
+    let pages = browse::page_count(total);
+    let summary = match range.len() {
+        0 => crate::tr!("共 0 款插件", "0 plugins").to_owned(),
+        1 => crate::tr!("显示第 {} 款，共 {total} 款插件", "Showing {} of {total} plugins"; range.end),
+        _ => crate::tr!("显示 {}–{}，共 {total} 款插件", "Showing {}–{} of {total} plugins"; range.start + 1, range.end),
+    };
+    let items = browse::page_items(page, pages);
+    let mut target = None;
+    let controls = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+        let button = |ui: &mut egui::Ui, label: &str, enabled: bool, selected: bool| {
+            let mut widget = egui::Button::new(egui::RichText::new(label).size(12.0))
+                .corner_radius(6.0)
+                .min_size(egui::vec2(26.0, 26.0));
+            if selected {
+                let accent = plugin_accent(ui);
+                widget = widget
+                    .selected(true)
+                    .fill(paint::mix(card_color(ui), accent, 0.24))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        paint::mix(line_color(ui), accent, 0.6),
+                    ));
+            }
+            ui.add_enabled(enabled, widget).clicked()
+        };
+        if rtl {
+            if button(ui, crate::tr!("下一页", "Next"), page < pages, false) {
+                target = Some(page + 1);
+            }
+        } else if button(ui, crate::tr!("上一页", "Previous"), page > 1, false) {
+            target = Some(page - 1);
+        }
+        for index in 0..items.len() {
+            match items[if rtl { items.len() - 1 - index } else { index }] {
+                PageItem::Number(number) => {
+                    if button(ui, &number.to_string(), true, number == page) {
+                        target = Some(number);
+                    }
+                }
+                PageItem::Ellipsis => {
+                    settings_hint(ui, "…");
+                }
+            }
+        }
+        if rtl {
+            if button(ui, crate::tr!("上一页", "Previous"), page > 1, false) {
+                target = Some(page - 1);
+            }
+        } else if button(ui, crate::tr!("下一页", "Next"), page < pages, false) {
+            target = Some(page + 1);
+        }
+    };
+    if pages == 1 {
+        settings_hint(ui, &summary);
+    } else if width >= 535.0 {
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 26.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                settings_hint(ui, &summary);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 26.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    controls,
+                );
+            },
+        );
+    } else {
+        settings_hint(ui, &summary);
+        ui.horizontal_wrapped(controls);
+    }
+    target.filter(|&target| target != page)
 }
 
 pub(super) fn select_detail(ui: &egui::Ui, id: &str) {
@@ -175,7 +335,7 @@ fn download_count(ui: &mut egui::Ui, value: &str) -> egui::Response {
     response
 }
 
-/// 收藏用的心形图标：收藏后变红，不配文字。
+/// 收藏用的心形图标。
 fn heart(ui: &mut egui::Ui, id: &str, saved: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
     let label = if saved { crate::tr!("取消收藏", "Remove from favorites") } else { crate::tr!("收藏", "Favorite") };
@@ -184,8 +344,7 @@ fn heart(ui: &mut egui::Ui, id: &str, saved: bool) -> egui::Response {
     let filled = ctx.animate_bool_with_time(egui::Id::new(("plugin-heart", id)), saved, 0.18);
     let hover = ctx.animate_bool_with_time(response.id, response.hovered(), 0.12);
     let idle = paint::mix(muted_color(ui), plugin_accent(ui), hover * 0.6);
-    let red = color(ctx, Color32::from_rgb(240, 98, 120), Color32::from_rgb(214, 69, 93));
-    let tint = paint::mix(idle, red, filled);
+    let tint = paint::mix(idle, plugin_accent(ui), filled);
     // 被点中时轻轻放大一下。
     let scale = 1.0 + 0.18 * (filled * (1.0 - filled) * 4.0);
     let c = rect.center();
@@ -215,7 +374,7 @@ fn heart(ui: &mut egui::Ui, id: &str, saved: bool) -> egui::Response {
 
 /// 刷新目录按钮：同步时图标自己转，失败时边框变琥珀色呼吸，悬停看原因。
 fn refresh_button(ui: &mut egui::Ui, enabled: bool, spinning: bool, failure: Option<&str>) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 26.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, controls::TOOL_HEIGHT), egui::Sense::hover());
     let response = ui.interact(rect, egui::Id::new("plugin-market-refresh"), if enabled {
         egui::Sense::click()
     } else {
@@ -288,7 +447,7 @@ const AVATAR_TEXTURES: &str = "plugin-market-avatar-textures";
 type AvatarTextures = std::collections::VecDeque<(egui::Id, Option<egui::TextureHandle>)>;
 
 impl LocalPlugins {
-    /// 集市页包含目录、排序、分类和插件卡片。
+    /// 集市页包含目录、搜索、分类与分页。
     pub(super) fn market(&mut self, ui: &mut egui::Ui, official: bool) -> MarketNav {
         if official {
             self.ensure_official_catalog();
@@ -305,32 +464,13 @@ impl LocalPlugins {
             None
         };
         let has_test = self.market_catalog(false).is_some();
-        let favorites_count = self.favorites().len();
-        let owners: Vec<_> = owners()
-            .iter()
-            .filter(|(key, _)| {
-                catalog
-                    .as_ref()
-                    .is_some_and(|catalog| {
-                        catalog
-                            .entries
-                            .iter()
-                            .any(|entry| self.entry_owner(entry).as_deref() == Some(*key))
-                    })
-            })
-            .copied()
-            .collect();
-        let mut filter = ui
-            .data(|data| data.get_temp::<String>(filter_id()))
-            .filter(|filter| {
-                (filter == "favorites" && official) || owners.iter().any(|(key, _)| key == filter)
-            })
-            .unwrap_or_else(|| "all".to_owned());
-        let sort_id = egui::Id::new(("plugin-market-sort", official));
-        let mut order = ui.data(|data| data.get_temp::<MarketSort>(sort_id)).unwrap_or(
-            if official { MarketSort::Downloads } else { MarketSort::Latest },
-        );
+        let state_id = egui::Id::new(("plugin-market-browse", official));
+        let mut state = ui
+            .data(|data| data.get_temp::<MarketBrowse>(state_id))
+            .unwrap_or_else(|| MarketBrowse::new(official));
         let mut nav = MarketNav::Stay;
+        let available = ui.available_width();
+        let previous_order = state.order;
 
         if official {
             if plugin_guide_ui::guide_banner(ui) {
@@ -339,18 +479,29 @@ impl LocalPlugins {
             }
             ui.add_space(14.0);
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let preview_build = market::IS_PREVIEW_BUILD;
-            let online = if preview_build { crate::tr!("预览集市", "Preview market") } else { crate::tr!("官方", "Official") };
-            if has_test {
-                let options = [online.to_owned(), crate::tr!("本地测试", "Local testing").to_owned()];
-                if let Some(index) = segmented(ui, "plugin-market-source", &options, usize::from(!official), &[false, false], 12.0) {
-                    nav = MarketNav::Source { official: index == 0 };
-                }
-            } else if official && preview_build {
-                ui.label(egui::RichText::new(online).strong());
+
+        let mut search = |ui: &mut egui::Ui, width: f32| {
+            if controls::search_field(
+                ui, state_id.with("query"), &mut state.query, width, crate::tr!("搜索插件名称、作者或用途", "Search by name, author, or category"),
+            ).changed() {
+                state.page = 1;
             }
+        };
+        let mut controls = |ui: &mut egui::Ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(7.0, 6.0);
+            ui.spacing_mut().interact_size.y = controls::TOOL_HEIGHT;
+            egui::ComboBox::from_id_salt(state_id.with("sort"))
+                .width(72.0)
+                .selected_text(state.order.label())
+                .show_ui(ui, |ui| {
+                    if official {
+                        ui.selectable_value(&mut state.order, MarketSort::Downloads, crate::tr!("按下载量", "By downloads"));
+                    }
+                    ui.selectable_value(&mut state.order, MarketSort::Latest, crate::tr!("最近更新", "Recently updated"));
+                    ui.selectable_value(&mut state.order, MarketSort::Name, crate::tr!("插件名称", "Plugin name"));
+                })
+                .response
+                .on_hover_text(crate::tr!("排序方式", "Sort by"));
             if refresh_button(ui, !busy && !syncing, syncing, failure.as_deref()).clicked() {
                 forget_covers(ui);
                 ui.data_mut(|data| {
@@ -362,47 +513,225 @@ impl LocalPlugins {
                     self.notice = error.to_string();
                 }
             }
-            egui::ComboBox::from_id_salt(sort_id)
-                .width(72.0)
-                .selected_text(order.label())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut order, MarketSort::Downloads, crate::tr!("按下载量", "By downloads"));
-                    ui.selectable_value(&mut order, MarketSort::Latest, crate::tr!("按最新", "Newest first"));
-                })
-                .response
-                .on_hover_text(crate::tr!("排序方式", "Sort by"));
-        });
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            if !official {
-                ui.label(egui::RichText::new(crate::tr!("本地测试集市", "Local test market")).strong());
-            }
-            if chip(ui, crate::tr!("全部", "All"), filter == "all").clicked() {
-                filter = "all".to_owned();
-            }
-            if official
-                && chip(ui, &crate::tr!("收藏 {favorites_count}", "Favorites {favorites_count}";), filter == "favorites").clicked()
-            {
-                filter = "favorites".to_owned();
-            }
-            for (key, label) in &owners {
-                if chip(ui, label, filter == *key).clicked() {
-                    filter = (*key).to_owned();
+            let online = if market::IS_PREVIEW_BUILD {
+                crate::tr!("预览集市", "Preview market")
+            } else {
+                crate::tr!("官方", "Official")
+            };
+            if has_test {
+                let options = [online.to_owned(), crate::tr!("本地测试", "Local testing").to_owned()];
+                if let Some(index) = segmented(
+                    ui,
+                    "plugin-market-source",
+                    &options,
+                    usize::from(!official),
+                    &[false, false],
+                    12.0,
+                ) {
+                    nav = MarketNav::Source {
+                        official: index == 0,
+                    };
                 }
+            } else if official && market::IS_PREVIEW_BUILD {
+                settings_hint(ui, online);
             }
-        });
-        let favorites = filter == "favorites";
-        ui.data_mut(|data| {
-            data.insert_temp(filter_id(), filter.clone());
-            data.insert_temp(sort_id, order);
-        });
+            if !official {
+                settings_hint(ui, crate::tr!("本地测试集市", "Local test market"));
+            }
+        };
+        let tools_layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
+        let mut show_controls = |ui: &mut egui::Ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), controls::TOOL_HEIGHT),
+                tools_layout,
+                &mut controls,
+            );
+        };
+        if available >= 545.0 {
+            ui.horizontal_top(|ui| {
+                search(ui, (available - 350.0).clamp(165.0, 370.0));
+                show_controls(ui);
+            });
+        } else {
+            search(ui, available);
+            show_controls(ui);
+        }
+        if state.order != previous_order {
+            state.page = 1;
+        }
         if nav != MarketNav::Stay {
+            ui.data_mut(|data| data.insert_temp(state_id, state));
             close_detail(ui);
             return nav;
         }
-        ui.add_space(10.0);
+        ui.add_space(6.0);
 
+        let matches: Vec<_> = catalog
+            .as_ref()
+            .map(|catalog| {
+                catalog
+                    .entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let category =
+                            browse::category(&entry.id, self.entry_owner(entry).as_deref());
+                        let author = entry_author(catalog, entry);
+                        let matches = browse::matches_query(
+                            &state.query,
+                            &entry.name,
+                            author,
+                            entry_description(entry),
+                            category,
+                        ) || (author != entry.author
+                            && browse::matches_query(
+                                &state.query,
+                                &entry.name,
+                                &entry.author,
+                                entry_description(entry),
+                                category,
+                            ));
+                        matches.then(|| (entry, category, official && self.is_favorite(&entry.id)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let query = state.query.to_lowercase();
+        let unavailable: Vec<_> = if official {
+            self.favorites()
+                .iter()
+                .filter(|(id, name)| {
+                    let name = name.to_lowercase();
+                    catalog
+                        .as_ref()
+                        .is_none_or(|catalog| !catalog.entries.iter().any(|entry| &entry.id == *id))
+                        && query.split_whitespace().all(|term| name.contains(term))
+                })
+                .map(|(id, name)| (id.clone(), name.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let saved_count = matches.iter().filter(|(_, _, saved)| *saved).count() + unavailable.len();
+        let mut filters = |ui: &mut egui::Ui| {
+            let scope = || {
+                matches
+                    .iter()
+                    .filter(|(_, _, saved)| !state.favorites || *saved)
+            };
+            let total = if state.favorites {
+                saved_count
+            } else {
+                matches.len()
+            };
+            let counts = Category::ALL
+                .map(|kind| scope().filter(|(_, category, _)| *category == kind).count());
+            if market_filter(ui, crate::tr!("全部", "All"), total, state.category.is_none()).clicked() {
+                state.category = None;
+                state.page = 1;
+            }
+            for (category, count) in Category::ALL.into_iter().zip(counts) {
+                if market_filter(
+                    ui,
+                    category.label(),
+                    count,
+                    state.category == Some(category),
+                )
+                .clicked()
+                {
+                    state.category = Some(category);
+                    state.page = 1;
+                }
+            }
+        };
+        let mut favorites_clicked = false;
+        if official && available >= 510.0 {
+            ui.horizontal_top(|ui| {
+                let width = ui.available_width() - 88.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 25.0),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                    &mut filters,
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 25.0),
+                    egui::Layout::right_to_left(egui::Align::Min),
+                    |ui| {
+                        favorites_clicked =
+                            market_filter(ui, crate::tr!("收藏", "Favorites"), saved_count, state.favorites).clicked();
+                    },
+                );
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                filters(ui);
+                if official {
+                    favorites_clicked =
+                        market_filter(ui, crate::tr!("收藏", "Favorites"), saved_count, state.favorites).clicked();
+                }
+            });
+        }
+        if favorites_clicked {
+            state.favorites = !state.favorites;
+            state.category = None;
+            state.page = 1;
+        }
+        ui.add_space(5.0);
+        let mut entries: Vec<_> = matches
+            .into_iter()
+            .filter(|(_, kind, saved)| {
+                (!state.favorites || *saved)
+                    && state.category.is_none_or(|category| *kind == category)
+            })
+            .map(|(entry, _, _)| entry)
+            .collect();
+        sort_entries(&mut entries, state.order, |id| {
+            if official {
+                self.market_counts(id).map(|counts| counts.downloads)
+            } else {
+                None
+            }
+        });
+        let unavailable = if state.favorites && state.category.is_none() {
+            unavailable.as_slice()
+        } else {
+            &[]
+        };
+        let total = entries.len() + unavailable.len();
+        state.page = state.page.min(browse::page_count(total));
+        let mut preferences = self.market_browse_preferences;
+        let mut choices = |ui: &mut egui::Ui| {
+            controls::view_choices(ui, &mut preferences.list, &mut preferences.paged, crate::locale::is_english());
+        };
+        ui.horizontal_wrapped(|ui| {
+            if catalog.is_some() || total > 0 {
+                settings_hint(ui, &crate::tr!("共 {total} 款插件", "{total} plugins";));
+            }
+            if available >= 465.0 {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), controls::TOOL_HEIGHT),
+                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                    &mut choices,
+                );
+            } else {
+                choices(ui);
+            }
+        });
+        if preferences != self.market_browse_preferences {
+            self.market_browse_preferences = preferences;
+            if let Err(error) = preferences.write(&self.dir) {
+                self.notice = error.to_string();
+            }
+            ui.ctx().request_repaint();
+        }
+        ui.separator();
+        ui.add_space(4.0);
+
+        if std::mem::take(&mut state.scroll_to_cards) && ui.cursor().top() < ui.clip_rect().top() {
+            ui.scroll_to_cursor_animation(
+                Some(egui::Align::Min),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
         if catalog.is_none() {
             settings_card(ui, |ui| {
                 if syncing {
@@ -415,34 +744,32 @@ impl LocalPlugins {
                 }
             });
         }
-        if favorites && favorites_count == 0 {
+        let range = if preferences.paged {
+            browse::page_range(total, state.page)
+        } else {
+            0..total
+        };
+        if total == 0 && catalog.is_some() {
             settings_card(ui, |ui| {
-                ui.strong(crate::tr!("还没有收藏插件", "No favorite plugins yet"));
-                settings_hint(ui, crate::tr!("点卡片上的心形收藏，之后在这里找到它。", "Click the heart on a plugin to save it here."));
-            });
-        }
-        if let Some(catalog) = &catalog {
-            let mut entries: Vec<_> = catalog
-                .entries
-                .iter()
-                .filter(|entry| match filter.as_str() {
-                    "all" => true,
-                    "favorites" => self.is_favorite(&entry.id),
-                    owner => self.entry_owner(entry).as_deref() == Some(owner),
-                })
-                .collect();
-            sort_entries(&mut entries, order, |id| {
-                if official {
-                    self.market_counts(id).map(|counts| counts.downloads)
+                let filtered = !state.query.trim().is_empty() || state.category.is_some();
+                ui.strong(if filtered {
+                    crate::tr!("没有找到匹配的插件", "No matching plugins")
+                } else if state.favorites {
+                    crate::tr!("还没有收藏插件", "No favorite plugins yet")
                 } else {
-                    None
+                    crate::tr!("目录中暂无插件", "No plugins in this catalog")
+                });
+                if (filtered || state.favorites) && ui.button(crate::tr!("清除筛选", "Clear filters")).clicked() {
+                    state.query.clear();
+                    state.category = None;
+                    state.favorites = false;
+                    state.page = 1;
+                    ui.ctx().request_repaint();
                 }
             });
-            if entries.is_empty() && !favorites {
-                settings_card(ui, |ui| {
-                    ui.strong(crate::tr!("目录中暂无插件", "No plugins in this catalog"));
-                });
-            }
+        }
+        let shown = &entries[range.start.min(entries.len())..range.end.min(entries.len())];
+        if let Some(catalog) = &catalog {
             let columns = if ui.available_width() >= 575.0 {
                 3
             } else if ui.available_width() >= 370.0 {
@@ -450,51 +777,65 @@ impl LocalPlugins {
             } else {
                 1
             };
-            for row in entries.chunks(columns) {
-                ui.columns(columns, |cells| {
-                    for (ui, &entry) in cells.iter_mut().zip(row) {
-                        if ui.push_id(&entry.id, |ui| self.market_card(ui, catalog, entry)).inner {
-                            nav = MarketNav::Mine;
-                        }
+            if preferences.list {
+                for &entry in shown {
+                    let downloads = official.then(|| self.market_counts(&entry.id)).flatten().map(|counts| counts.downloads);
+                    if ui.push_id(&entry.id, |ui| self.market_list_row(ui, catalog, entry, downloads, false)).inner {
+                        nav = MarketNav::Mine;
                     }
-                });
-                ui.add_space(10.0);
+                    ui.add_space(5.0);
+                }
+            } else {
+                for row in shown.chunks(columns) {
+                    ui.columns(columns, |cells| {
+                        for (ui, &entry) in cells.iter_mut().zip(row) {
+                            if ui
+                                .push_id(&entry.id, |ui| self.market_card(ui, catalog, entry))
+                                .inner
+                            {
+                                nav = MarketNav::Mine;
+                            }
+                        }
+                    });
+                    ui.add_space(9.0);
+                }
             }
         }
-        if favorites {
-            let unavailable: Vec<_> = self
-                .favorites()
-                .iter()
-                .filter(|(id, _)| {
-                    catalog
-                        .as_ref()
-                        .is_none_or(|catalog| !catalog.entries.iter().any(|entry| &entry.id == *id))
-                })
-                .map(|(id, name)| (id.clone(), name.clone()))
-                .collect();
-            for (id, name) in unavailable {
-                ui.push_id(&id, |ui| {
-                    settings_card(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.strong(name);
-                            settings_hint(
-                                ui,
-                                if catalog.is_some() {
-                                    crate::tr!("已下架", "Unlisted")
-                                } else {
-                                    crate::tr!("详情暂不可用", "Details unavailable")
-                                },
-                            );
-                            if ui.button(crate::tr!("取消收藏", "Remove from favorites")).clicked() {
-                                if let Err(error) = self.remove_favorite(&id) {
-                                    self.notice = error.to_string();
-                                }
+        for (id, name) in &unavailable
+            [range.start.saturating_sub(entries.len())..range.end.saturating_sub(entries.len())]
+        {
+            ui.push_id(id, |ui| {
+                settings_card(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(name);
+                        settings_hint(
+                            ui,
+                            if catalog.is_some() {
+                                crate::tr!("已下架", "Unlisted")
+                            } else {
+                                crate::tr!("详情暂不可用", "Details unavailable")
+                            },
+                        );
+                        if ui.button(crate::tr!("取消收藏", "Remove from favorites")).clicked() {
+                            if let Err(error) = self.remove_favorite(id) {
+                                self.notice = error.to_string();
                             }
-                        });
+                        }
                     });
                 });
+            });
+        }
+        if preferences.paged && total > 0 {
+            if let Some(page) = market_pagination(ui, range, total, state.page, available) {
+                state.page = page;
+                state.scroll_to_cards = true;
+                ui.ctx().request_repaint();
             }
         }
+        if total > 0 {
+            ui.add_space(44.0);
+        }
+        ui.data_mut(|data| data.insert_temp(state_id, state));
         if self.detail_drawer(ui, official) {
             nav = MarketNav::Mine;
         }
@@ -615,7 +956,7 @@ impl LocalPlugins {
         }
     }
 
-    /// 集市卡片：封面、名称、作者、两行简介、装到哪里，底部是下载量、收藏和安装。
+    /// 集市卡片：封面、名称、作者和简介，底部是下载量、收藏和安装。
     fn market_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -669,9 +1010,9 @@ impl LocalPlugins {
                     select_detail(ui, &entry.id);
                 }
                 egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .inner_margin(egui::Margin::symmetric(11, 8))
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 5.0;
+                        ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().button_padding.x = 0.0;
                             let title = egui::RichText::new(&entry.name).size(14.5).strong();
@@ -700,16 +1041,8 @@ impl LocalPlugins {
                             )
                             .on_hover_text(author);
                         });
-                        clamped_text(ui, entry_description(entry), 12.0, 2, muted_color(ui));
-                        let place = self
-                            .entry_owner(entry)
-                            .and_then(|owner| owner_label(&owner))
-                            .map_or_else(String::new, |label| crate::tr!("装到 {label}", "Install to {label}";));
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(place).size(11.0).color(muted_color(ui)))
-                                .truncate(),
-                        );
-                        ui.add_space(2.0);
+                        clamped_text(ui, entry_description(entry), 12.0, 1, muted_color(ui));
+                        ui.separator();
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             if catalog.is_official() {
