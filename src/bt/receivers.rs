@@ -298,6 +298,17 @@ fn worker_receiver(id: &str) -> Option<halo_worker::Receiver> {
     })
 }
 
+fn enhanced_icon_kind(kind: &str) -> Option<DeviceKind> {
+    match kind {
+        "mouse" => Some(DeviceKind::Mouse),
+        "keyboard" => Some(DeviceKind::Keyboard),
+        "headset" => Some(DeviceKind::Headphones),
+        "gamepad" => Some(DeviceKind::Gamepad),
+        "microphone" => Some(DeviceKind::Mic),
+        _ => None,
+    }
+}
+
 fn merge_enhanced(
     devices: &[Device],
     snapshot: &halo_worker::Snapshot,
@@ -340,6 +351,7 @@ fn merge_enhanced(
             device.id.push('#');
             device.id.push_str(&observed.key);
             device.name.clone_from(&observed.name);
+            device.receiver_icon_kind = enhanced_icon_kind(&observed.kind);
             device.battery = observed.level;
             device.reading = observed
                 .level
@@ -493,9 +505,9 @@ mod tests {
         second.id = format!("usb:{SECOND}");
         let now = Instant::now();
         let started = now - Duration::from_secs(5);
-        let make_reading = |instance: &str, key: &str, level: Option<u8>, time: Instant| {
+        let make_reading = |instance: &str, key: &str, kind: &str, level: Option<u8>, time: Instant| {
             let mut reading: halo_worker::Reading = serde_json::from_value(json!({
-                "key": key, "name": key, "kind": "mouse",
+                "key": key, "name": key, "kind": kind,
                 "level": level, "charging": true, "online": true,
                 "vid": 0x0B05, "pid": 0x1ACE, "usb_instance": instance,
                 "fresh": true, "age_ms": 0
@@ -508,9 +520,9 @@ mod tests {
             generation: 2,
             observed: now,
             devices: vec![
-                make_reading(FIRST, "A", Some(0), now),
-                make_reading(FIRST, "B", None, now),
-                make_reading(SECOND, "C", Some(100), started - Duration::from_millis(1)),
+                make_reading(FIRST, "A", "mouse", Some(0), now),
+                make_reading(FIRST, "B", "headset", None, now),
+                make_reading(SECOND, "C", "keyboard", Some(100), started - Duration::from_millis(1)),
             ],
         };
         assert_eq!(worker_receiver(&first.id).unwrap().usb_instance, FIRST);
@@ -519,6 +531,10 @@ mod tests {
         assert_eq!(merged.len(), 3);
         assert_eq!(merged[0].id, format!("{}#A", first.id));
         assert_eq!(merged[0].battery, Some(0));
+        assert_eq!(merged[0].kind, DeviceKind::Receiver24G);
+        assert_eq!(merged[0].icon_kind(), DeviceKind::Mouse);
+        assert_eq!(merged[1].icon_kind(), DeviceKind::Headphones);
+        assert_eq!(merged[2].icon_kind(), DeviceKind::Receiver24G);
         assert_eq!(merged[1].battery, None);
         assert_eq!(merged[1].charging_only, Some((true, now)));
         assert_eq!(merged[2], second);
@@ -532,6 +548,21 @@ mod tests {
         snapshot.devices[1].online = Some(true);
         let only_second = merge_enhanced(&[first], &snapshot, started, now).unwrap();
         assert_eq!(only_second, merged[1..2]);
+    }
+
+    #[test]
+    fn enhanced_icon_maps_only_known_device_types() {
+        for (kind, expected) in [
+            ("mouse", Some(DeviceKind::Mouse)),
+            ("keyboard", Some(DeviceKind::Keyboard)),
+            ("headset", Some(DeviceKind::Headphones)),
+            ("gamepad", Some(DeviceKind::Gamepad)),
+            ("microphone", Some(DeviceKind::Mic)),
+            ("", None),
+            ("unknown", None),
+        ] {
+            assert_eq!(enhanced_icon_kind(kind), expected, "{kind}");
+        }
     }
 
     #[test]

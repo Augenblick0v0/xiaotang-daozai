@@ -208,17 +208,35 @@ fn wireless_receiver_shows_valid_battery_and_falls_back_to_unknown() {
     h.receivers=vec![powered_receiver_fixture()];
     open_page(&mut h);
     assert!(texts(&h).iter().any(|s|s=="72%"));
+    assert!(!texts(&h).iter().any(|s|s=="2.4G"));
     h.app.wireless_focus=Some("usb:test".into());
     h.frame(vec![]);
     let labels=texts(&h);
     for label in ["72%","充电中","2.4G 接收器"] {
         assert!(labels.iter().any(|s|s==label),"缺少 {label}");
     }
+    assert!(!labels.iter().any(|s|s=="2.4G"),"详情有读数时也不应显示角标");
     h.receivers[0]=receiver_fixture();
     h.frame(vec![]);
     let labels=texts(&h);
     assert!(labels.iter().any(|s|s=="2.4G 接收器 · 电量未知"));
+    assert!(labels.iter().any(|s|s=="2.4G"));
     assert!(!labels.iter().any(|s|s=="0%"||s=="72%"));
+}
+
+#[test]
+fn wireless_receiver_zero_percent_is_not_an_unknown_reading() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let mut mouse=powered_receiver_fixture();
+    mouse.receiver_icon_kind=Some(DeviceKind::Mouse);
+    set_level(&mut mouse,0);
+    h.receivers=vec![mouse];
+    open_page(&mut h);
+    let labels=texts(&h);
+    assert!(labels.iter().any(|s|s=="0%"));
+    assert!(!labels.iter().any(|s|s=="2.4G"));
+    assert_eq!(h.app.wireless_devices[0].icon_kind(),DeviceKind::Mouse);
 }
 
 #[test]
