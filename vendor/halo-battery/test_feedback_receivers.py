@@ -326,13 +326,95 @@ class FeedbackReceiversTests(unittest.TestCase):
         self.assertEqual(device.writes, [("feature", request)] * 4)
         self.assertEqual(device.opened, [b"control"])
 
+    def test_in9_nearlink_keeps_a_read_only_handle_and_ignores_transition_zero(self):
+        provider = readers.InphicIn9NearlinkProvider
+        device = FakeDevice((64, 0, 0))
+        opened = []
+        device.open_path = lambda path, *, read_only=False: opened.append((path, read_only))
+        metadata = {
+            "path": b"control", "vendor_id": 0x7768, "product_id": 0x642C,
+            "interface_number": 1, "usage_page": 0xFFB2, "usage": 1,
+            "inphic_in9_report_verified": True,
+        }
+        rows = [dict(metadata, inphic_in9_report_verified=False)]
+        hid = SimpleNamespace(enumerate=lambda *_: rows, device=lambda: device)
+        reader = provider(None)
+        with patch.object(readers, "hid", hid), patch.object(readers.time, "monotonic", return_value=45):
+            self.assertEqual(reader.poll(), [])
+            self.assertEqual(opened, [])
+            rows[0] = metadata
+            self.assertEqual(reader.poll(), [])
+            device.pending.extend([
+                report("06 FA 03 00 00 03 5A 00", 64),
+                report("06 FA 03 00 00 03 00 00", 64),
+                report("06 00 03 00 00 03 64 00", 64),
+            ])
+            status, = reader.poll()
+            self.assertEqual((status.level, status.charging_known), (90, False))
+            self.assertEqual(status.ui_params["daozai_observed"], 45)
+        with patch.object(readers, "hid", hid), patch.object(readers.time, "monotonic", return_value=70):
+            cached, = reader.poll()
+            self.assertEqual(cached.ui_params["daozai_observed"], 45)
+            rows.append(dict(metadata, path=b"duplicate"))
+            self.assertEqual(reader.poll(), [])
+        self.assertEqual(opened, [(b"control", True)])
+        self.assertEqual(device.writes, [])
+        self.assertEqual(device.closed, 1)
+
+    def test_aula_f87_pro_v2d_checks_exact_sonix_identity_and_status_page(self):
+        provider = readers.AulaF87ProV2DProvider
+        status_page = bytearray(report("55 10 18 00", 32))
+        status_page[25] = 82
+        other_page = status_page.copy()
+        other_page[3] = 0x18
+        asleep = status_page.copy()
+        asleep[25] = 0
+        device = FakeDevice((33, 33, 0), [other_page, asleep, status_page])
+        sibling = row(provider, b"sibling", product_string="2.4G Dongle")
+        status, = self.poll(provider, device, sibling, row(provider))
+        self.assertEqual((status.level, status.kind, status.charging_known), (82, "keyboard", False))
+        self.assertEqual(device.opened, [b"control"])
+        self.assertEqual(device.writes, [("output", report("00 AA 10 18 00", 33))])
+
+    def test_v87_pro_v2_uses_the_descriptors_report_id_and_read_battery_command(self):
+        provider = readers.VgnV87ProV2Provider
+        metadata = row(provider, vgn_v87_pro_v2_report_id=9)
+        request = report("09 87 00 00 01", 63) + b"\x6E"
+        device = FakeDevice((64, 64, 0), [
+            request,
+            report("04 87 00 00 01 00 02 61 00", 64),
+            report("09 87 00 00 01 00 02 61 10", 64),
+        ])
+        self.assertEqual(self.poll(provider, device, dict(metadata, vgn_v87_pro_v2_report_id=None)), [])
+        self.assertEqual(self.poll(provider, device, dict(metadata, interface_number=2)), [])
+        self.assertEqual(self.poll(provider, device, metadata, dict(metadata, path=b"duplicate")), [])
+        self.assertEqual(device.opened, [])
+        status, = self.poll(provider, device, metadata)
+        self.assertEqual((status.level, status.kind, status.charging), (97, "keyboard", True))
+        self.assertEqual(device.writes, [("output", request)])
+
+    def test_hecate_g4m_pro_uses_the_vendor_battery_query_and_rejects_error_status(self):
+        provider = readers.HecateG4mProProvider
+        request = report("04 20 00 1A 06", 64)
+        device = FakeDevice((64, 64, 0), [
+            request,
+            report("04 00 00 1A 06 00 00 FF 58", 64),
+            report("04 00 00 1A 06 00 00 00 58", 64),
+        ])
+        self.assertEqual(self.poll(provider, device, row(provider, product_string="HECATE G3M PRO")), [])
+        self.assertEqual(device.opened, [])
+        status, = self.poll(provider, device, row(provider))
+        self.assertEqual((status.level, status.kind, status.charging_known), (88, "mouse", False))
+        self.assertEqual(device.writes, [("output", request)])
+
     def test_new_readers_require_the_report_descriptor_and_unambiguous_collection(self):
         for provider in (readers.IpiQiProProvider, readers.VgnDragonfly3SeProvider,
                          readers.FlydigiApex5Provider,
                          readers.RogDeltaIiProvider, readers.RogCetraSpeedNovaProvider,
                          readers.XiaomiMouse4ProProvider, readers.AtkN9V2UltraProvider,
                          readers.EweadnS9ProProvider, readers.HyperXStingerCoreProvider,
-                         readers.AtkNanoMProvider, readers.MchoseK7UltraProvider):
+                         readers.AtkNanoMProvider, readers.MchoseK7UltraProvider,
+                         readers.AulaF87ProV2DProvider, readers.HecateG4mProProvider):
             with self.subTest(provider=provider.name):
                 device = FakeDevice((0, 0, 0))
                 self.assertEqual(self.poll(provider, device,

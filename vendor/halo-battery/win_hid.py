@@ -206,6 +206,26 @@ class WindowsHid:
                     and (strings["product_string"] or "").strip().casefold() == "mchose k7 ultra"
                     and feature_len in (21, 65) and _report_verified(dll, preparsed, 2, 0x11, feature_len)
                 )
+                inphic_in9_report_verified = (
+                    vid_pid == (0x7768, 0x642C) and interface == 1 and usage == (0xFFB2, 1)
+                    and in_len == 64 and _report_verified(dll, preparsed, 0, 6, 64)
+                )
+                aula_f87_pro_v2d_report_verified = (
+                    vid_pid == (0x0C45, 0xFEFE) and interface == 3 and usage == (0xFF60, 0x0061)
+                    and io_lengths == (33, 33) and _report_pair_verified(dll, preparsed, 0, 33)
+                )
+                hecate_g4m_pro_report_verified = (
+                    vid_pid == (0x320F, 0x7063) and usage == (0xFF1C, 0x0092)
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 4, 64)
+                )
+                vgn_v87_pro_v2_report_id = None
+                if (vid_pid == (0x391D, 0x2A06) and interface == 3 and usage == (0xFF60, 0x0061)
+                        and io_lengths == (64, 64)
+                        and (strings["product_string"] or "").strip().casefold() == "vgn v87pro v2 2.4g dongle"):
+                    report_ids = [report_id for report_id in range(1, 256)
+                                  if _report_pair_verified(dll, preparsed, report_id, 64)]
+                    if len(report_ids) == 1:
+                        vgn_v87_pro_v2_report_id = report_ids[0]
                 atk_nano_m_report_verified = (
                     vid_pid == (0x373B, 0x12E9) and usage in ((0xFF02, 2), (0xFF04, 2))
                     and io_lengths == (17, 17) and _report_pair_verified(dll, preparsed, 0x08, 17)
@@ -238,6 +258,10 @@ class WindowsHid:
                 "hyperx_stinger_core_report_verified": hyperx_stinger_core_report_verified,
                 "vgn_s99_report_verified": vgn_s99_report_verified,
                 "mchose_k7_ultra_report_verified": mchose_k7_ultra_report_verified,
+                "inphic_in9_report_verified": inphic_in9_report_verified,
+                "aula_f87_pro_v2d_report_verified": aula_f87_pro_v2d_report_verified,
+                "hecate_g4m_pro_report_verified": hecate_g4m_pro_report_verified,
+                "vgn_v87_pro_v2_report_id": vgn_v87_pro_v2_report_id,
                 **strings,
             }
         finally:

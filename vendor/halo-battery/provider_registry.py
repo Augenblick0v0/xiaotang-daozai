@@ -96,9 +96,11 @@ from providers.base import DeviceStatus, Provider
 
 from feedback_receivers import (
     AtkN9V2UltraProvider, AtkNanoMProvider, DareuEk87ProProvider, EweadnS9ProProvider,
-    FlydigiApex5Provider, HyperXStingerCoreProvider, IpiQiProProvider, MachenikeL8MaxProvider,
+    AulaF87ProV2DProvider, FlydigiApex5Provider, HecateG4mProProvider, HyperXStingerCoreProvider,
+    InphicIn9NearlinkProvider, IpiQiProProvider, MachenikeL8MaxProvider,
     MchoseK7UltraProvider, RogCetraSpeedNovaProvider,
-    RogDeltaIiProvider, VgnDragonfly3ProProvider, VgnDragonfly3SeProvider, VgnS99Provider, XiaomiMouse4ProProvider,
+    RogDeltaIiProvider, VgnDragonfly3ProProvider, VgnDragonfly3SeProvider, VgnS99Provider,
+    VgnV87ProV2Provider, XiaomiMouse4ProProvider,
 )
 from mchose_a7 import PID as MC_PID, MchoseA7Provider, control_collections, product_name
 from mchose_feedback import MchoseG3V2Provider, MchoseV9Pro2Provider
@@ -307,4 +309,8 @@ PROVIDERS = (
     HyperXStingerCoreProvider,
     VgnS99Provider,
     MchoseK7UltraProvider,
+    InphicIn9NearlinkProvider,
+    AulaF87ProV2DProvider,
+    VgnV87ProV2Provider,
+    HecateG4mProProvider,
 )
