@@ -16,12 +16,12 @@ INTERFACE = re.compile(r"&mi_([0-9a-f]{2})(?:&|#)", re.IGNORECASE)
 HIDP_STATUS_SUCCESS = 0x00110000
 
 
-def _mc_report_verified(dll, preparsed):
+def _report_pair_verified(dll, preparsed, report_id, size):
     # 仅在描述符的预解析数据中初始化输入与输出报告，不与设备交换报告。
     for report_type in (0, 1):
-        report = ctypes.create_string_buffer(64)
-        if (dll.HidP_InitializeReportForID(report_type, 0x4D, preparsed, report, len(report))
-                != HIDP_STATUS_SUCCESS or report[0] != b"\x4d"):
+        report = ctypes.create_string_buffer(size)
+        if (dll.HidP_InitializeReportForID(report_type, report_id, preparsed, report, size)
+                != HIDP_STATUS_SUCCESS or report[0] != bytes((report_id,))):
             return False
     return True
 
@@ -125,7 +125,25 @@ class WindowsHid:
                     and strings["product_string"] == "MCHOSE A7 V3 Ultra+"
                     and (interface, caps.UsagePage, caps.Usage) == (2, 0xFF01, 0x0001)
                     and (caps.InputReportByteLength, caps.OutputReportByteLength) == (64, 64)
-                    and _mc_report_verified(dll, preparsed)
+                    and _report_pair_verified(dll, preparsed, 0x4D, 64)
+                )
+                gm01_report_verified = (
+                    (attributes.vendor, attributes.product) == (0x35D8, 0x0133)
+                    and (caps.UsagePage, caps.Usage) in ((0x000C, 0x0001), (0xFF02, 0x0002))
+                    and (caps.InputReportByteLength, caps.OutputReportByteLength) == (64, 64)
+                    and _report_pair_verified(dll, preparsed, 0x4B, 64)
+                )
+                vt9_air_report_verified = (
+                    (attributes.vendor, attributes.product) == (0x24AE, 0x1200)
+                    and (interface, caps.UsagePage, caps.Usage) == (1, 0xFF00, 0x000E)
+                    and (caps.InputReportByteLength, caps.OutputReportByteLength) == (32, 32)
+                    and _report_pair_verified(dll, preparsed, 0xBA, 32)
+                )
+                atk_nano_report_verified = (
+                    (attributes.vendor, attributes.product) == (0x373B, 0x11FE)
+                    and interface == 1 and (caps.UsagePage, caps.Usage) in ((0xFF02, 2), (0xFF04, 2))
+                    and (caps.InputReportByteLength, caps.OutputReportByteLength) == (17, 17)
+                    and _report_pair_verified(dll, preparsed, 0x08, 17)
                 )
             finally:
                 dll.HidD_FreePreparsedData(preparsed)
@@ -139,6 +157,9 @@ class WindowsHid:
                 "usage": caps.Usage,
                 "bus_type": 1,
                 "mc_report_verified": mc_report_verified,
+                "gm01_report_verified": gm01_report_verified,
+                "vt9_air_report_verified": vt9_air_report_verified,
+                "atk_nano_report_verified": atk_nano_report_verified,
                 **strings,
             }
         finally:
