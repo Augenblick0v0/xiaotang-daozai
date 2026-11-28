@@ -31,5 +31,6 @@
   { "vid": "3554", "pid": "FA09", "name": "CompX 2.4G 键盘接收器", "battery_protocol": "compx-keyboard" },
   { "vid": "3151", "pid": "5045", "name": "新盟 ZERO1 Pro 2.4G 接收器" },
   { "vid": "24AE", "pid": "1417", "name": "雷柏 VT3 MAX 2.4G 接收器" },
-  { "vid": "24AE", "pid": "1466", "name": "雷柏 VT9 V2 2.4G 接收器" }
+  { "vid": "24AE", "pid": "1466", "name": "雷柏 VT9 V2 2.4G 接收器" },
+  { "vid": "3837", "pid": "1001", "name": "迈从 K7 Ultra 2.4G 接收器" }
 ]

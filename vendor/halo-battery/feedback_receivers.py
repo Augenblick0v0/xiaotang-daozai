@@ -4,7 +4,7 @@ import time
 
 import hid
 
-from providers import compx
+from providers import compx, mchose
 from providers.base import DeviceStatus, Provider
 
 
@@ -493,6 +493,45 @@ class VgnS99Provider(_VerifiedReceiverProvider):
             return None
 
         return _read_interrupt_battery(device, b"\x04\x00\x00\x1A\x06" + bytes(59), decode)
+
+
+class MchoseK7UltraProvider(_VerifiedReceiverProvider):
+    # K7 Ultra 的短报告实测；同名 V2 不使用此接收器协议。
+    # https://github.com/duyban23/mchose-battery
+    name = "mchose_k7_ultra"
+    device_name = "迈从 K7 Ultra"
+    kind = "mouse"
+    receiver = (0x3837, 0x1001)
+    usage = (0xFF01, 1)
+    identity_string = ("product_string", "mchose k7 ultra")
+    report_lengths = (None, None, None)
+    report_proof = "mchose_k7_ultra_report_verified"
+
+    def read_battery(self, device):
+        size = device.get_report_lengths()["feature"]
+        if size not in (21, 65):
+            return None
+        request = mchose.make_request(mchose.CMD_STATUS, mchose.SHORT_REPORT, mchose.SHORT_LEN)
+        request = request.ljust(size, b"\0")
+        previous = None
+        for _ in range(6):
+            if device.send_feature_report(request) != size:
+                return None
+            time.sleep(mchose.ATTEMPT_GAP)
+            reply = bytes(device.get_feature_report(mchose.SHORT_REPORT, size))
+            if not (len(reply) in (21, 65) and reply.startswith(b"\x11\xF9\xC8\xC7")):
+                previous = None
+                continue
+            reading = mchose.parse_status(reply)
+            if reading is None or reading[2] == 0:
+                previous = None
+                continue
+            signature = reply[2:13]
+            if signature == previous:
+                level, charge, _, _ = reading
+                return level, charge == 1 if charge in (0, 1) else None
+            previous = signature
+        return None
 
 
 class DareuEk87ProProvider(_VerifiedReceiverProvider):
