@@ -275,6 +275,17 @@ fn source_ready(source: &Value) -> bool {
 
 pub(super) const SCRIPT_TIMEOUT: &str = "插件计算超时";
 
+#[derive(Debug)]
+pub(super) struct ScriptTimeout;
+
+impl std::fmt::Display for ScriptTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(SCRIPT_TIMEOUT)
+    }
+}
+
+impl std::error::Error for ScriptTimeout {}
+
 pub(super) fn run_script(
     source: &[u8],
     entry: &str,
@@ -340,7 +351,7 @@ pub(super) fn run_script(
         };
         match execute() {
             Ok(raw) => Ok(raw),
-            Err(_) if timed_out.get() => Err(fail(SCRIPT_TIMEOUT)),
+            Err(_) if timed_out.get() => Err(Box::new(ScriptTimeout)),
             Err(Error::Exception) => {
                 let thrown = c.catch();
                 let detail = thrown

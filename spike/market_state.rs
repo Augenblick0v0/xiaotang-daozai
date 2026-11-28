@@ -495,7 +495,7 @@ impl LocalPlugins {
                 let version = catalog.is_official().then_some(entry.version);
                 let mut record = record;
                 record.presentation = entry.presentation.filter(|_| official);
-                let result = prepare_record(record, package).map_err(|error| error.to_string());
+                let result = prepare_record(record, package).map_err(market_prepare_error);
                 (version, result)
             }),
         });
@@ -664,6 +664,36 @@ impl OfficialMarket {
         }
         synced
     }
+}
+
+fn market_prepare_error(error: Box<dyn std::error::Error>) -> String {
+    if error.is::<devtools::ScriptTimeout>() {
+        crate::tr!("插件脚本检查超时。请重试。若仍失败，请反馈插件名称和版本。", "Plugin script validation timed out. Try again. If it persists, report the plugin name and version.").into()
+    } else {
+        error.to_string()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn market_install_explains_real_script_timeout_without_masking_other_errors() {
+    let run = |source: &str| {
+        devtools::run_script(
+            source.as_bytes(), "main.js", "{}".into(),
+            "JSON.stringify(refresh(__input))", &mut Vec::new(),
+        )
+    };
+    let timeout = run("function refresh() { while (true) {} }").unwrap_err();
+    assert!(timeout.is::<devtools::ScriptTimeout>());
+    assert_eq!(
+        market_prepare_error(timeout),
+        "插件脚本检查超时。请重试。若仍失败，请反馈插件名称和版本。"
+    );
+
+    let unrelated = run("function refresh() { throw new Error('interrupted'); }").unwrap_err();
+    assert!(!unrelated.is::<devtools::ScriptTimeout>());
+    assert!(market_prepare_error(unrelated).contains("main.js"));
+    assert_eq!(market_prepare_error(fail("插件 ZIP 格式无效")), "插件 ZIP 格式无效");
 }
 
 fn prepare_record(mut record: Record, package: Package) -> Result<Record> {
