@@ -260,6 +260,13 @@ const SOLAR_TERMS: [&str; 24] = [
     "小暑", "大暑", "立秋", "处暑", "白露", "秋分", "寒露", "霜降", "立冬", "小雪", "大雪", "冬至",
 ];
 
+const SOLAR_TERMS_EN: [&str; 24] = [
+    "Minor Cold", "Major Cold", "Start of Spring", "Rain Water", "Insects Awaken", "Spring Equinox",
+    "Clear and Bright", "Grain Rain", "Start of Summer", "Grain Buds", "Grain in Ear", "Summer Solstice",
+    "Minor Heat", "Major Heat", "Start of Autumn", "End of Heat", "White Dew", "Autumn Equinox",
+    "Cold Dew", "First Frost", "Start of Winter", "Light Snow", "Heavy Snow", "Winter Solstice",
+];
+
 pub(crate) fn for_date(date: NaiveDate) -> Option<LunarDate> {
     let year = date.year();
     if !(FIRST_YEAR..=LAST_YEAR).contains(&year) {
@@ -280,11 +287,12 @@ pub(crate) fn for_date(date: NaiveDate) -> Option<LunarDate> {
         (date.ordinal0() - first_day, leap_month, lengths)
     };
 
+    let terms_labels = if crate::locale::is_english() { &SOLAR_TERMS_EN } else { &SOLAR_TERMS };
     let first_term = date.month0() as usize * 2;
     let solar_term = (first_term..first_term + 2).find_map(|index| {
         let [tens, units] = [terms[index * 2], terms[index * 2 + 1]];
         let day = u32::from(tens - b'0') * 10 + u32::from(units - b'0');
-        (day == date.day()).then_some(SOLAR_TERMS[index])
+        (day == date.day()).then_some(terms_labels[index])
     });
 
     for (index, &length) in lengths.iter().enumerate() {
@@ -292,12 +300,17 @@ pub(crate) fn for_date(date: NaiveDate) -> Option<LunarDate> {
         if remaining < length {
             let in_leap_month = leap_month > 0 && index == leap_month;
             let month = index - usize::from(leap_month > 0 && index >= leap_month);
-            let label = format!(
-                "{}{}月{}",
-                if in_leap_month { "闰" } else { "" },
-                MONTH_NAMES[month],
-                DAY_NAMES[remaining as usize],
-            );
+            let label = if crate::locale::is_english() {
+                let prefix = if in_leap_month { "Leap " } else { "" };
+                format!("{prefix}{}/{}", month + 1, remaining + 1)
+            } else {
+                format!(
+                    "{}{}月{}",
+                    if in_leap_month { "闰" } else { "" },
+                    MONTH_NAMES[month],
+                    DAY_NAMES[remaining as usize],
+                )
+            };
             return Some(LunarDate { label, solar_term });
         }
         remaining -= length;
@@ -329,6 +342,17 @@ mod tests {
             assert_eq!(lunar.label, label, "{date}");
             assert_eq!(lunar.solar_term, solar_term, "{date}");
         }
+    }
+
+    #[test]
+    fn english_lunar_dates_keep_month_day_and_leap_month() {
+        crate::locale::set(crate::locale::Language::English);
+        let snow = for_date(NaiveDate::from_ymd_opt(2026, 11, 22).unwrap()).unwrap();
+        let leap = for_date(NaiveDate::from_ymd_opt(2025, 7, 25).unwrap()).unwrap();
+        crate::locale::set(crate::locale::Language::Chinese);
+        assert_eq!(snow.label, "10/14");
+        assert_eq!(snow.solar_term, Some("Light Snow"));
+        assert_eq!(leap.label, "Leap 6/1");
     }
 
     #[test]

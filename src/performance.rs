@@ -22,9 +22,9 @@ impl Metric {
     ];
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Cpu => "CPU", Self::Gpu => "GPU", Self::Ram => "内存", Self::Vram => "显存",
-            Self::GpuTemp => "显卡温度", Self::Download => "下载", Self::Upload => "上传",
-            Self::Read => "磁盘读", Self::Write => "磁盘写",
+            Self::Cpu => "CPU", Self::Gpu => "GPU", Self::Ram => crate::tr!("内存", "RAM"), Self::Vram => crate::tr!("显存", "VRAM"),
+            Self::GpuTemp => crate::tr!("显卡温度", "GPU temp"), Self::Download => crate::tr!("下载", "Download"), Self::Upload => crate::tr!("上传", "Upload"),
+            Self::Read => crate::tr!("磁盘读", "Disk read"), Self::Write => crate::tr!("磁盘写", "Disk write"),
         }
     }
     pub(crate) fn bit(self) -> u16 { 1 << self as u16 }
@@ -32,8 +32,8 @@ impl Metric {
         match self {
             Self::Download => Some("↓"),
             Self::Upload => Some("↑"),
-            Self::Read => Some("读"),
-            Self::Write => Some("写"),
+            Self::Read => Some(crate::tr!("读", "R")),
+            Self::Write => Some(crate::tr!("写", "W")),
             _ => None,
         }
     }
@@ -110,23 +110,23 @@ impl BarStyle {
     }
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Gauges => "三联环",
-            Self::Pulse => "CPU 脉冲",
-            Self::Network => "上下行",
-            Self::Dashboard => "综合监测",
-            Self::Custom => "自由搭配",
-            Self::Cores => "核心点阵",
+            Self::Gauges => crate::tr!("三联环", "Usage rings"),
+            Self::Pulse => crate::tr!("CPU 脉冲", "CPU history"),
+            Self::Network => crate::tr!("上下行", "Network rates"),
+            Self::Dashboard => crate::tr!("综合监测", "Dashboard"),
+            Self::Custom => crate::tr!("自由搭配", "Custom"),
+            Self::Cores => crate::tr!("核心点阵", "CPU cores"),
         }
     }
     /// 设置里样式卡片上的一句话概括。
     pub(crate) fn summary(self) -> &'static str {
         match self {
-            Self::Gauges => "CPU、显卡、内存",
-            Self::Pulse => "占用率与负载曲线",
-            Self::Network => "下载与上传速度",
-            Self::Dashboard => "负载、网速与磁盘",
-            Self::Custom => "勾选想看的指标",
-            Self::Cores => "每个逻辑处理器一列灯",
+            Self::Gauges => crate::tr!("CPU、显卡、内存", "CPU, GPU, and RAM"),
+            Self::Pulse => crate::tr!("占用率与负载曲线", "Usage and load history"),
+            Self::Network => crate::tr!("下载与上传速度", "Download and upload"),
+            Self::Dashboard => crate::tr!("负载、网速与磁盘", "CPU, network, and disk"),
+            Self::Custom => crate::tr!("勾选想看的指标", "Selected metrics"),
+            Self::Cores => crate::tr!("每个逻辑处理器一列灯", "A bar per logical CPU"),
         }
     }
     pub(crate) fn parse(key: &str) -> Self {
@@ -160,12 +160,12 @@ impl View {
     }
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Overview => "总览",
+            Self::Overview => crate::tr!("总览", "Overview"),
             Self::Cpu => "CPU",
-            Self::Gpu => "显卡",
-            Self::Memory => "内存",
-            Self::Disk => "磁盘",
-            Self::Network => "网络",
+            Self::Gpu => crate::tr!("显卡", "GPU"),
+            Self::Memory => crate::tr!("内存", "RAM"),
+            Self::Disk => crate::tr!("磁盘", "Disk"),
+            Self::Network => crate::tr!("网络", "Network"),
         }
     }
     /// 旧版的「趋势 / 明细」等未知取值都回到总览。

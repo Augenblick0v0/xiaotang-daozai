@@ -84,7 +84,7 @@ impl App {
         let ready=self.mail_reader_ready(&raw,folder);
         let seen=self.mail_seen(&raw,folder)==Some(true);
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("daozai-mail-reader"),
-            egui::ViewportBuilder::default().with_title("邮件全文 · 岛仔").with_inner_size([700.0,620.0]).with_min_inner_size([500.0,380.0]),|ctx,_|{
+            egui::ViewportBuilder::default().with_title(crate::tr!("邮件全文 · 岛仔", "Email · Daozai")).with_inner_size([700.0,620.0]).with_min_inner_size([500.0,380.0]),|ctx,_|{
             if focus{ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}
             close=ctx.input(|i|i.viewport().close_requested());
             if raw.code.is_some(){ctx.request_repaint_after(std::time::Duration::from_secs(1));}
@@ -92,41 +92,41 @@ impl App {
                 ui.spacing_mut().item_spacing.y=8.0;
                 ui.add(egui::Label::new(egui::RichText::new(&item.subject).size(20.0).strong().color(Color32::WHITE)).wrap());
                 egui::Grid::new("mail-reader-meta").spacing([12.0,5.0]).show(ui,|ui|{
-                    for (label,text) in [("发件人",&item.from),("收件邮箱",&item.account),("时间",&item.time)]{
+                    for (label,text) in [(crate::tr!("发件人", "From"),&item.from),(crate::tr!("收件邮箱", "To"),&item.account),(crate::tr!("时间", "Time"),&item.time)]{
                         ui.label(egui::RichText::new(label).color(Color32::from_gray(160)));
                         ui.label(egui::RichText::new(text).color(Color32::from_gray(220)));ui.end_row();
                     }
                 });
                 ui.horizontal(|ui|{
                     if folder==crate::mail_manage::Folder::Trash{
-                        if ui.add_enabled(ready,egui::Button::new("恢复到收件箱")).clicked(){action=Some(crate::mail_manage::Action::Move{uid:raw.uid});}
+                        if ui.add_enabled(ready,egui::Button::new(crate::tr!("恢复到收件箱", "Restore to inbox"))).clicked(){action=Some(crate::mail_manage::Action::Move{uid:raw.uid});}
                     }else{
-                        if ui.add_enabled(ready,egui::Button::new(if seen{"标为未读"}else{"标为已读"})).clicked(){action=Some(crate::mail_manage::Action::Read{uid:raw.uid,seen:!seen});}
-                        if ui.add_enabled(ready,egui::Button::new("移到回收站")).clicked(){action=Some(crate::mail_manage::Action::Move{uid:raw.uid});}
+                        if ui.add_enabled(ready,egui::Button::new(if seen{crate::tr!("标为未读", "Mark unread")}else{crate::tr!("标为已读", "Mark read")})).clicked(){action=Some(crate::mail_manage::Action::Read{uid:raw.uid,seen:!seen});}
+                        if ui.add_enabled(ready,egui::Button::new(crate::tr!("移到回收站", "Move to trash"))).clicked(){action=Some(crate::mail_manage::Action::Move{uid:raw.uid});}
                     }
                     if !self.mail.manage.message.is_empty(){ui.label(egui::RichText::new(&self.mail.manage.message).size(11.0).color(Color32::from_gray(160)));}
                 });
                 if let Some(event)=&item.meeting {
                     ui.horizontal_wrapped(|ui|{
-                        ui.label(format!("日程 · {} · {}",event.at,event.title));
-                        if ui.button(if self.mail_event_ignored(event){"恢复日程"}else{"忽略日程"}).clicked(){toggle=Some(event.clone());}
+                        ui.label(crate::tr!("日程 · {} · {}", "Event · {} · {}";event.at,event.title));
+                        if ui.button(if self.mail_event_ignored(event){crate::tr!("恢复日程", "Restore event")}else{crate::tr!("忽略日程", "Dismiss event")}).clicked(){toggle=Some(event.clone());}
                     });
                 }
                 if hidden {
-                    ui.label("验证码已隐藏，不代表验证码失效；相关链接也暂时隐藏。");
-                    reveal=ui.button("主动查看验证码与正文 15 秒").clicked();
+                    ui.label(crate::tr!("验证码已隐藏，不代表验证码失效；相关链接也暂时隐藏。", "Verification codes and related links are hidden. Code validity is unchanged."));
+                    reveal=ui.button(crate::tr!("主动查看验证码与正文 15 秒", "Show code and email for 15 seconds")).clicked();
                 }
                 ui.separator();
-                ui.label(egui::RichText::new("鼠标滚轮或拖动右侧滚动条查看全文").size(11.5).color(Color32::from_gray(160)));
+                ui.label(egui::RichText::new(crate::tr!("鼠标滚轮或拖动右侧滚动条查看全文", "Scroll or drag the scrollbar to read the full message")).size(11.5).color(Color32::from_gray(160)));
                 ui.style_mut().spacing.scroll.floating=false;
                 egui::ScrollArea::vertical().id_salt(("mail-reader-body",&item.account,item.uid)).auto_shrink([false,false]).show(ui,|ui|{
                     if body.is_empty(){
-                        ui.label(egui::RichText::new("（这封邮件没有正文）").size(14.0).color(Color32::from_gray(200)));
+                        ui.label(egui::RichText::new(crate::tr!("（这封邮件没有正文）", "(This message has no body)")).size(14.0).color(Color32::from_gray(200)));
                     }else{
                         body_ui(ui,body.as_ref(),14.0);
                     }
                     if !item.links.is_empty(){
-                        ui.add_space(12.0);ui.separator();ui.label(egui::RichText::new("邮件中的链接").strong());
+                        ui.add_space(12.0);ui.separator();ui.label(egui::RichText::new(crate::tr!("邮件中的链接", "Links in this email")).strong());
                         for target in &item.links{
                             if ui.link(&target.label).on_hover_text(&target.url).clicked(){link=Some(target.url.clone());}
                         }

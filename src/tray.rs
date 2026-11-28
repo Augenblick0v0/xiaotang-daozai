@@ -58,9 +58,9 @@ pub struct State {
     pub autostart: bool,
 }
 
-/// 菜单固定中文：启动 / 吉祥物 / 极简 / —— / 设置 / 关于 / 退出。
+/// 菜单顺序由项 ID 确定，显示文案跟随界面语言。
 fn labels() -> [&'static str; 6] {
-    ["开机启动", "吉祥物", "极简刘海", "关于岛仔", "退出", "设置…"]
+    [crate::tr!("开机启动", "Launch at startup"), crate::tr!("吉祥物", "Mascot"), crate::tr!("极简刘海", "Minimal notch"), crate::tr!("关于岛仔", "About Daozai"), crate::tr!("退出", "Quit"), crate::tr!("设置…", "Settings…")]
 }
 
 struct Ctx {
@@ -222,11 +222,12 @@ fn menu_items(menu: HMENU) -> Vec<(String, bool, bool)> {
 }
 
 fn about() {
-    let text = wide(&format!(
-        "岛仔 {}\n\nWindows 桌面灵动岛小助手\n退出请右键托盘图标，选择「退出」。",
-        env!("CARGO_PKG_VERSION")
+    let text = wide(&crate::tr!(
+        "岛仔 {version}\n\nWindows 桌面灵动岛小助手\n退出请右键托盘图标，选择「退出」。",
+        "Daozai {version}\n\nA desktop island for Windows.\nTo quit, right-click the tray icon and select Quit.";
+        version=env!("CARGO_PKG_VERSION")
     ));
-    let title = wide("关于岛仔");
+    let title = wide(crate::tr!("关于岛仔", "About Daozai"));
     unsafe {
         MessageBoxW(
             None,
@@ -621,8 +622,12 @@ mod tests {
     }
 
     #[test]
-    fn labels_are_fixed_chinese() {
+    fn labels_follow_the_interface_language() {
         assert_eq!(labels(), ["开机启动", "吉祥物", "极简刘海", "关于岛仔", "退出", "设置…"]);
+        crate::locale::set(crate::locale::Language::English);
+        let english = labels();
+        crate::locale::set(crate::locale::Language::Chinese);
+        assert_eq!(english, ["Launch at startup", "Mascot", "Minimal notch", "About Daozai", "Quit", "Settings…"]);
     }
 
     #[test]
