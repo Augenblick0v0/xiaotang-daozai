@@ -63,8 +63,7 @@ pub fn readback_delay(last: Option<std::time::Instant>, now: std::time::Instant,
     (elapsed < interval).then(|| interval - elapsed)
 }
 
-/// 读回的画面里必须真的有透明像素（画布四角一定是透明的），否则说明这条路径读不到 alpha，
-/// 不能切到分层窗口（整块画布会变成黑底）。
+/// 检查整帧读回是否保留了透明画布的 alpha。没有透明的边角时由轮廓补算。
 pub fn has_real_alpha(size: [usize; 2], rgba: &[u8]) -> bool {
     let [w, h] = size;
     if w == 0 || h == 0 || rgba.len() != w * h * 4 { return false; }
@@ -250,20 +249,20 @@ impl Layered {
     /// 把一帧（RGBA，已预乘）交给显示窗口。画面没变返回 Ok(false)；
     /// 尺寸与岛仔窗口当前大小不符（读回之后窗口又改了大小）时跳过，等下一帧。
     pub fn present(&mut self, owner: HWND, size: [usize; 2], rgba: &[u8]) -> windows::core::Result<bool> {
-        self.present_inner(owner, size, rgba, None, false)
+        Ok(self.present_readback(owner, size, rgba, None)?.unwrap_or(false))
     }
 
-    pub(crate) fn present_region(&mut self, owner: HWND, region: ReadbackRegion, rgba: &[u8]) -> windows::core::Result<bool> {
-        let size = region.size.map(|axis| axis as usize);
-        self.present_inner(owner, size, rgba, Some(region), false)
+    pub(crate) fn present_readback(&mut self, owner: HWND, size: [usize; 2], rgba: &[u8], region: Option<ReadbackRegion>) -> windows::core::Result<Option<bool>> {
+        self.present_inner(owner, size, rgba, region, false)
     }
 
     /// 外框交接时先亮出原位置的旧画面，再把主 HWND 的画面隐藏。
     pub(crate) fn cover(&mut self, owner:HWND, size:[usize;2], rgba:&[u8])->windows::core::Result<bool> {
-        self.present_inner(owner, size, rgba, None, true)
+        Ok(self.present_inner(owner, size, rgba, None, true)?.unwrap_or(false))
     }
 
-    fn present_inner(&mut self, owner: HWND, size: [usize; 2], rgba: &[u8], region: Option<ReadbackRegion>, cover: bool) -> windows::core::Result<bool> {
+    // None 表示画布尺寸不匹配，需要重取一帧；Some(false) 表示画面已是最新。
+    fn present_inner(&mut self, owner: HWND, size: [usize; 2], rgba: &[u8], region: Option<ReadbackRegion>, cover: bool) -> windows::core::Result<Option<bool>> {
         let (w, h) = (size[0] as i32, size[1] as i32);
         let mut rect = RECT::default();
         unsafe { GetWindowRect(owner, &mut rect)?; }
@@ -271,17 +270,17 @@ impl Layered {
         let origin = if let Some(region) = region {
             if surface != region.surface || (0..2).any(|axis|
                 region.origin[axis].saturating_add(region.size[axis]) > surface[axis]) {
-                return Ok(false);
+                return Ok(None);
             }
             region.origin.map(|axis| axis as i32)
         } else if surface == [w as u32, h as u32] {
             [0, 0]
         } else {
-            return Ok(false);
+            return Ok(None);
         };
-        if rgba.len() != size[0] * size[1] * 4 { return Ok(false); }
+        if rgba.len() != size[0] * size[1] * 4 { return Ok(None); }
         let hash = image_hash(size, rgba);
-        if self.last == Some(hash) && self.origin == origin { return Ok(false); }
+        if self.last == Some(hash) && self.origin == origin { return Ok(Some(false)); }
         if !self.ensure_bitmap(w, h) { return Err(windows::core::Error::from_win32()); }
         unsafe {
             let dst = std::slice::from_raw_parts_mut(self.bits, rgba.len());
@@ -303,7 +302,7 @@ impl Layered {
         self.origin = origin;
         self.last = Some(hash);
         if !cover {self.sync(owner, false);}
-        Ok(true)
+        Ok(Some(true))
     }
 
     /// 背景画布加宽时，旧画面留在原位置，等新尺寸的帧接管。
