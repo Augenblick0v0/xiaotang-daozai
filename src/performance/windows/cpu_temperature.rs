@@ -44,8 +44,23 @@ impl CoreTempReading {
     }
 }
 
+// Prefer the current session, then Core Temp's optional global mapping.
+const MAPPING_NAMES: [PCWSTR; 4] = [
+    w!("Local\\CoreTempMappingObjectEx"),
+    w!("Local\\CoreTempMappingObject"),
+    w!("Global\\CoreTempMappingObjectEx"),
+    w!("Global\\CoreTempMappingObject"),
+];
+
 pub(super) fn read() -> Option<f32> {
-    read_mapping(w!("CoreTempMappingObjectEx"))
+    read_first_temperature(&MAPPING_NAMES, read_mapping)
+}
+
+fn read_first_temperature(
+    names: &[PCWSTR],
+    read: impl FnMut(PCWSTR) -> Option<f32>,
+) -> Option<f32> {
+    names.iter().copied().find_map(read)
 }
 
 fn read_mapping(name: PCWSTR) -> Option<f32> {
@@ -71,6 +86,31 @@ mod tests {
         Foundation::INVALID_HANDLE_VALUE,
         System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, PAGE_READWRITE},
     };
+
+    #[test]
+    fn performance_cpu_temperature_prefers_session_then_global_and_stops_on_valid_data() {
+        let names = MAPPING_NAMES.map(|name| unsafe { name.to_string().unwrap() });
+        assert_eq!(
+            names,
+            [
+                "Local\\CoreTempMappingObjectEx",
+                "Local\\CoreTempMappingObject",
+                "Global\\CoreTempMappingObjectEx",
+                "Global\\CoreTempMappingObject",
+            ]
+        );
+        for available in 0..=MAPPING_NAMES.len() {
+            let mut calls = 0;
+            let temperature = read_first_temperature(&MAPPING_NAMES, |name| {
+                assert_eq!(unsafe { name.to_string().unwrap() }, names[calls]);
+                let available_now = calls == available;
+                calls += 1;
+                available_now.then_some(58.)
+            });
+            assert_eq!(temperature, (available < MAPPING_NAMES.len()).then_some(58.));
+            assert_eq!(calls, (available + 1).min(MAPPING_NAMES.len()));
+        }
+    }
 
     #[test]
     fn performance_cpu_temperature_reads_mapping_and_ignores_invalid_data() {
