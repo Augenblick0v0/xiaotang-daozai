@@ -776,10 +776,10 @@ impl App {
                 }
             }
             BarStyle::Network => {
-                for (i, (arrow, col)) in [("↓", NET), ("↑", secondary(NET))].into_iter().enumerate() {
+                for (i, metric) in Metric::RATE_PAIRS[0].into_iter().enumerate() {
                     let cy = 9.5 + i as f32 * 11.5;
-                    c.centered_text(x - 40., cy, arrow, 11., W::Bold, col, H::Left);
-                    c.centered_text(x + 40., cy, &speed(r.network[i]), 10.5, W::Bold, INK, H::Right);
+                    c.centered_text(x - 40., cy, metric.rate_label().unwrap(), 11., W::Bold, metric_color(metric), H::Left);
+                    c.centered_text(x + 40., cy, &resident_value(metric, r), 10.5, W::Bold, INK, H::Right);
                 }
             }
         }
@@ -1230,12 +1230,12 @@ impl App {
             c.circle(x, y, 2.6, mix(color, Color32::WHITE, 0.3));
         }
     }
-    /// 上下镜像图：上半是主读数（下载 / 读取），下半是次读数（上传 / 写入），共用一个刻度。
-    fn mirror(&self, c: &Card, value: impl Fn(&Reading) -> [Option<f32>; 2] + Copy, max: f32, color: Color32, height: f32) {
+    /// 上下镜像图：第一项画在上半，第二项画在下半，两项共用一个刻度。
+    fn mirror(&self, c: &Card, value: impl Fn(&Reading) -> [Option<f32>; 2] + Copy, max: f32, colors: [Color32; 2], height: f32) {
         let half = height / 2.;
         let mid = VIZ_Y + half;
-        self.plot(c, move |s| value(s)[0], [COL_X, VIZ_Y, COL_W, half - 1.], 60., max, color, 1.3, 0.32, false, true);
-        self.plot(c, move |s| value(s)[1], [COL_X, mid + 1., COL_W, half - 1.], 60., max, secondary(color), 1.1, 0.22, true, true);
+        self.plot(c, move |s| value(s)[0], [COL_X, VIZ_Y, COL_W, half - 1.], 60., max, colors[0], 1.3, 0.32, false, true);
+        self.plot(c, move |s| value(s)[1], [COL_X, mid + 1., COL_W, half - 1.], 60., max, colors[1], 1.1, 0.22, true, true);
         c.seg((COL_X, mid), (RIGHT, mid), 1., GRID);
     }
 
@@ -1412,7 +1412,7 @@ impl App {
         ]);
         let max = self.throughput_scale(|s| s.disk, 1e6);
         self.section(c, VIZ_Y - 7., crate::tr!("读取 ↑   写入 ↓", "Read ↑   Write ↓"), &crate::tr!("刻度 {}", "Scale {}"; speed(Some(max))), FAINT);
-        self.mirror(c, |s| s.disk, max, color, 56.);
+        self.mirror(c, |s| s.disk, max, [color, secondary(color)], 56.);
         let more = r.volumes.len().saturating_sub(3);
         self.section(c, 180., crate::tr!("本地分区", "Local volumes"), &if more > 0 { crate::tr!("另有 {more} 个分区", "{more} more volumes";) } else { String::new() }, FAINT);
         if r.volumes.is_empty() {
@@ -1435,26 +1435,26 @@ impl App {
     }
 
     fn performance_network(&self, c: &Card, r: &Reading, color: Color32) {
-        // 环是对数刻度的速度表（1 KB/s 到 1 GB/s），平常的几十 KB/s 也看得出起伏；中心直接写下载速度。
-        let dial = r.network[0].map(|rate| (rate.max(1e3) / 1e3).log10() / 6. * 100.);
+        // 环是对数刻度的速度表（1 KB/s 到 1 GB/s），中心显示上传速度。
+        let dial = r.network[1].map(|rate| (rate.max(1e3) / 1e3).log10() / 6. * 100.);
         let busy = r
             .link_speed
             .zip(r.network[0].into_iter().chain(r.network[1]).reduce(f32::max))
             .map(|(link, rate)| (rate * 800. / link as f32).min(100.));
-        let (big, unit) = speed_parts(r.network[0]);
-        self.hero(c, "network", dial, &big, &crate::tr!("{unit} 下载", "{unit} download";), color);
+        let (big, unit) = speed_parts(r.network[1]);
+        self.hero(c, "network", dial, &big, &crate::tr!("{unit} 上传", "{unit} upload";), secondary(color));
         self.hero_rows(c, [
-            (crate::tr!("上传", "Upload"), speed(r.network[1]), INK),
+            (crate::tr!("下载", "Download"), speed(r.network[0]), INK),
             (crate::tr!("链路", "Link"), r.link_speed.map_or_else(|| "—".into(), link), INK),
             (crate::tr!("链路占用", "Link usage"), percent(busy), INK),
-            (crate::tr!("一分钟峰值", "Peak (1 min)"), speed(self.peak(|s| s.network[0], 60.)), INK),
+            (crate::tr!("一分钟峰值", "Peak (1 min)"), speed(self.peak(|s| s.network[1], 60.)), INK),
         ]);
         let max = self.throughput_scale(|s| s.network, 64e3);
-        self.section(c, VIZ_Y - 7., crate::tr!("下载 ↑   上传 ↓", "Download ↑   Upload ↓"), &crate::tr!("刻度 {}", "Scale {}"; speed(Some(max))), FAINT);
-        self.mirror(c, |s| s.network, max, color, VIZ_H);
+        self.section(c, VIZ_Y - 7., crate::tr!("上传 ↑   下载 ↓", "Upload ↑   Download ↓"), &crate::tr!("刻度 {}", "Scale {}"; speed(Some(max))), FAINT);
+        self.mirror(c, |s| [s.network[1], s.network[0]], max, [secondary(color), color], VIZ_H);
         self.section(c, LIST_Y, crate::tr!("网卡启用以来", "Since adapter started"), "", FAINT);
         let both = r.net_total.map(|t| t[0] + t[1]);
-        for (i, (label, amount, tint)) in [(crate::tr!("已接收", "Received"), r.net_total.map(|t| t[0]), color), (crate::tr!("已发送", "Sent"), r.net_total.map(|t| t[1]), secondary(color)), (crate::tr!("合计", "Total"), both, FAINT)]
+        for (i, (label, amount, tint)) in [(crate::tr!("已发送", "Sent"), r.net_total.map(|t| t[1]), secondary(color)), (crate::tr!("已接收", "Received"), r.net_total.map(|t| t[0]), color), (crate::tr!("合计", "Total"), both, FAINT)]
             .into_iter()
             .enumerate()
         {
@@ -1635,7 +1635,7 @@ impl App {
                     BarStyle::Cores => crate::tr!("显示处理器占用率，每个逻辑处理器一根柱，按负载升高；核心较多时相邻的合成一根。", "Shows CPU load by logical processor. Systems with many cores group nearby processors into a bar."),
                     BarStyle::Pulse => crate::tr!("显示 CPU 占用率和最近 16 秒的负载曲线。", "Shows CPU usage and the last 16 seconds of load."),
                     BarStyle::Dashboard => crate::tr!("横向并排显示负载曲线、三项占用率、网速和磁盘读写；侧边停靠时同样的内容竖着排。", "Shows load history, usage, network speed, and disk I/O. The side dock stacks the metrics vertically."),
-                    BarStyle::Network => crate::tr!("分别显示物理网卡的下载与上传速度。", "Shows download and upload speeds for the physical network adapter."),
+                    BarStyle::Network => crate::tr!("分别显示物理网卡的上传与下载速度。", "Shows upload and download speeds for the physical network adapter."),
                 };
                 if !hint.is_empty() {
                     crate::extras::settings_hint(ui, hint);
