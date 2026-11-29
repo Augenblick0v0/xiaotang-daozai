@@ -33,6 +33,40 @@ fn no_identity_and_partial_mac_must_not_collapse_devices(){
 }
 
 #[test]
+fn phone_records_stay_out_of_wireless_devices_and_battery_targets() {
+    let now = Instant::now();
+    let mut state = State::default();
+    let mut phones = [
+        endpoint("xiaomi-classic", "AABBCCDDEE01", None),
+        endpoint("xiaomi-ble", "AABBCCDDEE02", None),
+        endpoint("xiaomi-history", "AABBCCDDEE03", None),
+    ];
+    for device in &mut phones {
+        device.name = "Xiaomi 15".into();
+        device.kind = super::super::device_kind(&device.name, false, None);
+    }
+    let mut phone = endpoint("system-phone", "AABBCCDDEE04", Some("phone"));
+    phone.kind = DeviceKind::Phone;
+    let mut alias = endpoint("unnamed-service", "AABBCCDDEE05", Some("phone"));
+    alias.kind = DeviceKind::Other;
+    let mut mouse = endpoint("mouse", "AABBCCDDEE06", None);
+    mouse.kind = DeviceKind::Mouse;
+    let mut unknown = endpoint("unknown", "AABBCCDDEE07", None);
+    unknown.kind = DeviceKind::Other;
+
+    let mut endpoints = Vec::from(phones);
+    endpoints.extend([phone, alias.clone(), mouse.clone(), unknown.clone()]);
+    state.discover(endpoints, now);
+    assert_eq!(state.devices(now).iter().map(|d| d.kind).collect::<Vec<_>>(), [DeviceKind::Mouse, DeviceKind::Other]);
+    assert_eq!(state.targets().len(), 2);
+
+    let later = now + Duration::from_secs(1);
+    state.discover(vec![alias, mouse, unknown], later);
+    assert_eq!(state.devices(later).len(), 2, "手机断开后的历史和同一手机的未知端点仍不显示");
+    assert_eq!(state.targets().len(), 2);
+}
+
+#[test]
 fn fresh_gatt_wins_cached_pnp_and_zero_is_valid(){
     let now=Instant::now();let mut state=State::default();state.discover(vec![endpoint("ble","AABBCCDDEE01",None)],now);
     let t=state.targets().remove(0);
