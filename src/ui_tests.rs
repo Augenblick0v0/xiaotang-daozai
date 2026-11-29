@@ -11875,9 +11875,9 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
         (vec![Metric::Upload], false, 66., 23.),
         (vec![Metric::Write], false, 66., 23.),
         (vec![Metric::Ram, Metric::Upload, Metric::Write], false, 184., 69.),
-        (vec![Metric::GpuTemp, Metric::Download, Metric::Upload, Metric::Read, Metric::Write], false, 200., 69.),
+        (vec![Metric::GpuTemp, Metric::Upload, Metric::Download, Metric::Read, Metric::Write], false, 200., 69.),
         (Metric::ALL.to_vec(), false, 320., 184.),
-        (vec![Metric::Upload, Metric::Download, Metric::CpuTemp], true, 134., 46.),
+        (vec![Metric::Download, Metric::Upload, Metric::CpuTemp], true, 134., 46.),
         (vec![Metric::Upload, Metric::Ram, Metric::Download, Metric::Write, Metric::Cpu], true, 184., 115.),
         (vec![Metric::CpuTemp, Metric::Upload, Metric::Cpu, Metric::Read, Metric::GpuTemp, Metric::Download,
             Metric::Vram, Metric::Write, Metric::Ram, Metric::Gpu], true, 322., 230.),
@@ -12014,6 +12014,56 @@ fn performance_custom_mixed_rates_fill_both_rows_in_preview_and_top_bar() {
         assert!((label.center().x-value.center().x).abs()<2.,"单项上下居中填满一列");
         assert!(position(&h,"↑").is_none());
     }
+}
+
+#[test]
+fn performance_network_presents_upload_first() {
+    use crate::paint::Card;
+    use crate::performance::{BarStyle, Metric, View};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
+    h.app.settings.performance_metrics=Metric::Upload.bit() | Metric::Download.bit();
+    h.app.performance.latest.network=[Some(401.),Some(602.)];
+    h.app.performance.latest.net_total=Some([4001,6002]);
+
+    let y=|output:&egui::FullOutput,label:&str|output.shapes.iter().find_map(|s|match &s.shape {
+        egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect().center().y),
+        _=>None,
+    }).unwrap_or_else(||panic!("缺少标签：{label}"));
+    let raw=||egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(480.,420.))),..Default::default()};
+    for style in [BarStyle::Network,BarStyle::Dashboard,BarStyle::Custom] {
+        h.app.settings.performance_bar=style;
+        for side in [false,true] {
+            let out=h.ctx.run(raw(),|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    let card=Card::new(ui,Pos2::ZERO,ui.max_rect());
+                    if side {
+                        let height=style.side_height(h.app.settings.performance_visible_metrics(),&[]);
+                        h.app.side_performance(&card,32.,height/2.+20.,height);
+                    } else {
+                        h.app.paint_performance_bar(&card,230.);
+                    }
+                });
+            });
+            let (up,down)=if side {("602","401")} else {("602 B/s","401 B/s")};
+            assert!(y(&out,"↑")<y(&out,"↓"),"{style:?} 的上传应在下载上方");
+            assert!((y(&out,"↑")-y(&out,up)).abs()<1.,"上传箭头应配对发送读数");
+            assert!((y(&out,"↓")-y(&out,down)).abs()<1.,"下载箭头应配对接收读数");
+        }
+    }
+
+    h.app.performance.view=Some(View::Network);
+    let out=h.ctx.run(raw(),|ctx|{
+        ctx.animate_bool_with_time(egui::Id::new("performance-depth"),true,0.);
+        egui::CentralPanel::default().show(ctx,|ui|{
+            let card=Card::new(ui,Pos2::ZERO,ui.max_rect()).ghost();
+            h.app.page_performance(&card);
+        });
+    });
+    assert!(y(&out,"B/s 上传")<y(&out,"下载"));
+    assert!(y(&out,"已发送")<y(&out,"已接收"));
+    y(&out,"上传 ↑   下载 ↓");
 }
 
 #[test]

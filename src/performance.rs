@@ -16,10 +16,10 @@ pub(crate) enum Metric {
 impl Metric {
     pub(crate) const ALL: [Self; 10] = [
         Self::Cpu, Self::Gpu, Self::Ram, Self::Vram, Self::GpuTemp, Self::CpuTemp,
-        Self::Download, Self::Upload, Self::Read, Self::Write,
+        Self::Upload, Self::Download, Self::Read, Self::Write,
     ];
     pub(crate) const RATE_PAIRS: [[Self; 2]; 2] = [
-        [Self::Download, Self::Upload],
+        [Self::Upload, Self::Download],
         [Self::Read, Self::Write],
     ];
     pub(crate) fn label(self) -> &'static str {
@@ -137,7 +137,7 @@ impl BarStyle {
         match self {
             Self::Gauges => crate::tr!("CPU、显卡、内存", "CPU, GPU, and RAM"),
             Self::Pulse => crate::tr!("占用率与负载曲线", "Usage and load history"),
-            Self::Network => crate::tr!("下载与上传速度", "Download and upload"),
+            Self::Network => crate::tr!("上传与下载速度", "Upload and download"),
             Self::Dashboard => crate::tr!("负载、网速与磁盘", "CPU, network, and disk"),
             Self::Custom => crate::tr!("自选指标和顺序", "Choose and order metrics"),
             Self::Cores => crate::tr!("每个逻辑处理器一列灯", "A bar per logical CPU"),
