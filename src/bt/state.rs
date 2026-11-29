@@ -120,6 +120,7 @@ impl State {
             for index in matches.into_iter().rev(){
                 let other=self.entries.remove(index);
                 let entry=&mut self.entries[first];entry.aliases.extend(other.aliases);
+                if other.kind==DeviceKind::Phone {entry.kind=DeviceKind::Phone;}
                 for reading in other.readings {merge_reading(&mut entry.readings,reading);}
             }
             let entry=&mut self.entries[first];
@@ -132,16 +133,19 @@ impl State {
             // 同一轮按端点 ID 排序，优先使用首个端点的名称。
             if !entry.seen&&!endpoint.name.trim().is_empty() {entry.name.clone_from(&endpoint.name);}
             entry.aliases.extend(aliases);entry.connected=true;entry.seen=true;entry.last_seen=now;
-            if entry.kind==DeviceKind::Other {entry.kind=endpoint.kind;}
+            if entry.kind==DeviceKind::Other || endpoint.kind==DeviceKind::Phone {entry.kind=endpoint.kind;}
         }
         for entry in &mut self.entries {entry.connected=entry.seen;}
         self.entries.retain(|e|e.connected||now.saturating_duration_since(e.last_seen)<Duration::from_secs(600));
         self.endpoints=endpoints;
     }
+    #[cfg(windows)]
+    pub fn endpoints(&self)->&[Endpoint] { &self.endpoints }
+
     pub fn targets(&self)->Vec<Target> {
         self.endpoints.iter().filter_map(|endpoint|{
             let aliases=endpoint.aliases();let entry=self.entries.iter().find(|e|e.connected&&!e.aliases.is_disjoint(&aliases))?;
-            Some(Target{endpoint:endpoint.clone(),key:entry.key.clone(),session:entry.session})
+            (entry.kind!=DeviceKind::Phone).then(||Target{endpoint:endpoint.clone(),key:entry.key.clone(),session:entry.session})
         }).collect()
     }
     pub fn ingest(&mut self,sample:Sample) {
@@ -149,7 +153,7 @@ impl State {
         if let Some(entry)=self.entries.iter_mut().find(|e|e.key==sample.key&&e.session==sample.session&&e.connected){merge_reading(&mut entry.readings,SourceReading{value:sample.reading,active:true});}
     }
     pub fn devices(&self,now:Instant)->Vec<Device> {
-        let mut devices:Vec<_>=self.entries.iter().map(|e|{
+        let mut devices:Vec<_>=self.entries.iter().filter(|e|e.kind!=DeviceKind::Phone).map(|e|{
             let reading=e.readings.iter().filter(|r|r.active).map(|r|&r.value).max_by_key(|r|{
                 let fresh=now.saturating_duration_since(r.observed)<=FRESH_FOR;
                 (fresh,fresh&&r.source==BatterySource::Gatt,r.observed)
