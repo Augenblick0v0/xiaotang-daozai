@@ -465,7 +465,7 @@ impl App {
                 armed_all == all && at.elapsed() < std::time::Duration::from_secs(5)
             });
             let (hit, inner) = crate::paint::capsule(
-                c, x, 62.0, 48.0, 20.0, ("cap-clear", all),
+                c, x, 62.0, 48.0, 20.0, if all { "cap-clear-all" } else { "cap-clear-current" },
                 if armed { theme::RED.linear_multiply(0.4) } else { Color32::from_white_alpha(12) },
                 Color32::from_white_alpha(24),
             );

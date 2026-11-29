@@ -228,6 +228,7 @@ impl App {
         let active = item.is_active();
         let notice = DownloadNotice::of(item, items, self.settings.download_island_speed);
         let id = item.id.clone();
+        let title = item.source.label().to_string();
         // 先取下来：`download_card_mut` 会可变借用整台 App。
         let now_t = self.t;
         if let Some(alert) = self.download_card_mut(&id) {
@@ -242,7 +243,7 @@ impl App {
             let card = Alert {
                 source: AlertSource::Internal,
                 // 标题给通知列表/系统通知用，岛上的卡片只画文件名与进度。
-                title: item.source.label().to_string(),
+                title,
                 body: notice.detail.clone(),
                 page: DOWNLOAD_PAGE,
                 at: self.t,
