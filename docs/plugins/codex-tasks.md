@@ -25,6 +25,8 @@
 
 ## Windows 桌面共享会话
 
+正式版便携包提供 `daozai-codex-adapter.exe`，按需解压到固定目录。使用应用内更新升级岛仔时，可从同版本便携包替换适配器。
+
 桌面端启动适配器和岛仔连接同一个带认证的本机 App Server。桌面端启动时通过 `CODEX_CLI_PATH` 选择 `daozai-codex-adapter.exe`。适配器和岛仔进程使用相同的 `DAOZAI_CODEX_APP_SERVER_URL` 和 `DAOZAI_CODEX_APP_SERVER_TOKEN_FILE`。前者为 `ws://127.0.0.1:<端口>`，后者为只由当前用户访问的令牌文件绝对路径。桌面端还需设置 `DAOZAI_CODEX_REAL_CLI` 为商店版自带 `codex.exe` 的绝对路径，供 CLI 探测等命令使用。
 
 启用并授权「Codex 任务」后，在岛上点「待处理」查看共享会话的请求。可提交选项或自填答案，以及支持的单次命令、文件操作审批。范围授权的同意和密文问题请在原会话里处理。选择后由岛仔提交至原请求，另一端处理完成也会同步消除待办。桌面端重新连接到同一个 App Server 时，可以恢复该会话。切换 App Server 后可以读取已保存的会话，正在等待审批或答案的轮次仍由原 App Server 持有。
