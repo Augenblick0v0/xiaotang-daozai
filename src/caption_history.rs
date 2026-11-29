@@ -127,6 +127,15 @@ impl History {
         self.rewrite = true;
     }
 
+    pub fn remove_ids(&mut self, ids: &std::collections::HashSet<String>) {
+        let before = self.entries.len();
+        self.entries.retain(|entry| !ids.contains(&entry.id));
+        if self.entries.len() != before {
+            self.pending.clear();
+            self.rewrite = true;
+        }
+    }
+
     pub fn set_cap_bytes(&mut self, cap_bytes: usize) {
         self.cap_bytes = cap_bytes;
         if self.trim() {
@@ -145,29 +154,20 @@ impl History {
                 fs::create_dir_all(parent)?;
             }
         }
-        let file = if self.rewrite {
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&self.path)?
-        } else {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)?
-        };
-        let mut writer = BufWriter::new(file);
         if self.rewrite {
+            let mut body = Vec::new();
             for entry in &self.entries {
-                write_line(&mut writer, entry)?;
+                write_line(&mut body, entry)?;
             }
+            crate::model::atomic_write(&self.path, &body)?;
         } else {
+            let file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+            let mut writer = BufWriter::new(file);
             for entry in &self.pending {
                 write_line(&mut writer, entry)?;
             }
+            writer.flush()?;
         }
-        writer.flush()?;
         self.pending.clear();
         self.rewrite = false;
         Ok(())
@@ -192,13 +192,30 @@ impl History {
 
     pub fn export_srt(&self, out: &Path) -> std::io::Result<()> {
         let mut writer = BufWriter::new(create_export(out)?);
+        let mut previous_end = 0.0_f32;
+        let mut live_session = None;
+        let mut live_offset = 0.0_f32;
         for (index, entry) in self.entries.iter().enumerate() {
+            let mut start = entry.start;
+            let mut end = cue_end(entry);
+            if let Some((session, _)) = entry.id.strip_prefix("live-").and_then(|id| id.split_once('-')) {
+                if live_session != Some(session) {
+                    live_session = Some(session);
+                    live_offset = previous_end;
+                }
+                let observed_duration = end - start;
+                start = (start + live_offset).max(previous_end);
+                end = start + observed_duration;
+            } else {
+                live_session = None;
+            }
+            previous_end = previous_end.max(end);
             writeln!(writer, "{}", index + 1)?;
             writeln!(
                 writer,
                 "{} --> {}",
-                fmt_srt(entry.start),
-                fmt_srt(cue_end(entry))
+                fmt_srt(start),
+                fmt_srt(end)
             )?;
             writeln!(writer, "{}", entry.text)?;
             if !entry.translation.is_empty() {
@@ -458,6 +475,29 @@ mod tests {
             "1\n00:00:01,000 --> 00:00:02,000\none\n一\n\n\
              2\n01:01:01,234 --> 01:01:02,500\ntwo\n\n"
         );
+    }
+
+    #[test]
+    fn live_srt_separates_legacy_cues_and_keeps_observed_gaps() {
+        let source = TempFile::new("live-srt-source", "jsonl");
+        let out = TempFile::new("live-srt-output", "srt");
+        let mut history = History::load(source.path().to_path_buf(), usize::MAX);
+        let mut legacy = entry("live-old-1", "旧字幕");
+        legacy.start = 0.0;
+        legacy.end = 0.0;
+        let mut second = legacy.clone();
+        second.id = "live-old-2".into();
+        let mut observed = entry("live-new-1", "新字幕");
+        observed.start = 2.5;
+        observed.end = 3.5;
+        for cue in [legacy, second, observed] {
+            history.record(cue);
+        }
+        history.export_srt(out.path()).unwrap();
+        let srt = std::fs::read_to_string(out.path()).unwrap();
+        assert!(srt.contains("00:00:00,000 --> 00:00:01,000"));
+        assert!(srt.contains("00:00:01,000 --> 00:00:02,000"));
+        assert!(srt.contains("00:00:04,500 --> 00:00:05,500"));
     }
 
     #[test]

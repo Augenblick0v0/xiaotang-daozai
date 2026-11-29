@@ -54,7 +54,7 @@ pub(crate) struct DownloadNotice {
 }
 
 impl DownloadNotice {
-    fn of(item: &DownloadItem, items: &[DownloadItem]) -> Self {
+    fn of(item: &DownloadItem, items: &[DownloadItem], with_speed: bool) -> Self {
         let others = items
             .iter()
             .filter(|other| other.id != item.id && other.is_active())
@@ -68,7 +68,7 @@ impl DownloadNotice {
         };
         let mut detail = item.size_text();
         if item.is_active() {
-            if item.speed > 0 {
+            if with_speed && item.speed > 0 {
                 detail.push_str(" · ");
                 detail.push_str(&item.speed_text());
             } else if !item.live {
@@ -144,11 +144,11 @@ pub(crate) fn pick_island_download<'a>(items: &'a [DownloadItem], now_ms: i64) -
 }
 
 /// 一条任务能给岛上画什么角标：字节/秒 + 真实百分比；两样都没有就不画。
-pub(crate) fn badge_of(item: &DownloadItem) -> Option<IslandBadge> {
+pub(crate) fn badge_of(item: &DownloadItem, with_speed: bool) -> Option<IslandBadge> {
     if !item.is_active() {
         return None;
     }
-    let rate = if item.speed > 0 { item.speed as f32 / (1024.0 * 1024.0) } else { 0.0 };
+    let rate = if with_speed && item.speed > 0 { item.speed as f32 / (1024.0 * 1024.0) } else { 0.0 };
     // 总量未知就别画环：画个假的 0% 比不画更误导。
     let progress = if item.total > 0 && item.done > 0 { Some(item.percent()) } else { None };
     if rate <= 0.0 && progress.is_none() {
@@ -166,7 +166,7 @@ impl App {
             return;
         }
         let watching = (self.open && self.page == DOWNLOAD_PAGE)
-            || (self.settings_open && self.settings_tab == 16)
+            || (self.settings_open && self.settings_tab == crate::extras::SETTINGS_TAB_DOWNLOAD)
             || self.settings.download_island;
         if !watching {
             return;
@@ -194,32 +194,39 @@ impl App {
     /// 进行中：卡片常驻（每帧把 `at` 顶回当前时刻，永远不过期）；
     /// 完成/失败：停止顶 `at`、只留 6 秒，到点由 `tick_alerts` 正常收走。
     pub(crate) fn download_island_tick(&mut self) {
-        if !self.settings.visible_pages[DOWNLOAD_PAGE] {
-            return;
-        }
-        if !(self.settings.download_island && self.settings.notifications) {
-            // 开关关掉就把卡片撤下来：留一张不再刷新的残影比不显示更糟。
-            if self.notice.as_ref().is_some_and(|a| a.download.is_some()) {
-                self.notice = None;
-            }
-            return;
-        }
+        let enabled = self.settings.visible_pages[DOWNLOAD_PAGE]
+            && self.settings.download_sources[2]
+            && self.settings.download_island
+            && self.settings.notifications;
         let now = crate::download_scan::now_ms();
-        let items: Vec<DownloadItem> = self.download.items().to_vec();
-        // 点过 ✕ 的那条：还在跑就不再自己弹回来；收场后清掉记忆，让「下载完成」还能报一次。
-        if let Some(dismissed) = self.download_dismissed.clone() {
+        let selected = enabled
+            .then(|| pick_island_download(self.download.items(), now))
+            .flatten();
+        // 同一时刻只保留选中的下载卡片。扫描已不再返回的任务不能继续占住通知位。
+        let keep = |alert: &Alert| {
+            alert.download.as_ref().is_none_or(|notice| {
+                selected.is_some_and(|item| item.id == notice.id)
+            })
+        };
+        self.alerts.retain(&keep);
+        if self.notice.as_ref().is_some_and(|alert| !keep(alert)) {
+            self.notice = None;
+        }
+        let Some(item) = selected else {
+            self.download_dismissed = None;
+            return;
+        };
+        let items = self.download.items();
+        if let Some(dismissed) = self.download_dismissed.as_deref() {
             if !items.iter().any(|item| item.id == dismissed && item.is_active()) {
                 self.download_dismissed = None;
             }
         }
-        let Some(item) = pick_island_download(&items, now) else {
-            return;
-        };
         if self.download_dismissed.as_deref() == Some(item.id.as_str()) {
             return;
         }
         let active = item.is_active();
-        let notice = DownloadNotice::of(item, &items);
+        let notice = DownloadNotice::of(item, items, self.settings.download_island_speed);
         let id = item.id.clone();
         // 先取下来：`download_card_mut` 会可变借用整台 App。
         let now_t = self.t;
@@ -269,11 +276,17 @@ impl App {
     ///
     /// 卡片被 ✕ 收起后就是它在显示进度；两者不会同时出现（`badge_quiet` 挡着）。
     pub(crate) fn download_badge(&self) -> Option<IslandBadge> {
-        if !self.settings.visible_pages[DOWNLOAD_PAGE] {
+        if !self.settings.visible_pages[DOWNLOAD_PAGE]
+            || !self.settings.download_sources[2]
+            || !self.settings.download_island
+        {
             return None;
         }
         let items = self.download.items();
-        badge_of(pick_island_download(items, crate::download_scan::now_ms())?)
+        badge_of(
+            pick_island_download(items, crate::download_scan::now_ms())?,
+            self.settings.download_island_speed,
+        )
     }
 
     /// 岛上只画一枚角标：有下载就先报下载，没有才轮到 AI 任务。
@@ -566,7 +579,7 @@ mod tests {
         let live = item("ghost:live", DlState::Downloading, now - 60_000, None);
         let other = item("ghost:other", DlState::Downloading, now - 60_000, None);
         let only = [live.clone()];
-        let notice = DownloadNotice::of(&live, &only);
+        let notice = DownloadNotice::of(&live, &only, true);
         assert_eq!(notice.id, "ghost:live");
         assert_eq!(notice.name, "ghost:live.bin");
         assert!(notice.detail.contains("500 B / 1000 B"), "副行要有大小：{}", notice.detail);
@@ -575,12 +588,12 @@ mod tests {
         assert!(!notice.detail.contains("还有"), "只有一条时不该提别的任务：{}", notice.detail);
         assert!((notice.percent.unwrap() - 0.5).abs() < 0.001);
         let both = [live.clone(), other];
-        let notice = DownloadNotice::of(&live, &both);
+        let notice = DownloadNotice::of(&live, &both, true);
         assert!(notice.detail.contains("还有 1 个在跑"), "多任务要数给用户看：{}", notice.detail);
         // 大小未知时宁可不画环，也不画个假的 0%。
         let mut unknown = live.clone();
         unknown.total = 0;
-        assert!(DownloadNotice::of(&unknown, &[unknown.clone()]).percent.is_none());
+        assert!(DownloadNotice::of(&unknown, &[unknown.clone()], true).percent.is_none());
     }
 
     /// 收场的卡片写「已完成/失败」和时间，不再写速度。
@@ -588,7 +601,7 @@ mod tests {
     fn finished_notice_shows_state_and_time_instead_of_speed() {
         let now = 1_000_000;
         let done = item("ghost:done", DlState::Done, now - 60_000, Some(now - 2_000));
-        let notice = DownloadNotice::of(&done, &[done.clone()]);
+        let notice = DownloadNotice::of(&done, &[done.clone()], true);
         assert!(notice.detail.contains("已完成"), "{}", notice.detail);
         assert!(!notice.detail.contains("/s"), "收场不该再报速度：{}", notice.detail);
         assert!(notice.detail.contains("20:0") || notice.detail.contains(":"), "要有时间：{}", notice.detail);
@@ -602,12 +615,12 @@ mod tests {
         item.total = 400 * 1024 * 1024;
         item.done = 0;
         item.speed = 0;
-        let notice = DownloadNotice::of(&item, std::slice::from_ref(&item));
+        let notice = DownloadNotice::of(&item, std::slice::from_ref(&item), true);
         assert!(notice.percent.is_none(), "0% 不叫进度");
-        assert!(badge_of(&item).is_none(), "没有百分比也没有速度，就别画角标");
+        assert!(badge_of(&item, true).is_none(), "没有百分比也没有速度，就别画角标");
         // 一旦真有增量，就照常给百分比。
         item.done = 100 * 1024 * 1024;
-        let notice = DownloadNotice::of(&item, std::slice::from_ref(&item));
+        let notice = DownloadNotice::of(&item, std::slice::from_ref(&item), true);
         assert!((notice.percent.unwrap() - 0.25).abs() < 0.01);
     }
 

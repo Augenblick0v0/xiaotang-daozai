@@ -85,6 +85,8 @@ pub struct View {
     pub conn: u64,
     /// 本连接里侧车的原始行 id → 历史行 id。
     pub ids: std::collections::HashMap<String, String>,
+    discarded_ids: std::collections::HashSet<String>,
+    recording_id: String,
 }
 
 /// 一次启动需要的参数（从 `Settings` 拷过来，线程里不再碰 UI 状态）。
@@ -122,6 +124,7 @@ pub struct Captions {
     cmd: Option<mpsc::Sender<Cmd>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    retiring: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Default for Captions {
@@ -137,6 +140,7 @@ impl Captions {
             cmd: None,
             stop: Arc::new(AtomicBool::new(false)),
             thread: None,
+            retiring: None,
         }
     }
 
@@ -185,6 +189,7 @@ impl Captions {
     pub fn start(&mut self, cfg: StartConfig) {
         self.stop();
         let shared = self.shared.clone();
+        let previous = self.retiring.take();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
         let (tx, rx) = mpsc::channel::<Cmd>();
@@ -202,12 +207,19 @@ impl Captions {
                 model: cfg.model.clone(),
                 history,
                 session_start,
+                recording_id: chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default().to_string(),
                 ..Default::default()
             };
         }
         let thread = std::thread::Builder::new()
             .name("caption".into())
             .spawn(move || {
+                if let Some(thread) = previous {
+                    let _ = thread.join();
+                }
+                if stop_thread.load(Ordering::SeqCst) {
+                    return;
+                }
                 if cfg.engine == 1 {
                     run_live(shared, stop_thread, rx, cfg);
                 } else {
@@ -227,12 +239,13 @@ impl Captions {
             let _ = tx.send(Cmd::Stop);
         }
         if let Some(thread) = self.thread.take() {
-            // 侧车启动可能要几秒（等模型），这里给它 6 秒收尾，超时就不等了——
-            // 线程自己有 stop 标志，会在下一次检查时退出。
-            let deadline = Instant::now() + Duration::from_secs(6);
-            while !thread.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            self.retiring = Some(thread);
+            // 退场线程可能仍在处理最后一帧，让它持有独立的快照。
+            let view = {
+                let mut current = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut current.view)
+            };
+            self.shared = Arc::new(Mutex::new(Shared { view }));
         }
         self.set(|view| {
             view.status = Status::Off;
@@ -247,18 +260,24 @@ impl Captions {
         self.set(|view| {
             if view.history.is_empty() && !lines.is_empty() {
                 view.lines = lines.iter().rev().take(6).rev().cloned().collect();
+                view.session_start = lines.len();
                 view.history = lines;
             }
         });
     }
 
-    /// 清空本次会话的记录（不动已落盘的历史，那份由页面自己的 History 管）。
-    pub fn clear_history(&mut self) {
-        self.set(|view| {
-            view.history.clear();
-            view.lines.clear();
-            view.partial.clear();
-        });
+    /// 清除当前录制或全部历史，返回要从落盘记录删除的行 ID。
+    pub fn clear_history(&mut self, all: bool) -> std::collections::HashSet<String> {
+        let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let view = &mut shared.view;
+        let start = if all { 0 } else { view.session_start.min(view.history.len()) };
+        let removed: std::collections::HashSet<_> =
+            view.history.drain(start..).map(|line| line.id).collect();
+        view.discarded_ids.extend(removed.iter().cloned());
+        view.session_start = view.history.len();
+        view.lines.clear();
+        view.partial.clear();
+        removed
     }
 
     /// 热切换翻译：不断连接，只换目标语言（侧车按 query 里带的 target 走，
@@ -520,7 +539,8 @@ fn run_live(
     // 还在增长的那半句只有一条：快照每来一次就更新它，不能每来一次就多一行。
     // 会话前缀必须唯一：live-part-1 这种短 id 跨会话会撞车，命中上一场的历史行后
     // 新句会被写到 session_start 之前，岛上永远只看到「正在听…」。
-    let session = format!("{:08x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) as u32);
+    let session = shared.lock().unwrap_or_else(|e| e.into_inner()).view.recording_id.clone();
+    let recording_started = Instant::now();
     let mut open_id: Option<String> = None;
     let mut open_seq = 0usize;
     // 系统字幕的「定稿句」还会继续长：同一句从 "It's not something" 长到
@@ -552,6 +572,7 @@ fn run_live(
                     last_text = text.clone();
                     let sentences = crate::live_captions::split_sentences(&text);
                     let count = sentences.len();
+                    let observed = recording_started.elapsed().as_secs_f32();
                     for (position, sentence) in sentences.into_iter().enumerate() {
                         let last = position + 1 == count;
                         let grew_from_previous = last_final
@@ -584,6 +605,9 @@ fn run_live(
                             })
                             .unwrap_or(false);
                         publish(&shared, |view| {
+                            if view.discarded_ids.contains(&id) {
+                                return;
+                            }
                             // 定稿句到达时，清掉同一文本的半句占位行，否则记录里
                             // 会同时留着「正在识别」和「已定稿」两份一样的字。
                             if sentence.final_ {
@@ -596,7 +620,17 @@ fn run_live(
                             // 先摘掉旧行再追加：同一快照里多句时，半句被原地更新会
                             // 留在旧位置，历史顺序就反了（top/bottom 颠倒）。
                             let existing = view.history.iter().position(|line| line.id == id);
+                            if let Some(index) = existing {
+                                let line = &view.history[index];
+                                if line.done && sentence.final_ && line.text == sentence.text {
+                                    return;
+                                }
+                            }
                             let mut line = existing.map(|index| view.history.remove(index)).unwrap_or_default();
+                            if existing.is_none() {
+                                line.start = observed;
+                            }
+                            line.end = observed.max(line.start + 0.25);
                             line.id = id.clone();
                             if line.text.trim() != sentence.text.trim() {
                                 // 句子还在增长时保留上一版译文，否则每多一个字就
@@ -765,7 +799,6 @@ fn session(
     publish(shared, |view| {
         view.conn += 1;
         view.ids.clear();
-        view.session_start = view.history.len();
     });
     let mut capture = match crate::caption_audio::Capture::start(cfg.source) {
         Ok(capture) => capture,
@@ -937,12 +970,17 @@ fn apply(shared: &Arc<Mutex<Shared>>, text: &str) {
                         continue;
                     }
                     let raw_id = line.id.clone();
+                    let recording_id = &view.recording_id;
+                    let conn = view.conn;
                     let mapped = view
                         .ids
                         .entry(raw_id.clone())
-                        .or_insert_with(|| format!("{}-{raw_id}", view.conn))
+                        .or_insert_with(|| format!("{recording_id}-{conn}-{raw_id}"))
                         .clone();
                     line.id = mapped;
+                    if view.discarded_ids.contains(&line.id) {
+                        continue;
+                    }
                     if let Some(existing) = view.history.iter_mut().find(|old| old.id == line.id) {
                         existing.text = line.text;
                         if !line.translation.trim().is_empty() {
@@ -1404,12 +1442,36 @@ mod tests {
     }
 
     #[test]
+    fn stopping_does_not_wait_for_the_retiring_worker() {
+        let mut captions = Captions::new();
+        let (release, blocked) = mpsc::channel::<()>();
+        captions.thread = Some(std::thread::spawn(move || {
+            let _ = blocked.recv_timeout(Duration::from_secs(2));
+        }));
+        let started = Instant::now();
+        captions.stop();
+        let elapsed = started.elapsed();
+        let _ = release.send(());
+        assert!(elapsed < Duration::from_secs(1), "停止在 UI 线程等待了后台收尾");
+        assert_eq!(captions.view().status, Status::Off);
+    }
+
+    #[test]
     fn seeded_history_shows_before_a_new_session() {
         let mut captions = Captions::new();
         captions.seed_history(vec![sample_line("a", "上一场的一句话。", "")]);
         assert_eq!(captions.view().history.len(), 1);
         assert_eq!(captions.view().lines.len(), 1);
-        captions.clear_history();
+        assert!(captions.clear_history(false).is_empty());
+        assert_eq!(captions.view().history.len(), 1);
+        apply(&captions.shared, r#"{"type":"captions","lines":[{"id":"today","text":"本次字幕。","final":true}]}"#);
+        assert_eq!(captions.view().history.len(), 2);
+        let removed = captions.clear_history(false);
+        assert_eq!(removed.len(), 1);
+        apply(&captions.shared, r#"{"type":"captions","lines":[{"id":"today","text":"本次字幕。","final":true}]}"#);
+        assert_eq!(captions.view().history[0].id, "a");
+        assert_eq!(captions.view().history.len(), 1);
+        captions.clear_history(true);
         assert!(captions.view().history.is_empty());
     }
 }

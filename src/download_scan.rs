@@ -283,7 +283,12 @@ fn normalize(items: &mut Vec<DownloadItem>, cfg: &ScanConfig) {
     if cfg.keep_minutes > 0 {
         let cutoff = cfg.now_ms.saturating_sub(cfg.keep_minutes as i64 * 60_000);
         // 创建时间未知（0）的条目不敢丢，留着。
-        items.retain(|it| it.created_ms <= 0 || it.created_ms >= cutoff);
+        items.retain(|item| {
+            item.is_active()
+                || item.created_ms <= 0
+                || item.created_ms >= cutoff
+                || item.finished_ms.is_some_and(|finished| finished >= cutoff)
+        });
     }
     items.sort_by(|a, b| {
         a.state
@@ -1597,6 +1602,19 @@ mod tests {
         assert_eq!(items[0].id, "t:0");
     }
 
+    #[test]
+    fn download_window_keeps_a_new_completion_and_an_ongoing_transfer() {
+        let now = 10_000_000;
+        let old = now - 240_000;
+        let mut recently_finished = item(DlState::Done, 1, 1, old);
+        recently_finished.finished_ms = Some(now - 500);
+        let mut items = vec![recently_finished, item(DlState::Downloading, 8, 2, old - 1)];
+        normalize(&mut items, &ScanConfig { keep_minutes: 1, now_ms: now, ..Default::default() });
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].state, DlState::Downloading);
+        assert_eq!(items[1].state, DlState::Done);
+    }
+
     /* ---------- 真实数据样本 ---------- */
 
     /// 本机 FDM 库 `downloads.id = 1599` 的 `files` BLOB 原样十六进制（747 字节）。
@@ -1845,7 +1863,7 @@ mod tests {
         let now = now_ms();
         if let Some(pick) = crate::download_ui::pick_island_download(&items, now) {
             println!("岛上会报：{} / {} / {}", pick.id, pick.name, pick.subtitle(true));
-            if let Some(badge) = crate::download_ui::badge_of(pick) {
+            if let Some(badge) = crate::download_ui::badge_of(pick, true) {
                 println!("角标：rate={:.2} MB/s progress={:?}", badge.rate, badge.progress);
             }
         } else {

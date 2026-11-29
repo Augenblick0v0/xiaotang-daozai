@@ -2,6 +2,11 @@ name: 构建 Windows 正式版
 
 on:
   workflow_dispatch:
+    inputs:
+      test_build:
+        description: 构建桌面验收版
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,7 +19,10 @@ jobs:
       - name: 安装 Rust stable
         run: rustup toolchain install stable --profile minimal
       - name: 构建 daozai.exe
-        run: cargo +stable-x86_64-pc-windows-msvc build --locked --release --features sdk-js,sdk-material --bin daozai --target x86_64-pc-windows-msvc
+        shell: pwsh
+        run: |
+          if ('${{ inputs.test_build }}' -eq 'true') { $env:DAOZAI_TEST_BUILD = '1' }
+          cargo +stable-x86_64-pc-windows-msvc build --locked --release --features sdk-js,sdk-material --bin daozai --target x86_64-pc-windows-msvc
       - name: 上传程序
         uses: actions/upload-artifact@v4
         with:
