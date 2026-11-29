@@ -1427,17 +1427,23 @@ pub(crate) fn settings_segmented<T:PartialEq+Copy>(ui:&mut egui::Ui,value:&mut T
                 ui.spacing_mut().item_spacing.x=2.0;
                 for (option,label) in options {
                     let selected=*value==*option;
-                    let text=egui::RichText::new(*label).size(12.0).color(if selected{settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))}else{settings_color(ctx,Color32::from_gray(200),Color32::from_gray(70))});
-                    let button=egui::Button::new(text)
+                    let text_color=if selected{settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))}else{settings_color(ctx,Color32::from_gray(200),Color32::from_gray(70))};
+                    let text=ui.painter().layout_no_wrap((*label).to_owned(),egui::FontId::proportional(12.0),text_color);
+                    let button=egui::Button::new("")
                         .fill(if selected{settings_color(ctx,Color32::from_rgb(72,72,76),Color32::WHITE)}else{Color32::TRANSPARENT})
                         .stroke(egui::Stroke::NONE).corner_radius(6.0);
-                    let width=item_w.max(ctx.fonts(|f|f.layout_no_wrap(label.to_string(),egui::FontId::proportional(12.0),Color32::WHITE).size().x)+20.0);
+                    let width=item_w.max(text.size().x+20.0);
                     // 选中项浮起一点：浅色模式白底加淡阴影，深色模式更亮的底色加阴影。
-                    let clicked=if selected {
+                    let response=if selected {
                         egui::Frame::new().corner_radius(6.0).shadow(egui::Shadow{offset:[0,1],blur:4,spread:0,color:Color32::from_black_alpha(if ui.visuals().dark_mode{90}else{38})})
-                            .show(ui,|ui|ui.add_sized([width,26.0],button)).inner.clicked()
-                    } else {ui.add_sized([width,26.0],button).clicked()};
-                    if clicked && !selected {*value=*option;changed=true;}
+                            .show(ui,|ui|ui.add_sized([width,26.0],button)).inner
+                    } else {ui.add_sized([width,26.0],button)};
+                    response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Button,ui.is_enabled(),selected,*label));
+                    // 混排时数字与汉字的字形高度不同，用可见字形中心对齐控件。
+                    let center=response.rect.center();
+                    let origin=egui::pos2(center.x-text.size().x/2.0,center.y-text.mesh_bounds.center().y);
+                    ui.painter().galley(origin,text,text_color);
+                    if response.clicked() && !selected {*value=*option;changed=true;}
                 }
             });
         });
@@ -1732,7 +1738,9 @@ pub(crate) fn settings_control_row(ui:&mut egui::Ui,title:&str,label_width:f32,c
         // 同一张卡片里的控件左缘对齐：标签列至少 SETTINGS_LABEL_W。
         let (label_rect,_)=ui.allocate_exact_size(egui::vec2(label_width.max(SETTINGS_LABEL_W),30.0),egui::Sense::hover());
         let content=controls(ui);
-        ui.painter().text(egui::pos2(label_rect.left(),content.rect.center().y),egui::Align2::LEFT_CENTER,title,egui::TextStyle::Body.resolve(ui.style()),ui.visuals().text_color());
+        let color=ui.visuals().text_color();
+        let text=ui.painter().layout_no_wrap(title.to_owned(),egui::TextStyle::Body.resolve(ui.style()),color);
+        ui.painter().galley(egui::pos2(label_rect.left(),content.rect.center().y-text.mesh_bounds.center().y),text,color);
         content
     }).inner
 }

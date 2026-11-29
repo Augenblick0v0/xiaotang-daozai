@@ -380,7 +380,7 @@ impl Shell {
             _resource_monitor:daozai::resources::Monitor::start(daozai::model::config_dir().join("diagnostics")),
             resource_at:PollClock::default(),
             #[cfg(windows)]
-            renderer_watch:RendererWatch::default(),
+            renderer_watch:RendererWatch::new(),
             guard_notified:false,
             media_enabled,
             media_fast_until: None,
@@ -1620,10 +1620,34 @@ fn dxgi_memory_usage(adapter:&eframe::wgpu::Adapter)->Option<[usize;2]> {
 /// 兼容渲染（DX12）运行中的检查，见 `graphics::select_display_adapter`。
 #[cfg(windows)]
 #[derive(Default)]
-struct RendererWatch { checked:PollClock, mismatches:u8, done:bool }
+struct RendererWatch {
+    checked:PollClock,
+    startup_monitor:Option<isize>,
+    mismatch:Option<(isize,u8)>,
+    done:bool,
+}
 
 #[cfg(windows)]
 impl RendererWatch {
+    fn new()->Self {
+        Self { startup_monitor: graphics::island_monitor(), ..Self::default() }
+    }
+
+    fn monitor_mismatch(&mut self,island:isize,owns_display:bool,other_adapter:bool)->bool {
+        if owns_display {
+            self.startup_monitor=None;
+        }
+        // 启动时已尝试过该屏幕对应的显卡。如果仍在原屏，保留能工作的渲染器。
+        if owns_display || !other_adapter || self.startup_monitor==Some(island) {
+            self.mismatch=None;
+            return false;
+        }
+        let count=self.mismatch.filter(|(monitor,_)|*monitor==island)
+            .map_or(1,|(_,count)|count.saturating_add(1));
+        self.mismatch=Some((island,count));
+        count>=2
+    }
+
     /// 返回需要重启的原因。每个进程最多触发一次。
     fn check(&mut self,state:&eframe::egui_wgpu::RenderState,guarded:bool)->Option<String> {
         if self.done || !daozai::renderer::compat_dx12() {return None;}
@@ -1637,16 +1661,34 @@ impl RendererWatch {
         }
         if !self.checked.ready(Duration::from_secs(5)) {return None;}
         self.checked=PollClock::now();
-        let moved=graphics::island_monitor().is_some_and(|island|{
-            !graphics::adapter_monitors(&state.adapter).contains(&island)
-                && state.available_adapters.iter().any(|adapter|graphics::adapter_monitors(adapter).contains(&island))
-        });
+        let Some(island)=graphics::island_monitor() else {
+            self.mismatch=None;
+            return None;
+        };
+        let owns_display=graphics::adapter_monitors(&state.adapter).contains(&island);
+        let other_adapter=!owns_display
+            && state.available_adapters.iter().any(|adapter|graphics::adapter_monitors(adapter).contains(&island));
         // 连续两次（约 10 秒）都不一致才重启，避免拖动或插拔屏幕的过程中反复切换。
-        self.mismatches=if moved {self.mismatches+1} else {0};
-        if self.mismatches<2 || !diagnostics::display_adapter_restart_allowed() {return None;}
+        if !self.monitor_mismatch(island,owns_display,other_adapter)
+            || !diagnostics::display_adapter_restart_allowed() {return None;}
         self.done=true;
         Some(format!("岛所在的屏幕改由另一块显卡驱动（当前 {}），重启以换用该显卡",state.adapter.get_info().name))
     }
+}
+
+#[cfg(all(windows,test))]
+#[test]
+fn renderer_watch_retries_only_for_a_stable_display_change() {
+    let mut watch=RendererWatch { startup_monitor:Some(1), ..Default::default() };
+    for _ in 0..2 {
+        assert!(!watch.monitor_mismatch(1,false,true));
+    }
+    assert!(!watch.monitor_mismatch(2,false,true));
+    assert!(!watch.monitor_mismatch(3,false,true));
+    assert!(watch.monitor_mismatch(3,false,true));
+    assert!(!watch.monitor_mismatch(1,true,false));
+    assert!(!watch.monitor_mismatch(1,false,true));
+    assert!(watch.monitor_mismatch(1,false,true));
 }
 
 fn profiling_island()->bool {

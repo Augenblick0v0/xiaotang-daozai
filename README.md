@@ -240,7 +240,7 @@ cargo test --locked --all-targets --features record -- --test-threads=1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
 ```
 
-测试按单线程运行，以隔离使用进程环境变量的数据目录测试。低内存设备可设置 `$env:CARGO_BUILD_JOBS = "1"`。打包需要 NSIS 3，可通过 `-NsisCompiler` 指定 `makensis.exe`。
+测试按单线程运行，以隔离使用进程环境变量的数据目录测试。低内存设备可设置 `$env:CARGO_BUILD_JOBS = "1"`。打包需要 NSIS 3 和 64 位 Python 3.12，可通过 `-NsisCompiler` 指定 `makensis.exe`。
 
 项目结构、界面预览与贡献方式见 [开发指南](CONTRIBUTING.md)。
 
