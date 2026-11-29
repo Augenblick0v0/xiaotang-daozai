@@ -1011,12 +1011,13 @@ impl eframe::App for Shell {
                     }),
                     i.events.iter().any(|e|!matches!(e,egui::Event::Screenshot{..})),
                 ));
-                let changed = shot.as_ref().is_some_and(|(image, region)| {
+                let result = shot.as_ref().and_then(|(image, region)| {
                     let start = Instant::now();
-                    let changed = native.present_readback(image.size, image.as_raw(), *region);
-                    readback_trace = (image.size, start.elapsed(), changed);
-                    changed
+                    let result = native.present_readback(image.size, image.as_raw(), *region);
+                    readback_trace = (image.size, start.elapsed(), result == Some(true));
+                    result
                 });
+                let retry_full = shot.is_some() && result.is_none();
                 let startup_capture=(!self.hidden && native.waiting_for_first_layered_frame())
                     .then(||self.frame_at+Duration::from_secs_f64(1.0/60.0));
                 // 若首张截图没产生回调，也继续尝试，直到正常交接或走轮廓回退。
@@ -1027,7 +1028,7 @@ impl eframe::App for Shell {
                     self.layered_capture_bounds = egui::Rect::NOTHING;
                 }
                 let interactive=other_input || capture_transition || startup_capture.is_some();
-                if shot.is_none() || changed || interactive {
+                if result != Some(false) || interactive {
                     // 输入结束后，短暂的切换过渡仍需逐帧交付。
                     let now=Instant::now();
                     match daozai::layered::readback_delay(self.readback_at,now,interactive,out.repaint_after) {
@@ -1036,7 +1037,7 @@ impl eframe::App for Shell {
                             let data=if let Some(deadline)=startup_capture {
                                 egui::UserData::new(eframe::InteractiveCapture { deadline, region: None })
                             } else if capture_transition && self.app.render_compat_running {
-                                let region = native.layered_readback_surface().and_then(|surface| {
+                                let region = native.layered_readback_surface().filter(|_| !retry_full).and_then(|surface| {
                                     self.layered_capture_bounds = self.layered_capture_bounds.union(ctx.paint_bounds()).union(out.region);
                                     daozai::layered::readback_region(surface, self.layered_capture_bounds, ctx.pixels_per_point())
                                 });

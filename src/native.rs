@@ -593,6 +593,7 @@ pub struct Window {
 struct ShapeAlpha {
     /// 读回的画面确实没有透明通道，正在用轮廓补 alpha。
     active: bool,
+    resident_pill: Option<eframe::egui::Rect>,
     key: Vec<i32>,
     polygons: Vec<Vec<(f32, f32)>>,
     mask: Option<([usize; 2], Vec<i32>, Vec<u8>)>,
@@ -605,6 +606,19 @@ impl ShapeAlpha {
         if key == self.key { return; }
         self.polygons = shapes.iter().map(|shape| shape.outline().iter().map(|p| (p.x * ppp, p.y * ppp)).collect()).collect();
         self.key = key;
+    }
+
+    fn covers_resident_pill(&self, size: [usize; 2], rgba: &[u8], origin: [u32; 2]) -> bool {
+        let Some(pill) = self.resident_pill else { return true; };
+        // 在稳定岛体的四侧内缩取样，避开圆角和抗锯齿边缘。
+        let inner = pill.shrink2(pill.size().min(eframe::egui::Vec2::splat(8.0)) * 0.25);
+        [inner.left_center(), inner.right_center(), inner.center_top(), inner.center_bottom()]
+            .into_iter().all(|point| {
+                let x = point.x.floor() as isize - origin[0] as isize;
+                let y = point.y.floor() as isize - origin[1] as isize;
+                x >= 0 && y >= 0 && (x as usize) < size[0] && (y as usize) < size[1]
+                    && rgba[(y as usize * size[0] + x as usize) * 4 + 3] != 0
+            })
     }
 
     /// 把读回的画面套上轮廓 alpha，返回交给分层窗口的画面。
@@ -957,25 +971,29 @@ impl Window {
         self.crop.full.map(|rect| [rect.right as u32, rect.bottom as u32])
     }
 
-    /// 交一帧读回的画面（RGBA，已预乘）。返回画面是否变化。
-    /// 首帧看读回的画面有没有真正的透明像素：有就原样交给分层窗口；没有（部分 AMD 显卡的 OpenGL）
-    /// 就按岛体轮廓补算边缘 alpha——普通模式也不再退回逐像素「有或没有」的轮廓裁剪。
     pub fn present_frame(&mut self,size:[usize;2],rgba:&[u8])->bool {
-        self.present_readback(size, rgba, None)
+        self.present_readback(size, rgba, None).unwrap_or(false)
     }
 
-    pub fn present_readback(&mut self, size: [usize; 2], rgba: &[u8], region: Option<eframe::egui_wgpu::capture::ReadbackRegion>) -> bool {
-        if !self.wants_frames(){return false;}
+    /// 交付一帧预乘 RGBA。画面无效时返回 None，请求一张新的整帧。
+    pub fn present_readback(&mut self, size: [usize; 2], rgba: &[u8], region: Option<eframe::egui_wgpu::capture::ReadbackRegion>) -> Option<bool> {
+        if !self.wants_frames() { return Some(false); }
+        if size.contains(&0) || rgba.len() != size[0] * size[1] * 4 { return None; }
         if let Some(region) = region {
             if self.layered_readback_surface() != Some(region.surface) || size != region.size.map(|axis| axis as usize) {
-                return false;
+                return None;
             }
         }
+        let real = region.is_some() || crate::layered::has_real_alpha(size, rgba) && outline_test() != Some(true);
+        if real {
+            if !self.outline.covers_resident_pill(size, rgba, region.map_or([0, 0], |r| r.origin)) {
+                return None;
+            }
+        } else if self.outline.polygons.is_empty() {
+            return None;
+        }
         if matches!(self.layering,Layering::Starting(_) | Layering::Pending) {
-            let real=crate::layered::has_real_alpha(size,rgba) && outline_test()!=Some(true);
-            // 还没收到过岛体轮廓时无从补 alpha，先保持轮廓裁剪，等下一帧。
-            if !real && self.outline.polygons.is_empty() {return false;}
-            if real && !rgba.chunks_exact(4).any(|pixel|pixel[3]!=0) {return false;}
+            if real && !rgba.chunks_exact(4).any(|pixel|pixel[3]!=0) {return None;}
             match crate::layered::Layered::new() {
                 Ok(mut layered)=>{
                     let target = capture::Target { hwnd: layered.display(), name: "岛仔分层显示窗口" };
@@ -989,39 +1007,43 @@ impl Window {
                             glass_diagnostic(if real {"渲染兼容：已切换为分层窗口逐像素透明（边缘抗锯齿）"}
                                 else {"渲染兼容：读回的画面没有透明通道，按岛体轮廓补算边缘透明度（分层窗口，边缘抗锯齿）"});
                             self.layering=Layering::Active(layered);
-                            return true;
+                            return Some(true);
                         }
-                        Ok(false)=>return false,
+                        Ok(false)=>return None,
                         Err(error)=>{
                             layered.detach(self.hwnd);
                             glass_diagnostic(&format!("渲染兼容：首帧无法交给分层窗口，回到轮廓裁剪：{error:?}"));
                             self.layering=Layering::Unavailable;
-                            return false;
+                            return Some(false);
                         }
                     }
                 }
                 Err(error)=>{
                     glass_diagnostic(&format!("渲染兼容：分层显示窗口创建失败：{error:?}"));
-                    self.layering=Layering::Unavailable;return false;
+                    self.layering=Layering::Unavailable;return Some(false);
                 }
             }
         }
         let targets = self.capture_targets();
         let hwnd = self.hwnd;
-        let Layering::Active(layered)=&mut self.layering else {return false};
-        let frame=if self.outline.active {self.outline.apply(size,rgba)} else {rgba};
-        match self.capture_exclusion.render(targets, None, || match region {
-            Some(region) => layered.present_region(hwnd, region, frame),
-            None => layered.present(hwnd, size, frame),
-        }) {
+        let Layering::Active(layered)=&mut self.layering else {return Some(false)};
+        let frame=if real {rgba} else {self.outline.apply(size,rgba)};
+        match self.capture_exclusion.render(targets, None, || layered.present_readback(hwnd, size, frame, region)) {
             // 切到分层窗口后，下一次 update 换回矩形区域（岛仔窗口本身已几乎不可见，只负责命中）。
-            Ok(changed)=>changed,
+            Ok(result)=>{
+                if result.is_some() && self.outline.active == real {
+                    self.outline.active = !real;
+                    glass_diagnostic(if real { "渲染兼容：读回透明通道已恢复" }
+                        else { "渲染兼容：读回透明通道丢失，按岛体轮廓补算边缘透明度" });
+                }
+                result
+            }
             Err(error)=>{
                 glass_diagnostic(&format!("渲染兼容：分层窗口不可用，回到轮廓裁剪：{error:?}"));
                 layered.detach(self.hwnd);
                 self.layering=Layering::Unavailable;
                 self.glass=None;self.region=(i32::MIN,0,0,0);
-                false
+                Some(false)
             }
         }
     }
@@ -1189,6 +1211,10 @@ impl Window {
         // 记下岛体轮廓：读回画面没有透明通道时，分层窗口按它补算边缘 alpha。
         if self.opaque_surface {
             if let Some(shapes)=glass.filter(|g|!g.is_empty()) {self.outline.set_shapes(shapes,ppp);}
+            self.outline.resident_pill = match resident_clip.and_then(|shapes| shapes.first()) {
+                Some(crate::app::GlassShape::Round(rect, _)) => Some(*rect * ppp),
+                _ => None,
+            };
         }
         // 不可靠的透明合成路径按真实轮廓裁剪，避免圆角外侧和透明画布留下黑底。
         let outline_clip=self.opaque_surface && !hold_startup && !matches!(self.layering,Layering::Active(_));
@@ -1436,16 +1462,33 @@ mod tests {
                     surface: [32, 16], origin: [4, 2], size: [20, 12],
                 };
                 let pixels = [0, 0, 0, 255].repeat(20 * 12);
-                assert!(native.present_readback([20, 12], &pixels, Some(region)));
-                assert!(!native.present_readback([20, 12], &pixels, Some(region)));
+                assert_eq!(native.present_readback([20, 12], &pixels, Some(region)), Some(true));
+                assert_eq!(native.present_readback([20, 12], &pixels, Some(region)), Some(false));
                 let stale = eframe::egui_wgpu::capture::ReadbackRegion { surface: [64, 16], ..region };
-                assert!(!native.present_readback([20, 12], &pixels, Some(stale)));
+                assert_eq!(native.present_readback([20, 12], &pixels, Some(stale)), None);
                 let Layering::Active(layered)=&native.layering else {panic!("裁切读回仍使用分层窗口")};
                 let (mut owner, mut display) = (RECT::default(), RECT::default());
                 GetWindowRect(hwnd, &mut owner).unwrap();
                 GetWindowRect(layered.display(), &mut display).unwrap();
                 assert_eq!((display.left - owner.left, display.top - owner.top), (4, 2));
                 assert_eq!((display.right - display.left, display.bottom - display.top), (20, 12));
+
+                // 透明边角仍然有效，右侧和底部却已被截掉。不能用残帧替换上一张画面。
+                native.update((0.0,0.0,32.0,16.0),(3.0,1.0,25.0,13.0),None,None,Some(&shapes),false,1.0,false,false,Some(&shapes));
+                let mut clipped = [0u8; 32 * 16 * 4];
+                for y in 1..8 {
+                    for x in 3..16 { clipped[(y * 32 + x) * 4 + 3] = 255; }
+                }
+                assert_eq!(native.present_readback([32, 16], &clipped, None), None, "完整尺寸的读回也可能只有部分岛体");
+                assert_eq!(native.present_readback([20, 12], &pixels, Some(region)), None, "裁区跨过岛体时重新读整帧");
+                let opaque = [0, 0, 0, 255].repeat(32 * 16);
+                assert!(native.present_frame([32, 16], &opaque));
+                assert!(native.outline.active, "分层接管后丢失 alpha 也应按轮廓补算");
+                assert_eq!(native.outline.frame[(7 * 32 + 23) * 4 + 3], 255);
+                assert_eq!(native.outline.frame[3], 0);
+                let complete = native.outline.frame.clone();
+                assert_eq!(native.present_readback([32, 16], &complete, None), Some(false));
+                assert!(!native.outline.active, "完整的透明帧恢复后重新使用原始 alpha");
             }
             *hit().lock().unwrap_or_else(|e|e.into_inner())=saved;
             let _=DestroyWindow(hwnd);
