@@ -16,6 +16,8 @@ pub(crate) mod halo_component;
 mod halo_worker;
 #[cfg(windows)]
 mod usb_battery;
+#[cfg(all(windows, test))]
+pub(crate) use usb_battery::native_receiver_fixture;
 #[cfg(windows)]
 mod usb_battery_protocols;
 #[cfg(windows)]

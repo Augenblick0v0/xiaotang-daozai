@@ -1,6 +1,6 @@
 //! 独立于 USB 枚举查询电量。每个查询的回包只归入发起查询时的设备记录。
 use super::compat::{builtin_receivers, BatteryProtocol, Package};
-use super::{usb_battery_protocols, BatteryReading, BatterySource, Device, FRESH_FOR};
+use super::{usb_battery_protocols, BatteryReading, BatterySource, Device, DeviceKind, FRESH_FOR};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -48,6 +48,26 @@ impl Drop for ReadSlot {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&self.0);
+    }
+}
+
+/// Only classify protocols that identify a device class. Generic/shared
+/// receiver protocols are not proof of what is paired to the dongle.
+fn native_icon_kind(protocol: BatteryProtocol, id: &str) -> Option<DeviceKind> {
+    use BatteryProtocol::*;
+    match protocol {
+        CompXKeyboard => Some(DeviceKind::Keyboard),
+        InphicIn10 | EndgameXm2we | MouseFeature83 | Vaxee4k | MchoseM7Ultra | MchoseA5ProMax => {
+            Some(DeviceKind::Mouse)
+        }
+        HyperXCloudIiCore | HyperXCloudIiiS | HyperXCloudAlpha2 | SteelSeriesNova7 | SteelSeriesNovaElite => {
+            Some(DeviceKind::Headphones)
+        }
+        CompX => match id.strip_prefix("usb:USB\\")?.split_once('\\')?.0 {
+            "VID_373B&PID_11D9" | "VID_373B&PID_1278" => Some(DeviceKind::Mouse),
+            _ => None,
+        },
+        LogitechHidpp20 => None,
     }
 }
 
@@ -157,6 +177,10 @@ impl Poller {
                     .filter(|reading| now.saturating_duration_since(reading.observed) <= FRESH_FOR)
                     .cloned();
                 device.battery = device.reading.as_ref().map(|reading| reading.percent);
+                device.receiver_icon_kind = device
+                    .reading
+                    .as_ref()
+                    .and_then(|_| native_icon_kind(target.protocol, &device.id));
                 if target.task.is_none() && now >= target.next_read && !blocked(&device.id) {
                     let Some(slot) = ReadSlot::acquire(&device.id) else {
                         continue;
@@ -188,9 +212,31 @@ impl Poller {
             } else {
                 device.battery = None;
                 device.reading = None;
+                device.receiver_icon_kind = None;
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn native_receiver_fixture(hardware: &str, level: u8) -> Device {
+    let now = Instant::now();
+    let id = format!(r"usb:USB\{hardware}\FIXTURE");
+    let mut device = Device {
+        name: builtin_receivers().receiver_name(hardware).unwrap().into(),
+        id: id.clone(),
+        kind: DeviceKind::Receiver24G,
+        ..Device::default()
+    };
+    let mut battery = Poller::new();
+    battery.sync(std::slice::from_ref(&device), None, now, false);
+    let (tx, rx) = mpsc::channel();
+    battery.targets.get_mut(&id).unwrap().task = Some(rx);
+    tx.send(Some(BatteryReading::new(
+        level, BatterySource::UsbReceiver, now, Some(false),
+    ))).unwrap();
+    battery.poll(std::slice::from_mut(&mut device), now, |_| true);
+    device
 }
 
 #[cfg(test)]
@@ -237,6 +283,55 @@ mod tests {
         assert_eq!(devices[0].battery, None);
         battery.sync(&devices, None, now, false);
         assert!(battery.targets.is_empty());
+    }
+
+    #[test]
+    fn native_receiver_icons_follow_valid_readings_and_fall_back_without_them() {
+        use DeviceKind::{Headphones, Keyboard, Mouse, Receiver24G};
+        let now = Instant::now();
+        let mut battery = Poller::new();
+        let mut devices: Vec<_> = [
+            "VID_258A&PID_01BB",
+            "VID_373B&PID_11D9",
+            "VID_373B&PID_1278",
+            "VID_046D&PID_C547",
+            "VID_046D&PID_C548",
+        ].iter().map(|id| Device {
+            id: format!(r"usb:USB\{id}\FIXTURE"),
+            kind: Receiver24G,
+            ..Default::default()
+        }).collect();
+        // Resolve the real host catalog, then pass results through Poller::poll,
+        // the same dispatch that feeds list, detail, and resident rendering.
+        battery.sync(&devices, None, now, false);
+        for (device, level) in devices.iter().zip([Some(50), Some(95), Some(0), Some(63), None]) {
+            if let Some(level) = level {
+                let (tx, rx) = mpsc::channel();
+                battery.targets.get_mut(&device.id).unwrap().task = Some(rx);
+                tx.send(Some(BatteryReading::new(level, BatterySource::UsbReceiver, now, Some(level == 50)))).unwrap();
+            } else {
+                assert!(!battery.targets.contains_key(&device.id));
+            }
+        }
+        battery.poll(&mut devices, now, |_| true);
+        for (device, (level, icon)) in devices.iter().zip([
+            (Some(50), Keyboard),
+            (Some(95), Mouse),
+            (Some(0), Mouse),
+            (Some(63), Receiver24G),
+            (None, Receiver24G),
+        ]) {
+            assert_eq!(device.kind, Receiver24G);
+            assert_eq!(device.battery, level);
+            assert_eq!(device.icon_kind(), icon, "{}", device.id);
+        }
+        assert_eq!(devices[0].reading.as_ref().unwrap().charging, Some(true));
+
+        battery.poll(&mut devices, now + FRESH_FOR + Duration::from_secs(1), |_| true);
+        assert!(devices.iter().all(|d| d.battery.is_none() && d.icon_kind() == Receiver24G));
+
+        assert_eq!(native_icon_kind(BatteryProtocol::HyperXCloudIiiS, ""), Some(Headphones));
+        assert_eq!(native_icon_kind(BatteryProtocol::CompX, r"usb:USB\VID_FFFF&PID_0001\FIXTURE"), None);
     }
 
     #[test]

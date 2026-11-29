@@ -225,6 +225,35 @@ fn wireless_receiver_shows_valid_battery_and_falls_back_to_unknown() {
 }
 
 #[test]
+#[cfg(windows)]
+fn wireless_native_receiver_readings_reach_list_detail_and_resident() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (id, level, icon) in [
+        ("VID_258A&PID_01BB", 50, DeviceKind::Keyboard),
+        ("VID_373B&PID_11D9", 95, DeviceKind::Mouse),
+    ] {
+        let mut h=H::new();
+        h.app.settings.bluetooth_battery_notifications=false;
+        let receiver=crate::bt::native_receiver_fixture(id,level);
+        let label=format!("{level}%");
+        // Two devices force the real list mode; a single device opens detail directly.
+        let other=if id=="VID_258A&PID_01BB" {"VID_373B&PID_11D9"} else {"VID_258A&PID_01BB"};
+        h.receivers=vec![receiver.clone(),crate::bt::native_receiver_fixture(other,76)];
+        open_page(&mut h);
+        assert!(texts(&h).contains(&label));
+        assert!(!texts(&h).iter().any(|s|s=="2.4G"));
+        assert_eq!(h.app.wireless_devices[0].icon_kind(),icon);
+        let tile=h.ctx.read_response(egui::Id::new(("card",true,("wireless-device",receiver.id.as_str())))).unwrap();
+        h.click(tile.rect.center());
+        h.frame(vec![]);
+        assert_eq!(h.app.wireless_focus.as_deref(),Some(receiver.id.as_str()));
+        assert!(texts(&h).contains(&label));
+        assert!(!texts(&h).iter().any(|s|s=="2.4G"));
+        assert_eq!(h.app.wireless_resident().iter().find(|d|d.id==receiver.id).unwrap().icon_kind(),icon);
+    }
+}
+
+#[test]
 fn wireless_receiver_zero_percent_is_not_an_unknown_reading() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
