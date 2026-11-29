@@ -66,14 +66,17 @@ fn airpods_pnp_model(instance:&str)->Option<u16> {
 
 const BLUETOOTH_VENDOR:&str="System.DeviceInterface.Bluetooth.VendorId";
 const BLUETOOTH_PRODUCT:&str="System.DeviceInterface.Bluetooth.ProductId";
+const BLUETOOTH_MAJOR_CLASS:&str="System.Devices.Aep.Bluetooth.Cod.Major";
+const BLUETOOTH_LE_CATEGORY:&str="System.Devices.Aep.Bluetooth.Le.Appearance.Category";
+
+fn uint16_property(info:&DeviceInformation,name:&str)->Option<u16> {
+    info.Properties().ok()?.Lookup(&HSTRING::from(name)).ok()?.cast::<IPropertyValue>().ok()?.GetUInt16().ok()
+}
 
 fn airpods_model(info:&DeviceInformation,address:Option<&str>,nodes:&[PnpNode])->Option<u16> {
-    let prop=|name| {
-        info.Properties().ok()?.Lookup(&HSTRING::from(name)).ok()?.cast::<IPropertyValue>().ok()?.GetUInt16().ok()
-    };
-    match prop(BLUETOOTH_VENDOR) {
+    match uint16_property(info,BLUETOOTH_VENDOR) {
         Some(airpods::APPLE_COMPANY_ID) => {
-            if let Some(model)=prop(BLUETOOTH_PRODUCT).filter(|model|*model!=0) {
+            if let Some(model)=uint16_property(info,BLUETOOTH_PRODUCT).filter(|model|*model!=0) {
                 return airpods::supports_model(model).then_some(model);
             }
         }
@@ -86,14 +89,15 @@ fn airpods_model(info:&DeviceInformation,address:Option<&str>,nodes:&[PnpNode])-
     models.all(|other|other==model).then_some(model)
 }
 
-fn discover(previous:&[Target],nodes:&[PnpNode],stop:&AtomicBool,enhanced:bool)->Option<Vec<Endpoint>> {
+fn discover(previous:&[Endpoint],nodes:&[PnpNode],stop:&AtomicBool,enhanced:bool)->Option<Vec<Endpoint>> {
     let selectors=[(false,BluetoothDevice::GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus::Connected).ok()?),
         (true,BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus::Connected).ok()?)];
     let mut found=vec![];
-    let properties=enhanced.then(||IIterable::<HSTRING>::try_from(vec![
-        HSTRING::from(BLUETOOTH_VENDOR),HSTRING::from(BLUETOOTH_PRODUCT),
-    ]).ok()).flatten();
     for (ble,selector) in selectors {
+        let category=if ble {BLUETOOTH_LE_CATEGORY} else {BLUETOOTH_MAJOR_CLASS};
+        let mut properties=vec![HSTRING::from(category)];
+        if enhanced {properties.extend([HSTRING::from(BLUETOOTH_VENDOR),HSTRING::from(BLUETOOTH_PRODUCT)]);}
+        let properties=IIterable::<HSTRING>::try_from(properties).ok();
         let selector=HSTRING::from(format!("({selector}) AND System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True"));
         // 任何一个传输枚举失败，都不把不完整快照当作设备断开。
         let infos=properties.as_ref().and_then(|properties| {
@@ -103,13 +107,14 @@ fn discover(previous:&[Target],nodes:&[PnpNode],stop:&AtomicBool,enhanced:bool)-
             let Ok(info)=infos.GetAt(index) else {continue};
             let Ok(id)=info.Id() else {continue};
             let native_id=id.to_string();
-            let cached=previous.iter().find(|t|t.endpoint.id==native_id);
+            let cached=previous.iter().find(|endpoint|endpoint.id==native_id);
             let name=info.Name().ok().map(|s|s.to_string()).filter(|s|!s.trim().is_empty())
-                .or_else(||cached.map(|t|t.endpoint.name.clone()));
+                .or_else(||cached.map(|endpoint|endpoint.name.clone()));
             let Some(name)=name else {continue};
             let paired=enhanced&&info.Pairing().and_then(|p|p.IsPaired()).unwrap_or(false);
-            let (address,kind,address_type)=if let Some(old)=cached.filter(|t|t.endpoint.address.is_some()&&(!ble||!paired||t.endpoint.paired_address_type.is_some())) {
-                (old.endpoint.address.clone(),old.endpoint.kind,if ble {old.endpoint.paired_address_type} else {Some(BluetoothAddressType::Public)})
+            let (address,kind,address_type)=if let Some(old)=cached.filter(|endpoint|endpoint.address.is_some()&&(!ble||!paired||endpoint.paired_address_type.is_some())) {
+                let kind=if old.kind==DeviceKind::Other {device_kind(&name,!ble,None)} else {old.kind};
+                (old.address.clone(),kind,if ble {old.paired_address_type} else {Some(BluetoothAddressType::Public)})
             }else{
                 let (address,class,address_type)=if ble {
                     if let Some(device)=wait(BluetoothLEDevice::FromIdAsync(&id),stop){
@@ -121,6 +126,7 @@ fn discover(previous:&[Target],nodes:&[PnpNode],stop:&AtomicBool,enhanced:bool)-
                 let address=address.and_then(|a|normalize_address(&format!("{a:012X}"))).or_else(||normalize_address(native_id.rsplit('-').next().unwrap_or_default()));
                 (address,device_kind(&name,!ble,class),address_type)
             };
+            let kind=if uint16_property(&info,category)==Some(if ble {1} else {2}) {DeviceKind::Phone} else {kind};
             let container=address.as_ref().and_then(|a|nodes.iter().find(|n|&n.address==a&&n.container.is_some())).and_then(|n|n.container.clone());
             let airpods_model=if paired {airpods_model(&info,address.as_deref(),nodes)} else {None};
             found.push(Endpoint{id:native_id,address,container,name,kind,ble,airpods_model,paired_address_type:address_type.filter(|_|paired)});
@@ -225,7 +231,7 @@ pub(super) fn run(tx:SyncSender<Vec<super::Device>>,stop:Arc<AtomicBool>,store:c
         let mut fresh_nodes=if due {pnp_nodes()}else{None};
         if let Some(found)=&fresh_nodes {nodes=found.clone();}
         let enhanced=airpods_enabled();
-        if let Some(found)=discover(&state.targets(),&nodes,&stop,enhanced){
+        if let Some(found)=discover(state.endpoints(),&nodes,&stop,enhanced){
             state.discover(found,now);let targets=state.targets();
             let ids:Vec<_>=targets.iter().map(|t|(t.endpoint.id.clone(),t.session)).collect();
             if schedule.begin_read(now,ids) {
