@@ -1244,12 +1244,15 @@ impl App {
         let user = r.cpu.zip(r.cpu_kernel).map(|(all, kernel)| (all - kernel).max(0.));
         let temperature_row = self.settings.performance_temperature
             .then(|| (crate::tr!("温度", "Temperature"), temperature(r.cpu_temp), temperature_color(r.cpu_temp)));
-        self.hero_rows(c, temperature_row.into_iter().chain([
+        let power_row = r.cpu_watts.map(|w| (crate::tr!("封装功耗", "Package power"), format!("{w:.1} W"), INK));
+        self.hero_rows(c, temperature_row.into_iter().chain(power_row).chain([
             (crate::tr!("频率", "Clock"), r.cpu_mhz.map_or_else(|| "—".into(), |m| format!("{:.2} GHz", m / 1000.)), INK),
             (crate::tr!("用户态", "User"), percent(user), INK),
             (crate::tr!("内核态", "Kernel"), percent(r.cpu_kernel), INK),
-            (crate::tr!("一分钟峰值", "Peak (1 min)"), percent(self.peak(|s| s.cpu, 60.)), INK),
-        ]));
+        ]).chain(r.cpu_watts.is_none().then(||
+            (crate::tr!("一分钟峰值", "Peak (1 min)"), percent(self.peak(|s| s.cpu, 60.)), INK)
+        )));
+
         let user_peak = self.peak(|s| s.cpu, 60.).map(|p| crate::tr!("峰值 {p:.0}%", "Peak {p:.0}%";)).unwrap_or_default();
         self.section(c, VIZ_Y - 7., crate::tr!("最近一分钟", "Last minute"), &user_peak, FAINT);
         self.trend(c, |s| s.cpu, 100., color, [COL_X, VIZ_Y, COL_W, 56.]);
@@ -1267,7 +1270,8 @@ impl App {
         self.hero(c, "gpu", r.gpu, &percent(r.gpu), crate::tr!("占用", "Usage"), color);
         let temperature_row = self.settings.performance_temperature
             .then(|| (crate::tr!("温度", "Temperature"), temperature(r.gpu_temp), temperature_color(r.gpu_temp)));
-        self.hero_rows(c, temperature_row.into_iter().chain([
+        let power_row = r.gpu_watts.map(|w| (crate::tr!("显卡功耗", "GPU power"), format!("{w:.1} W"), INK));
+        self.hero_rows(c, temperature_row.into_iter().chain(power_row).chain([
             (crate::tr!("专用显存", "Dedicated GPU memory"), r.video_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
             (crate::tr!("共享显存", "Shared GPU memory"), r.shared_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
             (crate::tr!("一分钟峰值", "Peak (1 min)"), percent(self.peak(|s| s.gpu, 60.)), INK),

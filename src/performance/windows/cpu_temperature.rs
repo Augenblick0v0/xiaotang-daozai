@@ -63,6 +63,50 @@ fn read_first_temperature(
     names.iter().copied().find_map(read)
 }
 
+#[repr(C)]
+struct CoreTempPowerReading {
+    // The original 2688-byte prefix ends with the two extended flags in its padding.
+    _prefix: [u32; 671],
+    _fahrenheit: u8,
+    _delta_to_tj_max: u8,
+    _tdp_supported: u8,
+    power_supported: u8,
+    version: u32,
+    _tdp: [u32; 128],
+    watts: [f32; 128],
+}
+
+fn valid_package_watts(version: u32, supported: u8, cpus: u32, watts: &[f32]) -> Option<f32> {
+    if version < 2 || supported != 1 || cpus == 0 { return None; }
+    watts.get(..cpus as usize)?.iter().try_fold(0., |sum, &w| {
+        valid_watts(w).map(|w| sum + w)
+    })
+}
+
+pub(super) fn valid_watts(w: f32) -> Option<f32> {
+    (w > 0. && w <= 2000.).then_some(w)
+}
+
+pub(super) fn read_power() -> Option<f32> {
+    [MAPPING_NAMES[0], MAPPING_NAMES[2]].into_iter().find_map(read_power_mapping)
+}
+
+fn read_power_mapping(name: PCWSTR) -> Option<f32> {
+    unsafe {
+        let mapping = OpenFileMappingW(FILE_MAP_READ.0, false, name).ok()?;
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, size_of::<CoreTempPowerReading>());
+        let _ = CloseHandle(mapping);
+        if view.Value.is_null() { return None; }
+        let data = view.Value.cast::<CoreTempPowerReading>();
+        let cpus = std::ptr::addr_of!((*view.Value.cast::<CoreTempReading>()).cpu_count).read_volatile();
+        let version = std::ptr::addr_of!((*data).version).read_volatile();
+        let supported = std::ptr::addr_of!((*data).power_supported).read_volatile();
+        let watts = std::ptr::addr_of!((*data).watts).read_volatile();
+        let _ = UnmapViewOfFile(view);
+        valid_package_watts(version, supported, cpus, &watts)
+    }
+}
+
 fn read_mapping(name: PCWSTR) -> Option<f32> {
     // 每次采样只持有当次映射，采样完即释放。
     unsafe {
@@ -110,6 +154,39 @@ mod tests {
             assert_eq!(temperature, (available < MAPPING_NAMES.len()).then_some(58.));
             assert_eq!(calls, (available + 1).min(MAPPING_NAMES.len()));
         }
+    }
+
+    #[test]
+    fn performance_cpu_power_validates_sdk_fields_and_socket_readings() {
+        assert_eq!(std::mem::offset_of!(CoreTempPowerReading, power_supported), 2687);
+        assert_eq!(std::mem::offset_of!(CoreTempPowerReading, version), 2688);
+        assert_eq!(std::mem::offset_of!(CoreTempPowerReading, watts), 3204);
+        assert_eq!(valid_package_watts(2, 1, 2, &[22.5, 61.0]), Some(83.5));
+        assert_eq!(valid_package_watts(1, 1, 1, &[22.5]), None);
+        assert_eq!(valid_package_watts(2, 0, 1, &[22.5]), None);
+        assert_eq!(valid_package_watts(2, 1, 2, &[22.5, f32::NAN]), None);
+        assert_eq!(valid_package_watts(2, 1, 3, &[22.5]), None);
+    }
+
+    #[test]
+    fn performance_cpu_power_reads_an_extended_mapping_only_when_flagged() {
+        let name = w!("Local\\Daozai.Performance.CpuPower.Test");
+        let bytes = size_of::<CoreTempPowerReading>();
+        unsafe {
+            let mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, bytes as u32, name).unwrap();
+            let view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, bytes);
+            assert!(!view.Value.is_null());
+            let data = view.Value.cast::<CoreTempPowerReading>();
+            std::ptr::addr_of_mut!((*view.Value.cast::<CoreTempReading>()).cpu_count).write_volatile(1);
+            std::ptr::addr_of_mut!((*data).version).write_volatile(2);
+            std::ptr::addr_of_mut!((*data).watts[0]).write_volatile(31.75);
+            assert_eq!(read_power_mapping(name), None);
+            std::ptr::addr_of_mut!((*data).power_supported).write_volatile(1);
+            assert_eq!(read_power_mapping(name), Some(31.75));
+            UnmapViewOfFile(view).unwrap();
+            CloseHandle(mapping).unwrap();
+        }
+        assert_eq!(read_power_mapping(name), None);
     }
 
     #[test]

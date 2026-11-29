@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 mod cpu_temperature;
+mod gpu_power;
 
 type Interfaces = HashMap<u64, [u64; 2]>;
 
@@ -52,6 +53,7 @@ impl Sampler {
         if temperature {
             r.cpu_temp = cpu_temperature::read();
         }
+        if detail { r.cpu_watts = cpu_temperature::read_power(); }
         self.cpu = times;
         // 逐核读数很便宜，常驻的「核心点阵」也要用，所以一直采。
         let cores = core_times();
@@ -73,7 +75,7 @@ impl Sampler {
             self.gpu_retry = Some(now + Duration::from_secs(30));
         }
         if let Some(gpu) = &mut self.gpu {
-            if !gpu.read(now, &mut r, temperature) {
+            if !gpu.read(now, &mut r, temperature, detail) {
                 self.gpu = None;
             }
         }
@@ -673,6 +675,7 @@ struct Gpu {
     previous: Option<(Instant, Vec<i64>)>,
     /// 任务管理器同源的引擎计数器，读得到时以它为准（#400）。
     counter: Option<EngineCounter>,
+    power: Option<gpu_power::NvidiaPower>,
 }
 
 impl Gpu {
@@ -715,6 +718,7 @@ impl Gpu {
             name,
             previous: None,
             counter: EngineCounter::open(desc.AdapterLuid),
+            power: None,
         };
         let info = unsafe { gpu.stat(D3DKMT_QUERYSTATISTICS_ADAPTER, 0)?.AdapterInformation };
         gpu.nodes = info.NodeCount;
@@ -726,6 +730,11 @@ impl Gpu {
         if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) }.is_ok() {
             gpu.handle = Some(open.hAdapter);
             gpu.engines = (0..gpu.nodes).map(|i| gpu.engine(i)).collect();
+            if desc.VendorId == 0x10de && gpu.capacity != 0
+                && adapters.iter().filter(|(d, _)| d.VendorId == 0x10de).count() == 1
+            {
+                gpu.power = adapter_pci_address(open.hAdapter).and_then(gpu_power::NvidiaPower::new);
+            }
         }
         Some(gpu)
     }
@@ -755,7 +764,7 @@ impl Gpu {
     fn stat(&self, kind: D3DKMT_QUERYSTATISTICS_TYPE, index: u32) -> Option<D3DKMT_QUERYSTATISTICS_RESULT> {
         query_stat(self.luid, kind, index)
     }
-    fn read(&mut self, now: Instant, r: &mut Reading, temperature: bool) -> bool {
+    fn read(&mut self, now: Instant, r: &mut Reading, temperature: bool, detail: bool) -> bool {
         let times: Option<Vec<_>> = (0..self.nodes)
             .map(|i| {
                 Some(unsafe {
@@ -793,6 +802,9 @@ impl Gpu {
             r.gpu = Some(total);
             r.gpu_engines = kinds;
         }
+        if let Some(power) = &mut self.power {
+            r.gpu_watts = power.poll(now, detail && r.gpu.is_some_and(|load| load >= 1.));
+        }
         r.gpu_name = self.name.clone();
         if self.capacity > 0 {
             let used = (0..self.segments)
@@ -828,6 +840,18 @@ impl Gpu {
         true
     }
 }
+fn adapter_pci_address(handle: u32) -> Option<[u32; 3]> {
+    let mut address = D3DKMT_ADAPTERADDRESS::default();
+    let mut query = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: handle,
+        Type: KMTQAITYPE_ADAPTERADDRESS,
+        pPrivateDriverData: (&raw mut address).cast(),
+        PrivateDriverDataSize: size_of_val(&address) as u32,
+    };
+    unsafe { D3DKMTQueryAdapterInfo(&mut query) }.is_ok()
+        .then_some([address.BusNumber, address.DeviceNumber, address.FunctionNumber])
+}
+
 impl Drop for Gpu {
     fn drop(&mut self) {
         if let Some(h) = self.handle {
