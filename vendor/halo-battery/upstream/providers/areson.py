@@ -93,7 +93,7 @@ class AresonProvider(Provider):
         cmd = hid.device()  # type: ignore[union-attr]
         rep = hid.device()  # type: ignore[union-attr]
         try:
-            rep.open_path(rep_path)
+            rep.open_path(rep_path, read_only=True)
             cmd.open_path(cmd_path)
             req = build_request()
             for attempt in range(2):

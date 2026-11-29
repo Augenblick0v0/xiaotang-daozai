@@ -130,7 +130,7 @@ class EndgameWEProvider(Provider):
             dev = hid.device()
             reader = hid.device()
             try:
-                reader.open_path(incoming["path"])
+                reader.open_path(incoming["path"], read_only=True)
                 dev.open_path(path)
                 # Read battery first: link can briefly drop on charger insertion.
                 battery = self._query(dev, reader, BATTERY)

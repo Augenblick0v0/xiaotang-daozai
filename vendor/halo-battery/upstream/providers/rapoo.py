@@ -78,8 +78,7 @@ VT7_RECEIVER = 0x1413      # the mouse's 2.4 GHz receiver
 VT9_PRO_RECEIVER = 0x185A  # older VT9 Pro, passive BB family from issue #109
 # A HUB 的 07 号通知，同一布局已在 VT3S 的 FF00:0002 上实测。
 # https://github.com/wushuai0802/myfinder-device-battery/issues/120
-VT3S_RECEIVER = 0x1411
-PASSIVE_VT = {VT3S_RECEIVER: "雷柏 VT3S", 0x1417: "雷柏 VT3 MAX", 0x1466: "雷柏 VT9 V2"}
+PASSIVE_VT = {0x1411: "雷柏 VT3S", 0x1417: "雷柏 VT3 MAX", 0x1466: "雷柏 VT9 V2"}
 VT7_CABLE = 0x4613         # ... and the same mouse on its charging cable
 V700DIY_KEYBOARD = 0x4824  # the keyboard on its cable / plugged in
 V700DIY_RECEIVER = 0x1924  # ... and its own 2.4 GHz receiver
@@ -241,15 +240,11 @@ class RapooProvider(Provider):
         self._quiet: Dict[int, int] = {}
         self._meta: Dict[str, Tuple[str, str]] = {}            # key -> (name, kind)
 
-    def _listen(self, path: bytes, attempts: int = READ_ATTEMPTS, *,
-                parser=parse_report, read_only: bool = False) -> Optional[Reading]:
+    def _listen(self, path: bytes, attempts: int = READ_ATTEMPTS, *, parser=parse_report) -> Optional[Reading]:
         """Read what the device pushes; nothing is ever sent."""
         dev = hid.device()
         try:
-            if read_only:
-                dev.open_path(path, read_only=True)
-            else:
-                dev.open_path(path)
+            dev.open_path(path, read_only=True)
         except (OSError, IOError) as e:
             self._diag.append(f"    open: {e}")
             return None
@@ -330,9 +325,7 @@ class RapooProvider(Provider):
                 if pid == VT9_PRO_RECEIVER:
                     got = self._listen(d["path"], VT9_PRO_ATTEMPTS, parser=parse_vt9pro)
                 elif pid in PASSIVE_VT:
-                    # #401: VT3S only listens for reports, so it needs no write access.
-                    got = self._listen(d["path"], 14, parser=parse_passive_vt,
-                                       read_only=pid == VT3S_RECEIVER)
+                    got = self._listen(d["path"], 14, parser=parse_passive_vt)
                 else:
                     got = self._listen(d["path"],
                                        READ_ATTEMPTS if n == 0 else SWEEP_ATTEMPTS)

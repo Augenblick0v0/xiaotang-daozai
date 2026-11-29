@@ -123,7 +123,7 @@ class EightBitDoProvider(Provider):
         """Listen only. -> (level, charging) from an enhanced report, or None."""
         dev = hid.device()
         try:
-            dev.open_path(path)
+            dev.open_path(path, read_only=True)
         except (OSError, IOError) as e:
             self._diag.append(f"    open: {e}")
             return None
