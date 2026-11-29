@@ -68,7 +68,7 @@ class DareuProvider(Provider):
     def _query(self, command_path: bytes, reply_path: bytes) -> Optional[Tuple[int, bool]]:
         reply, command = hid.device(), hid.device()
         try:
-            reply.open_path(reply_path)
+            reply.open_path(reply_path, read_only=True)
             command.open_path(command_path)
             for _ in range(4):           # drop anything the receiver pushed earlier
                 if not reply.read(PAYLOAD_LEN, FLUSH_TIMEOUT_MS):

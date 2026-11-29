@@ -132,7 +132,7 @@ class SteelSeriesEliteProvider(Provider):
         for d in sorted(mine, key=_order):
             dev = hid.device()
             try:
-                dev.open_path(d["path"])
+                dev.open_path(d["path"], read_only=(d.get("usage_page") or 0) < 0xFF00)
             except (OSError, IOError) as e:
                 self._diag.append(f"  open {d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}: {e}")
                 continue

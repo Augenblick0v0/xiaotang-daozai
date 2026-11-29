@@ -97,7 +97,7 @@ class _Reader:
     def _run(self) -> None:
         dev = hid.device()
         try:
-            dev.open_path(self.path)
+            dev.open_path(self.path, read_only=True)
         except (OSError, IOError) as e:
             self._note(f"  open: {e}")
             return

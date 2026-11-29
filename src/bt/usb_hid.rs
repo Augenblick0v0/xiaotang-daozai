@@ -275,6 +275,14 @@ impl Collection {
         } else {
             GENERIC_READ.0
         };
+        self.open_with_access(access)
+    }
+
+    pub(super) fn open_read_only(&self) -> Option<Handle> {
+        self.open_with_access(GENERIC_READ.0)
+    }
+
+    fn open_with_access(&self, access: u32) -> Option<Handle> {
         let file = open_path(&self.path, access)?;
         let event = unsafe { Owned::new(CreateEventW(None, true, false, PCWSTR::null()).ok()?) };
         Some(Handle {

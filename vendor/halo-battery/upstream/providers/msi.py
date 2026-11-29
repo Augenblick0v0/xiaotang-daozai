@@ -292,7 +292,7 @@ class MsiProvider(Provider):
     def _passive(self, d) -> Optional[Tuple[int, bool]]:
         dev = hid.device()  # type: ignore[union-attr]
         try:
-            dev.open_path(d["path"])
+            dev.open_path(d["path"], read_only=True)
             end = time.time() + PASSIVE_LISTEN_MS / 1000.0
             while time.time() < end:
                 r = dev.read(64, READ_TIMEOUT_MS)
