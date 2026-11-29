@@ -1584,7 +1584,7 @@ impl App {
         let ctx = ui.ctx().clone();
         settings_card(ui, |ui| {
             let before = self.settings.performance_temperature;
-            setting_row(ui, crate::tr!("温度监测", "Temperature monitoring"), crate::tr!("CPU 读取运行中的 Core Temp，取最高核心温度。显卡温度通过 Windows 显卡接口读取，取决于驱动支持。", "CPU temperature comes from the hottest core reported by Core Temp. GPU temperature uses the Windows graphics interface and depends on driver support."), &mut self.settings.performance_temperature);
+            setting_row(ui, crate::tr!("温度监测", "Temperature monitoring"), crate::tr!("CPU 温度需要 Core Temp 在后台运行并能显示温度。若这里显示「—」，请先在 Core Temp 里确认能读到温度，单独以管理员身份运行岛仔不会提供读数。显卡温度取决于驱动支持。", "CPU temperature requires Core Temp to be running and showing a reading. If you see a dash, first check the reading in Core Temp. Running Daozai as administrator alone does not provide a reading. GPU temperature depends on driver support."), &mut self.settings.performance_temperature);
             if before != self.settings.performance_temperature {
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
