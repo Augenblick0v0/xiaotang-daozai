@@ -3,7 +3,7 @@
 fn main(){
     let ctx=eframe::egui::Context::default();
     let observations=daozai::system::observe(ctx.clone(),Default::default(),None);
-    let bluetooth=daozai::bt::spawn();
+    let bluetooth=daozai::bt::spawn(Default::default());
     let media=daozai::smtc::shared();
     let _enabled=daozai::smtc::spawn_poller(media.clone(),ctx);
     let start=std::time::Instant::now();let mut samples=0;

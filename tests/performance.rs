@@ -33,7 +33,7 @@ fn background_service_sample(){
     let (mut calendar_events,mut quota_events)=(Vec::new(),Vec::new());
     match service.as_str(){
         "media"=>{daozai::smtc::spawn_poller(media.clone(),context);},
-        "bluetooth"=>bluetooth=Some(daozai::bt::spawn()),
+        "bluetooth"=>bluetooth=Some(daozai::bt::spawn(Default::default())),
         "system"=>system=Some(daozai::system::observe(context,Default::default(),None)),
         "notifications"=>notifications=Some(daozai::system::connect(context,daozai::messenger::NotificationFilter::All).expect("已有通知权限")),
         "mail"=>{

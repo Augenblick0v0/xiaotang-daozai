@@ -464,7 +464,7 @@ function refresh({settings}) {
 
 接收器表的 `api_version: 1` 接受 `vid`、`pid` 和 `name`。`api_version: 2` 的每条记录还可声明 `battery_protocol`，取值为[本体已注册的电量读取器](../../src/bt/compat.rs)。支持版本 2 的宿主遇到尚未内置的协议时仍识别接收器，电量显示为未知。旧格式仍可安装。插件清单的 `api` 和 `dataVersion` 均为 `1`。
 
-「设备兼容 → 电量增强」可单独安装 HaloBattery 采集组件。开启后由岛仔校验并启动，关闭后停止采集。兼容包继续独立分发接收器识别表。
+「设备兼容 → 电量增强」开启后由岛仔校验并启动 HaloBattery 采集组件，关闭后停止采集。自 0.6.72 起，正式包内置采集组件，启用后可离线加载，仍可检查组件更新。兼容包继续独立分发接收器识别表。
 
 索尼 INZONE H9 使用接收器的 COM 接口。大疆 Mic Mini 2 需要接收器的 USB 接口 6 已绑定 WinUSB。采集组件按 Windows USB 物理实例绑定两个接口，和 HID 使用同一套岛仔通信格式。
 

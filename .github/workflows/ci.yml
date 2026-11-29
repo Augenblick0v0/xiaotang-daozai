@@ -29,6 +29,9 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$parseErrors) | Out-Null
             if ($parseErrors) { throw ($parseErrors | Out-String) }
           }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: 验证发布构建与打包
         shell: pwsh
         run: |

@@ -11,7 +11,11 @@ $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
 $venv = Join-Path $OutputDirectory 'venv'
 $python = Join-Path $venv 'Scripts\python.exe'
 if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
-    py -3.12 -m venv $venv
+    if ($env:pythonLocation) {
+        & (Join-Path $env:pythonLocation 'python.exe') -m venv $venv
+    } else {
+        py -3.12 -m venv $venv
+    }
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 & $python -I -c "import struct, sys; sys.exit(sys.version_info[:2] != (3, 12) or struct.calcsize('P') != 8)"

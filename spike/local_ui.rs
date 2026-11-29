@@ -817,7 +817,7 @@ impl LocalPlugins {
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         enhancement_update = ui.small_button(
-                            if component.installed { crate::tr!("检查组件更新", "Check for component updates") } else { crate::tr!("重试下载", "Retry download") }
+                            if component.installed { crate::tr!("检查组件更新", "Check for component updates") } else { crate::tr!("重试", "Retry") }
                         ).clicked();
                         if let Some(message) = component.update_message {
                             settings_hint(ui, message);
@@ -877,8 +877,10 @@ impl LocalPlugins {
                 let error = enhancement.set_enabled(!component.enabled, true, wake).err();
                 ui.data_mut(|data| data.insert_temp(error_id, error));
                 ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-            } else {
+            } else if component.installed {
                 enhancement.check_update(wake);
+            } else {
+                enhancement.retry(wake);
             }
             ui.ctx().request_repaint();
         }
