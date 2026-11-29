@@ -2672,7 +2672,23 @@ impl App {
                                 setting_row(ui,crate::tr!("展开时显示歌词", "Lyrics in Expanded View"),crate::tr!("在播放器右侧同步滚动", "Scroll synced lyrics beside playback controls"),&mut self.settings.lyrics_enabled);
                                 self.show_lyrics=self.settings.lyrics_enabled;
                                 #[cfg(feature="sdk-js")]
-                                self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Lyrics,None);
+                                {
+                                    self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Lyrics,None);
+                                    if self.plugins.lyrics_surface(true).is_some() {
+                                        if crate::sdk_spike::local::plugin_setting_switch_row(ui,"island-lyric-style",
+                                            crate::tr!("岛上歌词样式","Island lyric styling"),
+                                            crate::tr!("收起时使用所选插件样式","Use the selected plugin style when collapsed"),self.settings.island_lyric_style,true) {
+                                            self.settings.island_lyric_style=!self.settings.island_lyric_style;
+                                        }
+                                    }
+                                    if self.plugins.lyrics_surface(false).is_some() {
+                                        if crate::sdk_spike::local::plugin_setting_switch_row(ui,"expanded-lyric-style",
+                                            crate::tr!("展开页歌词样式","Expanded lyric styling"),
+                                            crate::tr!("展开时使用所选插件样式","Use the selected plugin style in the expanded view"),self.settings.expanded_lyric_style,true) {
+                                            self.settings.expanded_lyric_style=!self.settings.expanded_lyric_style;
+                                        }
+                                    }
+                                }
                                 ui.separator();
                                 let mut advance=-self.settings.lyric_delay_ms as f64/1000.0;
                                 if setting_number(ui,crate::tr!("时间偏移", "Timing Offset"),&mut advance,-5.0,5.0,crate::tr!(" 秒", " sec"),0.1){self.settings.lyric_delay_ms=(-advance*1000.0).round()as i32;}

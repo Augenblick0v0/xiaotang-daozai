@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "island": {
+    "base": "#FFFFFF",
+    "outline": {
+      "color": "#000000",
+      "width": 1
+    }
+  },
+  "expanded": {
+    "highlight": {
+      "mode": "line",
+      "colors": [
+        "#FFFF99"
+      ]
+    },
+    "outline": {
+      "color": "#000000",
+      "width": 1
+    }
+  }
+}

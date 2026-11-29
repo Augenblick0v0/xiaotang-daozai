@@ -60,7 +60,7 @@ impl Kind {
             Self::Pet => "吉祥物表情",
             Self::PetBody => crate::tr!("吉祥物角色", "Mascot Character"),
             Self::Font => "画布字体",
-            Self::Lyrics => "歌词配色",
+            Self::Lyrics => crate::tr!("歌词样式","Lyrics Style"),
         }
     }
 
@@ -71,7 +71,7 @@ impl Kind {
             Self::Pet => 768 * 1024,
             Self::PetBody => super::pet_body::SOURCE_LIMIT,
             Self::Font => 4096,
-            Self::Lyrics => 1024,
+            Self::Lyrics => 8192,
         }
     }
 }
@@ -83,7 +83,7 @@ pub(super) enum Pack {
     Pet(Arc<crate::pet_expressions::ExpressionSheets>),
     PetBody(Arc<super::pet_body::Body>),
     Font(font_assets::Entry),
-    Lyrics(Option<egui::Color32>, Option<egui::Color32>),
+    Lyrics(crate::lyrics_style::StylePack),
 }
 
 impl Pack {
@@ -97,25 +97,7 @@ impl Pack {
             Kind::Pet => Self::Pet(Arc::new(parse_expressions(source)?)),
             Kind::PetBody => return Err(fail("吉祥物角色包需要加载 PNG 图片")),
             Kind::Font => Self::Font(font_assets::Entry::decode(source)?),
-            Kind::Lyrics => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Entry {
-                    #[serde(default, deserialize_with = "super::present_value")]
-                    active: Option<String>,
-                    #[serde(default, deserialize_with = "super::present_value")]
-                    inactive: Option<String>,
-                }
-                let Entry { active, inactive } = serde_json::from_str(source)?;
-                if active.is_none() && inactive.is_none() {
-                    return Err(fail("歌词配色至少需要当前句或其他歌词的颜色"));
-                }
-                let color = |value: &str| rgb(value).map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
-                Self::Lyrics(
-                    active.as_deref().map(color).transpose()?,
-                    inactive.as_deref().map(color).transpose()?,
-                )
-            }
+            Kind::Lyrics => Self::Lyrics(crate::lyrics_style::StylePack::decode(source)?),
         })
     }
 }
@@ -508,9 +490,14 @@ impl LocalPlugins {
 
     pub(crate) fn appearance_lyrics(&self) -> (Option<egui::Color32>, Option<egui::Color32>) {
         match self.active_appearance(Kind::Lyrics) {
-            Some(Pack::Lyrics(active, inactive)) => (*active, *inactive),
+            Some(Pack::Lyrics(pack)) => (pack.active, pack.inactive),
             _ => (None, None),
         }
+    }
+
+    pub(crate) fn lyrics_surface(&self,island:bool) -> Option<&crate::lyrics_style::Surface> {
+        let Pack::Lyrics(pack)=self.active_appearance(Kind::Lyrics)? else {return None;};
+        if island {pack.island.as_ref()} else {pack.expanded.as_ref()}
     }
 
     pub(crate) fn appearance_pet_body(&self) -> Option<Arc<super::pet_body::Body>> {

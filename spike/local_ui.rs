@@ -445,7 +445,7 @@ fn plugin_switch_sized(ui: &mut egui::Ui, id: &str, on: bool, label: &str, size:
     response.on_hover_text(label).clicked()
 }
 
-fn plugin_setting_switch_row(
+pub(crate) fn plugin_setting_switch_row(
     ui: &mut egui::Ui,
     id: &str,
     title: &str,

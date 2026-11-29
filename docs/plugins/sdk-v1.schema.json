@@ -473,13 +473,58 @@
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,39}(?:\\.[A-Za-z_][A-Za-z0-9_-]{0,39}){0,7}$"
     },
-    "lyricsPackEntry": {
-      "description": "lyrics.json 的当前句和其他歌词颜色。",
+    "lyricsInk": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+    "lyricsTrack": {
+      "type": "object", "required": ["from", "to"], "additionalProperties": false,
+      "properties": {
+        "from": {"type": "number"}, "to": {"type": "number"},
+        "driver": {"enum": ["line", "segment"], "default": "line"},
+        "easing": {"enum": ["linear", "smooth", "pulse"], "default": "linear"}
+      }
+    },
+    "lyricsSurface": {
       "type": "object", "minProperties": 1, "additionalProperties": false,
       "properties": {
-        "active": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
-        "inactive": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}
+        "base": {"$ref": "#/$defs/lyricsInk"},
+        "highlight": {
+          "type": "object", "required": ["mode", "colors"], "additionalProperties": false,
+          "properties": {
+            "mode": {"enum": ["line", "segment"]},
+            "colors": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/lyricsInk"}}
+          }
+        },
+        "opacity": {"allOf": [
+          {"$ref": "#/$defs/lyricsTrack"},
+          {"properties": {"from": {"minimum": 0.25, "maximum": 1}, "to": {"minimum": 0.25, "maximum": 1}}}
+        ]},
+        "offsetY": {"allOf": [
+          {"$ref": "#/$defs/lyricsTrack"},
+          {"properties": {"from": {"minimum": -3, "maximum": 3}, "to": {"minimum": -3, "maximum": 3}}}
+        ]},
+        "outline": {
+          "type": "object", "required": ["color", "width"], "additionalProperties": false,
+          "properties": {
+            "color": {"$ref": "#/$defs/lyricsInk"},
+            "width": {"type": "number", "minimum": 0.25, "maximum": 1.5}
+          }
+        }
       }
+    },
+    "lyricsPackEntry": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "version": {"enum": [1, 2], "default": 1},
+        "active": {"$ref": "#/$defs/lyricsInk"},
+        "inactive": {"$ref": "#/$defs/lyricsInk"},
+        "island": {"$ref": "#/$defs/lyricsSurface"},
+        "expanded": {"$ref": "#/$defs/lyricsSurface"}
+      },
+      "if": {"required": ["version"], "properties": {"version": {"const": 2}}},
+      "then": {"anyOf": [{"required": ["island"]}, {"required": ["expanded"]}]},
+      "else": {"allOf": [
+        {"anyOf": [{"required": ["active"]}, {"required": ["inactive"]}]},
+        {"not": {"anyOf": [{"required": ["island"]}, {"required": ["expanded"]}]}}
+      ]}
     },
     "fontPackEntry": {
       "type": "object", "required": ["fonts"], "additionalProperties": false,

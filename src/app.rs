@@ -966,6 +966,8 @@ pub struct App {
     pub(crate) ly_worker: Option<std::thread::JoinHandle<()>>,
     pub(crate) show_lyrics: bool,
     island_lyric_layout: Option<std::sync::Arc<egui::Galley>>,
+    #[cfg(feature="sdk-js")]
+    island_lyric_style_map: Vec<(usize,bool)>,
     media_anchor: (String, f64, f64, bool),
     pub(crate) media: NowPlaying,
     pub(crate) music_artwork: Option<(std::sync::Arc<egui::ColorImage>,egui::TextureHandle)>,
@@ -1218,6 +1220,8 @@ impl App {
             ly_worker: None,
             show_lyrics: initial_lyrics,
             island_lyric_layout: None,
+            #[cfg(feature="sdk-js")]
+            island_lyric_style_map: Vec::new(),
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
@@ -2209,6 +2213,8 @@ impl App {
     }
 
     fn update_island_lyric_layout(&mut self,ctx:&egui::Context) {
+        #[cfg(feature="sdk-js")]
+        self.island_lyric_style_map.clear();
         if !self.island_lyrics_active(){self.island_lyric_layout=None;return;}
         let current=self.island_lyric();
         let limited=self.music_lyrics_limited();
@@ -2231,6 +2237,40 @@ impl App {
             if title {job.wrap.max_rows=1;}
             ctx.fonts(|fonts|fonts.layout_job(job))
         };
+        #[cfg(feature="sdk-js")]
+        if let Some((index,_))=current.filter(|_|text.len()<=crate::lyrics_style::STYLED_TEXT_LIMIT && self.settings.island_lyric_style && self.plugins.lyrics_surface(true).is_some()) {
+            let font=theme::font(11.0,W::Semibold);
+            let max=LYRIC_BAR_W-80.0;
+            let (mut job,mut map)=crate::lyrics_style::job(text,font.clone(),ink,max,|s|
+                ctx.fonts(|fonts|fonts.layout_no_wrap(s.to_owned(),font.clone(),ink).size().x));
+            job.halign=egui::Align::Center;
+            job.wrap.break_anywhere=true;
+            let mut galley=ctx.fonts(|fonts|fonts.layout_job(job));
+            if galley.rows.len()>1 {
+                let lyrics=self.ly.lyrics.as_ref().unwrap();
+                let line=&lyrics.lines[index];
+                let end=lyrics.line_end(index,self.media.duration as f32);
+                let progress=if end>line.t {((self.lyric_position()-line.t)/(end-line.t)).clamp(0.0,1.0)}else{0.0};
+                let total=galley.rows.iter().map(|row|row.glyphs.len()).sum::<usize>();
+                let mut count=0;
+                let row=galley.rows.iter().find(|row|{count+=row.glyphs.len();progress*(total as f32)<count as f32}).unwrap_or(galley.rows.last().unwrap());
+                let mut single=egui::text::LayoutJob::default();
+                single.halign=egui::Align::Center;
+                let format=egui::TextFormat::simple(font,ink);
+                let mut new_map=Vec::new();
+                for glyph in &row.glyphs {
+                    if let Some(&source)=map.get(glyph.section_index as usize) {
+                        single.append(glyph.chr.encode_utf8(&mut [0;4]),0.0,format.clone());
+                        new_map.push(source);
+                    }
+                }
+                map=new_map;
+                galley=ctx.fonts(|fonts|fonts.layout_job(single));
+            }
+            self.island_lyric_style_map=map;
+            self.island_lyric_layout=Some(galley);
+            return;
+        }
         let mut galley=layout(text.to_owned());
         if let Some((index,_))=current.filter(|_|galley.rows.len()>1) {
             let lyrics=self.ly.lyrics.as_ref().unwrap();
@@ -3938,7 +3978,18 @@ impl App {
             let shown=c.ui.ctx().animate_value_with_time(id,index as f32,0.18);
             let fade=1.0-(index as f32-shown).abs().min(1.0);
             let position=c.pos(left+content_width-LYRIC_BAR_W/2.0,center_y-galley.size().y/2.0+(1.0-fade)*3.0);
-            c.painter.galley(position,galley,if lyric.is_some(){theme::WHITE}else{theme::GRAY});
+            let ink=if lyric.is_some(){theme::WHITE}else{theme::GRAY};
+            #[cfg(feature="sdk-js")]
+            let styled=if let Some((i,lyrics,surface))=lyric.zip(self.ly.lyrics.as_ref()).zip(self.plugins.lyrics_surface(true))
+                .map(|((i,lyrics),surface)|(i,lyrics,surface)).filter(|_|self.settings.island_lyric_style && !self.island_lyric_style_map.is_empty()) {
+                crate::lyrics_style::draw(&c,position,galley.clone(),&self.island_lyric_style_map,
+                    &lyrics.lines[i],self.lyric_position(),lyrics.line_end(i,self.media.duration as f32),
+                    surface,ink,self.media.playing, true);
+                true
+            } else {false};
+            #[cfg(not(feature="sdk-js"))]
+            let styled=false;
+            if !styled {c.painter.galley(position,galley,ink);}
             paint::playback_bars(&c,left+content_width-21.0,center_y,self.t,self.media.playing,theme::WHITE);
             if self.pomo.running {
                 let alpha=smoothstep(0.88,1.0,(width-content_width)/self.lyric_focus_space());

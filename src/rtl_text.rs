@@ -97,11 +97,11 @@ fn lam_alef(alef: char) -> Option<(u32, u32)> {
 }
 
 /// 第一步：按前后字母选连写形式（仍是阅读顺序）。
-fn shape(text: &[char]) -> Vec<char> {
+fn shape_mapped(text: &[(char, usize)]) -> Vec<(char, usize)> {
     let neighbour = |from: usize, step: isize| -> Option<char> {
         let mut i = from as isize + step;
         while i >= 0 && (i as usize) < text.len() {
-            let c = text[i as usize];
+            let c = text[i as usize].0;
             if !transparent(c) { return Some(c); }
             i += step;
         }
@@ -110,14 +110,14 @@ fn shape(text: &[char]) -> Vec<char> {
     let mut out = Vec::with_capacity(text.len());
     let mut i = 0;
     while i < text.len() {
-        let c = text[i];
-        let Some(f) = forms(c) else { out.push(c); i += 1; continue; };
+        let (c, offset) = text[i];
+        let Some(f) = forms(c) else { out.push((c, offset)); i += 1; continue; };
         let prev = neighbour(i, -1).is_some_and(joins_next);
         // ل + ا 合成一个字形（中间允许夹注音符号）。
         if c == '\u{0644}' {
-            let next = (i + 1..text.len()).find(|&j| !transparent(text[j]));
-            if let Some((j, (iso, fin))) = next.and_then(|j| lam_alef(text[j]).map(|forms| (j, forms))) {
-                out.push(char::from_u32(if prev { fin } else { iso }).unwrap_or(c));
+            let next = (i + 1..text.len()).find(|&j| !transparent(text[j].0));
+            if let Some((j, (iso, fin))) = next.and_then(|j| lam_alef(text[j].0).map(|forms| (j, forms))) {
+                out.push((char::from_u32(if prev { fin } else { iso }).unwrap_or(c), offset));
                 out.extend(text[i + 1..j].iter().copied());
                 i = j + 1;
                 continue;
@@ -130,7 +130,7 @@ fn shape(text: &[char]) -> Vec<char> {
             (false, true) => f[2],
             (false, false) => f[0],
         };
-        out.push(char::from_u32(code).unwrap_or(c));
+        out.push((char::from_u32(code).unwrap_or(c), offset));
         i += 1;
     }
     out
@@ -162,16 +162,16 @@ fn mirror(c: char) -> char {
 }
 
 /// 第二步：一行文字的显示顺序（简化的 Unicode 双向文字规则）。
-fn reorder(text: &[char]) -> String {
+fn reorder_mapped(text: &[(char, usize)]) -> Vec<(char, usize, bool)> {
     // 附加符号和前一个字母合成一组，排序时整组移动，不会跑到别的字母上。
-    let mut clusters: Vec<Vec<char>> = Vec::new();
-    for &c in text {
+    let mut clusters: Vec<Vec<(char, usize)>> = Vec::new();
+    for &(c, offset) in text {
         match clusters.last_mut() {
-            Some(last) if transparent(c) => last.push(c),
-            _ => clusters.push(vec![c]),
+            Some(last) if transparent(c) => last.push((c, offset)),
+            _ => clusters.push(vec![(c, offset)]),
         }
     }
-    let classes: Vec<Class> = clusters.iter().map(|cluster| class(cluster[0])).collect();
+    let classes: Vec<Class> = clusters.iter().map(|cluster| class(cluster[0].0)).collect();
     // 段落方向：第一个有方向的字决定。
     let base: u8 = match classes.iter().find(|c| matches!(c, Class::L | Class::R)) { Some(Class::R) => 1, _ => 0 };
     // 判断中性字符两侧方向时，数字算作从右往左（与 Unicode 规则一致）。
@@ -199,7 +199,7 @@ fn reorder(text: &[char]) -> String {
     }
     // 行尾空白回到段落方向。
     for i in (0..clusters.len()).rev() {
-        if classes[i] != Class::Neutral || !clusters[i][0].is_whitespace() { break; }
+        if classes[i] != Class::Neutral || !clusters[i][0].0.is_whitespace() { break; }
         levels[i] = base;
     }
     let mut order: Vec<usize> = (0..clusters.len()).collect();
@@ -218,7 +218,7 @@ fn reorder(text: &[char]) -> String {
     }
     order.into_iter().flat_map(|i| {
         let rtl = levels[i] % 2 == 1;
-        clusters[i].iter().map(move |&c| if rtl { mirror(c) } else { c }).collect::<Vec<_>>()
+        clusters[i].iter().map(move |&(c,offset)| (if rtl { mirror(c) } else { c },offset,rtl)).collect::<Vec<_>>()
     }).collect()
 }
 
@@ -232,8 +232,8 @@ pub fn display(text: &str) -> Cow<'_, str> {
     if BYPASS.load(std::sync::atomic::Ordering::Relaxed) { return Cow::Borrowed(text); }
     if !has_rtl(text) { return Cow::Borrowed(text); }
     Cow::Owned(text.split('\n').map(|line| {
-        let chars: Vec<char> = line.chars().collect();
-        reorder(&shape(&chars))
+        let chars: Vec<_> = line.char_indices().map(|(i,c)|(c,i)).collect();
+        reorder_mapped(&shape_mapped(&chars)).into_iter().map(|(c,_,_)|c).collect::<String>()
     }).collect::<Vec<_>>().join("\n"))
 }
 
@@ -258,6 +258,38 @@ pub fn display_wrapped(text: &str, max_width: f32, width: impl Fn(&str) -> f32) 
         lines.push(current);
     }
     Cow::Owned(lines.iter().map(|line| display(line).into_owned()).collect::<Vec<_>>().join("\n"))
+}
+
+/// Display text plus the original UTF-8 byte position and reading direction of each displayed scalar.
+#[cfg(feature="sdk-js")]
+pub(crate) fn display_wrapped_mapped(text: &str, max_width: f32, width: impl Fn(&str) -> f32) -> Vec<(char, usize, bool)> {
+    if !has_rtl(text) { return text.char_indices().map(|(i,c)|(c,i,false)).collect(); }
+    let mut result=Vec::new();
+    let mut base=0;
+    for paragraph in text.split('\n') {
+        if base>0 { result.push(('\n',base-1,false)); }
+        let mut current=Vec::<(char,usize)>::new();
+        let mut cursor=base;
+        for word in paragraph.split(' ') {
+            if !word.is_empty() {
+                let word_chars=word.char_indices().map(|(i,c)|(c,cursor+i));
+                let mut candidate=current.clone();
+                if !current.is_empty() { candidate.push((' ',cursor-1)); }
+                candidate.extend(word_chars.clone());
+                let shaped=reorder_mapped(&shape_mapped(&candidate));
+                let visual=shaped.iter().map(|&(c,_,_)|c).collect::<String>();
+                if !current.is_empty() && width(&visual)>max_width {
+                    result.extend(reorder_mapped(&shape_mapped(&current)));
+                    result.push(('\n',cursor-1,false));
+                    current=word_chars.collect();
+                } else { current=candidate; }
+            }
+            cursor+=word.len()+1;
+        }
+        result.extend(reorder_mapped(&shape_mapped(&current)));
+        base+=paragraph.len()+1;
+    }
+    result
 }
 
 #[cfg(test)]

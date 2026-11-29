@@ -66,10 +66,20 @@ fn write_negative(path:&std::path::Path,plain:Option<&Lyrics>) {
     let _=crate::model::atomic_write(&negative_path(path),raw.as_bytes());
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LyricsLine {
     pub t: f32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) spans: Vec<TimedSpan>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(crate) struct TimedSpan {
+    pub from: usize,
+    pub to: usize,
+    pub start_ms: u32,
+    pub end_ms: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -97,6 +107,12 @@ impl FetchError {
 }
 
 impl Lyrics {
+    #[cfg(feature="sdk-js")]
+    pub(crate) fn line_end(&self,index:usize,fallback:f32)->f32 {
+        let start=self.lines[index].t;
+        self.lines.iter().skip(index+1).find(|line|line.t>start).map_or(fallback,|line|line.t)
+    }
+
     /// 返回当前时间点应显示的行号。
     pub fn index_at(&self, secs: f32) -> Option<usize> {
         self.lines.iter().rposition(|line|line.t<=secs)
@@ -139,7 +155,7 @@ pub fn parse_lrc(raw: &str) -> Lyrics {
             continue;
         }
         for t in times {
-            lines.push(LyricsLine { t, text: body.to_string() });
+            lines.push(LyricsLine { t, text: body.to_string(), spans: Vec::new() });
         }
     }
     lines.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
@@ -160,7 +176,7 @@ pub fn from_plain(raw: &str) -> Lyrics {
     let lines: Vec<LyricsLine> = raw
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| LyricsLine { t: 0.0, text: l.trim().to_string() })
+        .map(|l| LyricsLine { t: 0.0, text: l.trim().to_string(), spans: Vec::new() })
         .collect();
     Lyrics { lines, synced: false }
 }
@@ -309,24 +325,44 @@ fn parse_krc(raw:&str)->Lyrics {
     static WORD_TAG:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
     // 本地歌词会被轮询读取，正则只编译一次。
     let line_tag=LINE_TAG.get_or_init(||regex::Regex::new(r"^\[(\d+),(\d+)\]").unwrap());
-    let word_tag=WORD_TAG.get_or_init(||regex::Regex::new(r"<\d+,\d+,\d+>").unwrap());
+    let word_tag=WORD_TAG.get_or_init(||regex::Regex::new(r"<(\d+),(\d+),\d+>").unwrap());
     let mut timed=Vec::new();
     for line in raw.lines() {
         let Some(c)=line_tag.captures(line) else{continue;};
         let (Ok(start),Ok(length))=(c[1].parse::<u32>(),c[2].parse::<u32>()) else{continue;};
         let Some(end)=start.checked_add(length).filter(|end|*end<=86_400_000) else{continue;};
-        let text=word_tag.replace_all(&line[c.get(0).unwrap().end()..],"").trim().to_string();
+        let body=&line[c.get(0).unwrap().end()..];
+        let text=word_tag.replace_all(body,"");
+        let leading=text.len()-text.trim_start().len();
+        let text=text.trim().to_owned();
         if text.len()>MAX_LINE_TEXT{return rejected_lyrics();}
-        timed.push((start,end,text));
+        let mut tags=word_tag.captures_iter(body).peekable();
+        let mut offset=tags.peek().map_or(0, |tag|tag.get(0).unwrap().start());
+        let mut spans=Vec::new();
+        while let Some(tag)=tags.next() {
+            let from=tag.get(0).unwrap().end();
+            let to=tags.peek().map_or(body.len(), |next|next.get(0).unwrap().start());
+            let begin=offset.saturating_sub(leading).min(text.len());
+            offset+=to-from;
+            let finish=offset.saturating_sub(leading).min(text.len());
+            let range=tag[1].parse::<u32>().ok().zip(tag[2].parse::<u32>().ok())
+                .and_then(|(relative,len)|start.checked_add(relative).zip((len>0).then_some(len)))
+                .and_then(|(a,len)|a.checked_add(len).filter(|b|*b<=end).map(|b|(a,b)));
+            if let Some((a,b))=range.filter(|_|begin<finish) {
+                spans.push(TimedSpan{from:begin,to:finish,start_ms:a,end_ms:b});
+            }
+        }
+        if !valid_spans(&text,&spans) { spans.clear(); }
+        timed.push((start,end,text,spans));
     }
     if timed.is_empty(){return parse_lrc(raw);}
     timed.sort_by_key(|line|line.0);
     let mut lines=Vec::new();
-    for (i,(start,end,text)) in timed.iter().enumerate() {
-        lines.push(LyricsLine{t:*start as f32/1000.0,text:text.clone()});
+    for (i,(start,end,text,spans)) in timed.iter().enumerate() {
+        lines.push(LyricsLine{t:*start as f32/1000.0,text:text.clone(),spans:spans.clone()});
         // 短暂换气保留上一句，只在至少 3 秒的间奏或尾奏清空歌词。
         if end>start && timed.get(i+1).is_none_or(|next|next.0.saturating_sub(*end)>=3000) {
-            lines.push(LyricsLine{t:*end as f32/1000.0,text:String::new()});
+            lines.push(LyricsLine{t:*end as f32/1000.0,text:String::new(),spans:Vec::new()});
         }
     }
     Lyrics{synced:lines.iter().any(|line|!line.text.is_empty()),lines}
@@ -371,17 +407,44 @@ fn cache_path(track:&str,artist:&str,duration:f64)->std::path::PathBuf {
     crate::model::config_dir().join("lyrics").join(format!("{hash:016x}.lrc"))
 }
 
+fn valid_spans(text: &str, spans: &[TimedSpan]) -> bool {
+    spans.len() <= 512 && spans.iter().all(|s|s.from<s.to && s.to<=text.len() &&
+        text.is_char_boundary(s.from) && text.is_char_boundary(s.to) &&
+        s.start_ms<s.end_ms && s.end_ms<=86_400_000)
+        && spans.windows(2).all(|ss|ss[0].to<=ss[1].from && ss[0].start_ms<=ss[1].start_ms)
+}
+
+const TIMED_CACHE_LIMIT: usize = MAX_TEXT * 6;
+
 fn read_cache(path:&std::path::Path)->Option<Lyrics> {
     use std::io::Read;
     let file=std::fs::File::open(path).ok()?;
-    if file.metadata().ok()?.len()>MAX_TEXT as u64{rejected_lyrics();return None;}
-    let mut raw=String::new();file.take(MAX_TEXT as u64+1).read_to_string(&mut raw).ok()?;
-    let lyrics=parse_lrc(&raw);
+    if file.metadata().ok()?.len()>TIMED_CACHE_LIMIT as u64{rejected_lyrics();return None;}
+    let mut raw=String::new();
+    file.take(TIMED_CACHE_LIMIT as u64+1).read_to_string(&mut raw).ok()?;
+    if raw.len()>TIMED_CACHE_LIMIT {return None;}
+    let lyrics=if let Some(json)=raw.strip_prefix("DAOZAI_TIMED_LYRICS_1\n") {
+        let lines:Vec<LyricsLine>=serde_json::from_str(json).ok()?;
+        if lines.len()>MAX_LINES || lines.iter().any(|l|!l.t.is_finite() || !(0.0..=86400.0).contains(&l.t)
+            || l.text.len()>MAX_LINE_TEXT || !valid_spans(&l.text,&l.spans)
+            || l.spans.first().is_some_and(|s| s.start_ms as f32 + 1.0 < l.t * 1000.0))
+            || lines.windows(2).any(|ls|ls[0].t>ls[1].t) { return None; }
+        Lyrics{lines,synced:true}
+    } else {parse_lrc(&raw)};
     (lyrics.synced && lyrics.lines.iter().any(|l|!l.text.is_empty())).then_some(lyrics)
 }
 
 fn write_cache(path:&std::path::Path,lyrics:&Lyrics) {
     if let Some(parent)=path.parent(){if std::fs::create_dir_all(parent).is_err(){return;}}
+    if lyrics.lines.iter().any(|line|!line.spans.is_empty()) {
+        if let Ok(json)=serde_json::to_string(&lyrics.lines) {
+            let timed=format!("DAOZAI_TIMED_LYRICS_1\n{json}");
+            if timed.len()<=TIMED_CACHE_LIMIT {
+                let _=crate::model::atomic_write(path,timed.as_bytes());
+                return;
+            }
+        }
+    }
     let raw=lyrics.lines.iter().map(|line|format!("[{:02}:{:06.3}]{}\n",(line.t/60.0) as u32,line.t%60.0,line.text)).collect::<String>();
     let _=crate::model::atomic_write(path,raw.as_bytes());
 }
@@ -952,6 +1015,23 @@ mod tests {
             let l=parse_krc(&format!("[1000,2000]上一句\n[{},2000]下一句",3000+gap));
             assert_eq!(l.lines[l.index_at(3.0).unwrap()].text,"");
         }
+    }
+
+    #[test]
+    fn measured_lyrics_spans_survive_cache_reload() {
+        let l=parse_krc("[1000,1600]<0,150,0>  \u{4f60}<300,800,0> know  ");
+        assert_eq!(l.lines[0].text,"\u{4f60} know");
+        assert_eq!(l.lines[0].spans,vec![
+            TimedSpan{from:0,to:3,start_ms:1000,end_ms:1150},
+            TimedSpan{from:3,to:8,start_ms:1300,end_ms:2100}
+        ]);
+        assert!(parse_lrc("[00:01.00]plain").lines[0].spans.is_empty());
+        assert!(parse_krc("[1000,1500]<1200,999,0>late").lines[0].spans.is_empty());
+        let p=std::env::temp_dir().join(format!("daozai-timed-cache-{}.lrc",std::process::id()));
+        write_cache(&p,&l);
+        let restored=read_cache(&p).unwrap();
+        let _=std::fs::remove_file(p);
+        assert_eq!(restored.lines[0].spans,l.lines[0].spans);
     }
 
     #[test]

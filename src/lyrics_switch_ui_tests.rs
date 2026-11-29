@@ -293,3 +293,57 @@ fn artist_filled_in_later_requeries_lyrics_with_the_full_credit(){
     assert_eq!(second,Some(("微风细雨".into(),"邓丽君".into())),"补上歌手后要按完整署名重新查询");
     finish(&mut h,release);
 }
+
+
+#[cfg(feature="sdk-js")]
+#[test]
+fn composable_lyrics_style_draws_timed_segments_and_independent_static_surface() {
+    use crate::sdk_spike::local::appearance_assets::Kind;
+    use eframe::egui::Color32;
+    use std::fs;
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|error|error.into_inner());
+    let mut h=H::new();
+    lyrics_on(&mut h);
+    let dir=crate::model::config_dir().join("test-composable-lyrics-style");
+    let manifest=dir.join("plugin.json");
+    let id="test.composable-music-style";
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("cover.png"),include_bytes!("../spike/examples/celadon-skin/cover.png")).unwrap();
+    fs::write(dir.join("lyrics.json"),include_str!("../docs/plugins/examples/lyrics-style-composable.json")).unwrap();
+    fs::write(&manifest,serde_json::json!({
+        "id":id,"name":"Composable lyrics","author":"Test","version":"1.0.0","api":1,
+        "runtime":"assets","owner":"appearance","entry":"lyrics.json","cover":"cover.png",
+        "capabilities":["appearance.lyrics"],"dataVersion":1,"permissions":{},"settings":[],
+    }).to_string()).unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable(id,true).unwrap();
+    h.app.plugins.select_appearance(Kind::Lyrics,Some(id)).unwrap();
+    let media=song("QQMusic.exe","Test Title","Test Artist",180.0);
+    showing(&mut h,&media,"[00:05]A你\n[00:09]Next");
+    h.app.ly.lyrics.as_mut().unwrap().lines[0].spans=vec![
+        crate::lyrics::TimedSpan{from:0,to:1,start_ms:5000,end_ms:6000},
+        crate::lyrics::TimedSpan{from:1,to:4,start_ms:8000,end_ms:9000},
+    ];
+    let colors=|h:&H| h.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text()=="A你" => Some(text.galley.rows.iter()
+            .flat_map(|row|row.visuals.mesh.vertices.iter()).map(|v|v.color).collect::<Vec<_>>()),
+        _=>None,
+    }).flatten().collect::<Vec<_>>();
+    h.frame(vec![]);
+    assert!(colors(&h).iter().any(|c|c.b()>0xE0 && c.r()<0x80),"completed measured segment");
+    assert!(colors(&h).contains(&Color32::from_rgb(0xD1,0xD5,0xDB)),"unstarted measured segment");
+    h.app.settings.island_lyric_style=false;
+    h.frame(vec![]);
+    assert!(!colors(&h).iter().any(|c|c.b()>0xE0 && c.r()<0x80));
+    h.app.show_page(crate::app::MUSIC_PAGE);
+    h.hover(H::local(250.0,65.0),0.65);
+    let static_appearance=|h:&H| h.shapes.iter().any(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text()=="A你" =>
+            text.override_text_color.is_some_and(|c| c==Color32::from_rgb(0x11,0x18,0x27)),
+        _=>false,
+    });
+    assert!(static_appearance(&h),"expanded profile must apply with island styling off");
+    h.app.settings.expanded_lyric_style=false;
+    h.frame(vec![]);
+    assert!(!static_appearance(&h));
+}

@@ -82,6 +82,35 @@ action 接收按钮 ID 和表单值，event 接收事件名和事件数据。两
 
 歌词配色包的 `lyrics.json` 写成 `{"active":"#FFC069","inactive":"#9EA8B5"}`，至少填写一个颜色。启用包后在「设置 → 音乐 → 歌词配色」选择，`active` 对应当前歌词，`inactive` 对应其余歌词。省略的颜色沿用内置值。
 
+### 可组合歌词样式（入口版本 2）
+
+仍使用 `runtime: "assets"`、`owner: "appearance"`、`capabilities: ["appearance.lyrics"]`、`entry: "lyrics.json"`。保持 `dataVersion: 1`、`settings: []`、`permissions: {}`；入口 JSON 用独立的 `version: 2`。旧式 `active` / `inactive` 包继续可用。版本 2 需要包含新接口的宿主；不要标为兼容 0.6.72，也不要在宿主发布前上架至正式集市。
+
+```json
+{
+  "version": 2,
+  "island": {
+    "base": "#D1D5DB",
+    "highlight": {"mode": "segment", "colors": ["#38BDF8", "#A78BFA", "#F9A8D4"]},
+    "offsetY": {"from": 0, "to": -2, "driver": "segment", "easing": "pulse"}
+  },
+  "expanded": {
+    "base": "#FFFFFF",
+    "outline": {"color": "#111827", "width": 1}
+  }
+}
+```
+
+上例在岛上按片段渐变跟唱，展开则为无动画描边。也可把高亮、描边、透明度和位移任意组合，不需要为每个效果申报能力。两个位置可单独声明，用户也可在「设置 → 音乐 → 歌词」独立关闭样式，不会关闭原有歌词。
+
+- `base`：当前句基础色，省略时使用宿主当前句颜色；旧字段 `active`、`inactive` 继续提供展开页兼容配色。
+- `highlight`：`line` 给当前句整行上色；`segment` 用歌词源的真实分段时间显示已唱和未唱部分。1 色为纯色，2 至 8 色为渐变；只有逐行或纯文本时不伪造逐字时间。
+- `opacity`（0.25–1）和 `offsetY`（−3 至 3 逻辑点）：由 `line` 或 `segment` 进度驱动，支持 `linear`、`smooth` 或 `pulse`。
+- `outline`：颜色和 0.25–1.5 逻辑点宽度；颜色字段为 `#RRGGBB`。
+- 宿主管理歌词、时间偏移、播放进度和绘制，插件不接收歌词数据，不新增脚本、外部请求或文件权限。暂停不推进，拖动按当前位置重新计算；文字换行仍由宿主管理。
+
+
+
 - 画布字体包的 `fonts.json` 格式为 `{"fonts":[{"name":"站酷快乐体","file":"ZCOOLKuaiLe-Regular.ttf"}]}`。可列出 1 至 4 个名称和文件各不相同的字型，支持 TTF 与 OTF，单个最多 8 MiB，整包最多 16 MiB。包根目录须有 `LICENSE` 或 `OFL.txt`。启用后，画布文字可用 `font:"站酷快乐体"`，宿主以 `plugin:站酷快乐体` 注册。缺字、停用或卸载时沿用岛仔字体。 [站酷快乐体样例](../../spike/examples/font-zh/plugin.json) · [Google Fonts 字体许可](https://github.com/google/fonts/blob/main/ofl/zcoolkuaile/OFL.txt)
 
 - 皮肤包入口最多 4 KiB，例如 `{"base":"cream","colors":{"paper":"#F4F8F6","ink":"#20382F","accent":"#248161"}}`。经典 `classic` 和奶油 `cream` 开放 `paper`（底色）、`ink`（文字）和 `accent`（强调色）。毛玻璃 `glass_light`、`glass_dark` 和悬浮云 `fluid` 开放 `accent`，保留原来的透明度和纹理。至少提供一个 `#RRGGBB` 颜色。缺少的颜色沿用基础皮肤。可参考[青瓷皮肤样例](../../spike/examples/celadon-skin/plugin.json)。

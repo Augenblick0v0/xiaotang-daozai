@@ -309,6 +309,20 @@ impl App {
                 let ink=if active {active_ink.unwrap_or(theme::WHITE)}else{inactive_ink.unwrap_or(theme::GRAY)};
                 let row=col.faded((1.0-distance.abs()*0.35).clamp(0.0,1.0));
                 let font=row.font(if active {12.0}else{10.0},if active {W::Semibold}else{W::Regular});
+                #[cfg(feature="sdk-js")]
+                if let Some(surface)=self.plugins.lyrics_surface(false).filter(|_|active && self.settings.expanded_lyric_style && line.text.len()<=crate::lyrics_style::STYLED_TEXT_LIMIT) {
+                    let width=132.0*c.s;
+                    let (mut job,map)=crate::lyrics_style::job(&line.text,font.clone(),ink,width,
+                        |s|row.painter.layout_no_wrap(s.to_owned(),font.clone(),ink).size().x);
+                    job.wrap.max_rows=3;
+                    job.wrap.break_anywhere=true;
+                    let galley=row.painter.layout_job(job);
+                    let y=64.0+distance*29.0-galley.size().y/(2.0*c.s);
+                    crate::lyrics_style::draw(&row,row.pos(246.0,y),galley,&map,line,
+                        self.lyric_position(),lyrics.line_end(index,self.media.duration as f32),surface,ink,
+                        self.media.playing,lyrics.synced);
+                    continue;
+                }
                 // 维语等从右往左的歌词：先按阅读顺序分行再逐行转换（#200）。
                 let text=crate::rtl_text::display_wrapped(&line.text,132.0*c.s,|s|row.painter.layout_no_wrap(s.to_owned(),font.clone(),ink).size().x).into_owned();
                 let mut job=egui::text::LayoutJob::simple(text,font,ink,132.0*c.s);
