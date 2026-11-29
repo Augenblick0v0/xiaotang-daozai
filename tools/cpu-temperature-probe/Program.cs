@@ -32,11 +32,15 @@ try
                 var reading = Select(cpu.Name, cpu.Sensors
                     .Where(s => s.SensorType == SensorType.Temperature)
                     .Select(s => (s.Name, s.Value)));
-                if (reading is not null)
-                    readings.Add(reading);
+                float? packageWatts = SelectPackagePower(cpu.Sensors
+                    .Where(s => s.SensorType == SensorType.Power)
+                    .Select(s => (s.Name, s.Value)));
+                if (reading is not null || packageWatts is not null)
+                    readings.Add(new Reading(cpu.Name, reading?.Sensor, reading?.Celsius, packageWatts));
             }
 
-            if (readings.Count != 0)
+            if (readings.Count != 0 && (i == 2 || readings.All(r =>
+                r.Celsius is not null && r.PackageWatts is not null)))
                 return Emit("ok", elevated, PawnIo.Version?.ToString(), readings);
             if (i < 2)
                 Thread.Sleep(500);
@@ -68,6 +72,14 @@ static int Emit(string status, bool? elevated, string? driverVersion, IReadOnlyL
     };
 }
 
+static float? SelectPackagePower(IEnumerable<(string Name, float? Value)> sensors)
+{
+    foreach (var (name, value) in sensors)
+        if (name is "CPU Package" or "Package" && value is float w && float.IsFinite(w) && w is > 0f and <= 2000f)
+            return w;
+    return null;
+}
+
 static Reading? Select(string cpu, IEnumerable<(string Name, float? Value)> sensors)
 {
     // LHM 0.9.6: Intel package, or AMD die temperature (prefer Tdie to Tctl).
@@ -95,7 +107,11 @@ static int SelfTest()
     Check("invalid", [("CPU Package", float.NaN), ("CPU Package", float.PositiveInfinity),
         ("CPU Package", 0), ("CPU Package", 151), ("Core (Tctl)", 66), ("CCD1 (Tdie)", 53)], null);
     Check("empty", [], null);
-    Console.WriteLine("5 sensor selection checks passed.");
+    if (SelectPackagePower([("CPU Cores", 16), ("CPU Package", 28.5f)]) != 28.5f ||
+        SelectPackagePower([("Package", 15), ("SoC", 9)]) != 15f ||
+        SelectPackagePower([("Package", float.NaN), ("CPU Cores", 11)]) is not null)
+        throw new InvalidOperationException("Unexpected package power selection");
+    Console.WriteLine("5 sensor selection checks passed. 3 package power checks passed.");
     return 0;
 
     static void Check(string cpu, (string Name, float? Value)[] input, Reading? expected)
@@ -105,4 +121,4 @@ static int SelfTest()
     }
 }
 
-internal sealed record Reading(string Cpu, string Sensor, float Celsius);
+internal sealed record Reading(string Cpu, string? Sensor, float? Celsius, float? PackageWatts = null);

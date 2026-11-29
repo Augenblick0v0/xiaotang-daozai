@@ -1,4 +1,4 @@
-# CPU package temperature feasibility probe (Windows x64)
+# CPU package temperature and power feasibility probe (Windows x64)
 
 Standalone, pre-integration. Does not install or start a driver or service, change access
 controls, start Core Temp, or change Daozai. The only enabled LibreHardwareMonitor
@@ -14,7 +14,7 @@ dotnet run -c Release --no-build
 ```
 
 The real probe prints one versioned JSON record and exits. Exit codes: 0 valid package
-sample; 2 driver install marker not detected; 3 no valid package sample (may include
+temperature and/or power sample; 2 driver install marker not detected; 3 no valid package sample (may include
 an inaccessible or stopped driver); 4 explicit permission error; 5 other error;
 64 bad arguments. The process token’s elevation status is included, not modified.
 
@@ -23,7 +23,7 @@ an inaccessible or stopped driver); 4 explicit permission error; 5 other error;
 1. On Windows x64 without PawnIO, require exit 2, empty readings, and no setup prompt.
 2. On Intel i5-12450H and AMD Ryzen 7 5800H, after explicitly approved installation
    of the official signed PawnIO driver, run as standard user and elevated, separately.
-   Compare source-labelled package/die temperatures at idle, load and after sleep
+   Compare source-labelled package/die temperatures and package watts at idle, load and after sleep
    against the corresponding reading from LibreHardwareMonitor. Do not compare a
    hottest-core reading to a package/die value as if they were identical.
 3. With insufficient privilege, blocked or missing driver, or an unsupported sensor,
