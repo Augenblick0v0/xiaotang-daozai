@@ -1,7 +1,7 @@
 //! 本地插件监视、脚本日志和离线试跑。
 
 use super::*;
-use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Mutex, time::SystemTime};
+use std::{cell::{Cell, RefCell}, collections::VecDeque, rc::Rc, sync::Mutex, time::SystemTime};
 
 const POLL: Duration = Duration::from_millis(200);
 const DEBOUNCE: Duration = Duration::from_millis(160);
@@ -51,6 +51,7 @@ impl WatchedPackage {
         let mut files = Self::files(base, &record.origin, &package.manifest.entry, &manifest);
         files.extend(package.canvas_images.keys().map(|name| base.join(name)));
         files.extend(package.font_assets.keys().map(|name| base.join(name)));
+        files.extend(package.pet_body_images.keys().map(|name| base.join(name)));
         let stamps = Self::read_stamps(&files);
         Self {
             files,
@@ -197,6 +198,11 @@ impl LocalPlugins {
             record.source_grant = None;
         }
         record.values = package.settings_values(&record.values);
+        #[cfg(windows)]
+        {
+            record.device_use_granted &= package.manifest.declares_device_use();
+            record.codex_tasks_granted &= package.manifest.has_capability("codex.tasks");
+        }
         record.package = Some(package);
         #[cfg(windows)]
         let previous_secret = {
@@ -267,6 +273,19 @@ fn source_ready(source: &Value) -> bool {
     source["status"].as_str() == Some("ready") && source["text"].is_string()
 }
 
+pub(super) const SCRIPT_TIMEOUT: &str = "插件计算超时";
+
+#[derive(Debug)]
+pub(super) struct ScriptTimeout;
+
+impl std::fmt::Display for ScriptTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(SCRIPT_TIMEOUT)
+    }
+}
+
+impl std::error::Error for ScriptTimeout {}
+
 pub(super) fn run_script(
     source: &[u8],
     entry: &str,
@@ -283,7 +302,13 @@ pub(super) fn run_script(
     let captured = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&captured);
     let end = Instant::now() + Duration::from_millis(30);
-    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= end)));
+    let timed_out = Rc::new(Cell::new(false));
+    let interrupted = Rc::clone(&timed_out);
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        if Instant::now() < end { return false; }
+        interrupted.set(true);
+        true
+    })));
     let output = ctx.with(|c| -> Result<String> {
         let console = Object::new(c.clone())?;
         console.set(
@@ -326,6 +351,7 @@ pub(super) fn run_script(
         };
         match execute() {
             Ok(raw) => Ok(raw),
+            Err(_) if timed_out.get() => Err(Box::new(ScriptTimeout)),
             Err(Error::Exception) => {
                 let thrown = c.catch();
                 let detail = thrown

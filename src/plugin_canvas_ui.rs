@@ -9,7 +9,7 @@ mod motion;
 #[path = "plugin_canvas_pet.rs"]
 mod pet;
 
-pub(crate) use motion::{draw_live_with_pet, LiveOptions, LiveResult};
+pub(crate) use motion::{draw_live, draw_live_with_pet, LiveOptions, LiveResult};
 
 use crate::{
     paint::Card,
@@ -190,9 +190,10 @@ pub(crate) fn draw(
     canvas: &Arc<Canvas>,
     area: Rect,
     theme: CanvasTheme,
+    pinned_elapsed: Option<Duration>,
     image: impl FnMut(&str, Vec2, Fit) -> Option<(egui::TextureId, Vec2)>,
 ) -> bool {
-    let result = draw_canvas(c, id, canvas, area, theme, None, image);
+    let result = draw_canvas(c, id, canvas, area, theme, pinned_elapsed, image);
     if let Some(delay) = result.repaint_after {
         let dt = c.ui.input(|input| input.predicted_dt).max(0.0);
         c.ui.ctx()
@@ -229,8 +230,9 @@ fn draw_canvas(
         revision: 0,
         allow_action: false,
         interactive: false,
+        pinned_elapsed,
     };
-    motion::draw_live_frame(c, id, canvas, area, theme, options, None, pinned_elapsed, image)
+    draw_live(c, id, canvas, area, theme, options, image)
 }
 
 pub(crate) fn has_pinned_text_flow(nodes: &[Node]) -> bool {
@@ -973,7 +975,7 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                         let card = Card::new(ui, Pos2::ZERO, area);
-                        assert_eq!(draw(&card, "first-frame", &canvas, area, fallback, |_, _, _| {
+                        assert_eq!(draw(&card, "first-frame", &canvas, area, fallback, None, |_, _, _| {
                             std::thread::sleep(FRAME_BUDGET + Duration::from_millis(1));
                             Some((texture.id(), texture.size_vec2()))
                         }), expected);
@@ -1056,6 +1058,7 @@ mod tests {
                         &canvas,
                         card.rect(16.0, 42.0, 387.0, canvas.height),
                         theme,
+                        None,
                         |name, _, _| (name == "badge.svg").then(|| (texture.id(), texture.size_vec2())),
                     )
                 };

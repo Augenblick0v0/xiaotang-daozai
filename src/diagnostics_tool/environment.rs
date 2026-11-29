@@ -27,7 +27,7 @@ use windows_sys::Win32::System::{
 };
 
 use crate::messenger::windows::{company_name, registry_string};
-use crate::smtc::{music_log, player_process};
+use crate::smtc::{music_log, player_process, MediaQueryError};
 
 const MESSENGERS: &[&str] = &["weixin", "wechat", "wxwork", "feishu", "dingtalk", "qq"];
 const PLAYERS: &[&str] = &["cloudmusic", "qqmusic", "kugou", "sodamusic", "kwmusic", "bodian_pc", "spotify", "applemusic"];
@@ -60,21 +60,56 @@ pub(super) fn collect() -> Map<String, Value> {
     })).collect();
     info.insert("Screens".into(), json!(screens));
     process_details(&mut info);
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    let media = std::thread::Builder::new().spawn(move || {
-        let _ = send.send(crate::smtc::diagnostic_sessions());
-    });
-    if let Some(sessions) = media.ok().and_then(|_| receive.recv_timeout(std::time::Duration::from_secs(5)).ok()).flatten() {
-        info.insert("MediaSessions".into(), json!(sessions));
-    } else {
-        info.insert("MediaQuery".into(), json!("无法读取系统媒体会话"));
-    }
+    record_media_query(&mut info, collect_media_query());
     recent_events(&mut info);
     info
 }
 
+fn collect_media_query() -> Result<Vec<Value>, MediaQueryError> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let _worker = std::thread::Builder::new().spawn(move || {
+        let _ = send.send(crate::smtc::diagnostic_sessions());
+    }).map_err(|_| MediaQueryError::new("DiagnosticWorker.Start", "ThreadStartFailed"))?;
+    receive.recv_timeout(std::time::Duration::from_secs(5)).map_err(|error| {
+        MediaQueryError::new("DiagnosticWorker.Wait", match error {
+            RecvTimeoutError::Timeout => "Timeout",
+            RecvTimeoutError::Disconnected => "Disconnected",
+        })
+    })?
+}
+
+pub(super) fn record_media_query(info: &mut Map<String, Value>, query: Result<Vec<Value>, MediaQueryError>) {
+    match query {
+        Ok(sessions) => {
+            info.insert("MediaSessions".into(), json!(sessions));
+        }
+        Err(error) => {
+            info.insert("MediaQuery".into(), json!("无法读取系统媒体会话"));
+            info.insert("MediaQueryError".into(), error.json());
+        }
+    }
+}
+
 fn utf16(text: &[u16]) -> String {
     String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_media_query_distinguishes_no_sessions_from_timeout() {
+        let mut success = Map::new();
+        record_media_query(&mut success, Ok(Vec::new()));
+        assert_eq!(success, Map::from_iter([("MediaSessions".into(), json!([]))]));
+
+        let mut failure = Map::new();
+        record_media_query(&mut failure, Err(MediaQueryError::new("DiagnosticWorker.Wait", "Timeout")));
+        assert_eq!(failure["MediaQueryError"], json!({"Stage": "DiagnosticWorker.Wait", "Kind": "Timeout"}));
+        assert!(!failure.contains_key("MediaSessions"));
+    }
 }
 
 fn graphics() -> Vec<Value> {

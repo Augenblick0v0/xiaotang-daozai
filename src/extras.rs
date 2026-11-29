@@ -1692,17 +1692,19 @@ fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
         ui.separator();
         let count = snapshot.map_or(BUNDLED_SUPPORTERS, |data| data.count);
         ui.label(crate::tr!("已有 {count} 位朋友请岛仔喝过咖啡", "{count} people have supported Daozai";));
-        ui.horizontal_wrapped(|ui| {
+        let view_wall = ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(crate::tr!("最近支持", "Recent Supporters")).size(11.0).weak());
             let image = match snapshot {
                 Some(data) => egui::Image::from_bytes(format!("bytes://supporters/recent-{}.webp", data.version), data.recent.clone()),
                 None => egui::Image::new(egui::include_image!("../assets/support/recent.webp")),
             }.max_size(egui::vec2(190.0, 29.0)).alt_text(crate::tr!("最近支持的朋友", "Recent Daozai supporters"));
             add_support_image(ui, image, SUPPORT_RECENT_URI);
-            if ui.link(crate::tr!("查看感谢墙 →", "View supporters →")).clicked() {
-                ui.ctx().data_mut(|data| data.insert_temp(wall_id, true));
-            }
-        });
+            ui.link(crate::tr!("查看感谢墙 →", "View supporters →")).clicked()
+        }).inner;
+        if view_wall {
+            ui.ctx().data_mut(|data| data.insert_temp(wall_id, true));
+            supporters.refresh_on_open(ui.ctx());
+        }
     } else {
         release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
     }
@@ -1857,7 +1859,7 @@ pub(crate) fn settings_tab_group_for_tests(tab:usize)->&'static str{settings_tab
 
 fn settings_sidebar_row(
     ui: &mut egui::Ui, name: &str, icon: egui::ImageSource<'static>, row_h: f32,
-    selected: bool, wireless: bool,
+    selected: bool, wireless: bool, plugin: Option<&str>,
     #[cfg(feature="sdk-js")] navigation_icon: Option<&crate::sdk_spike::local::NavigationIcon>,
 ) -> egui::Response {
     let ctx = ui.ctx().clone();
@@ -1872,34 +1874,83 @@ fn settings_sidebar_row(
         ui.painter().rect_filled(rect, 7.0, fill);
     }
     let icon_bg = egui::Rect::from_center_size(egui::pos2(rect.left()+21.0,rect.center().y),egui::vec2(23.0,23.0));
-    #[cfg(feature="sdk-js")]
-    let use_default_icon = if let Some(navigation_icon) = navigation_icon {
-        let painter = ui.painter();
-        let [r, g, b] = navigation_icon.background();
-        painter.rect_filled(icon_bg, 6.0, Color32::from_rgb(r, g, b));
-        crate::plugin_canvas_ui::draw_navigation_icon(
-            painter, icon_bg, navigation_icon.commands(), Color32::WHITE,
-        );
-        false
-    } else {
-        true
-    };
-    #[cfg(not(feature="sdk-js"))]
-    let use_default_icon = true;
-    if use_default_icon {
-        if wireless { paint_wireless_settings_icon(ui, icon_bg, icon); }
-        else { egui::Image::new(icon).paint_at(ui, icon_bg); }
+    if let Some(id) = plugin {
+        settings_plugin_icon(ui, icon_bg, id, #[cfg(feature="sdk-js")] navigation_icon);
     }
+    else if wireless { paint_wireless_settings_icon(ui, icon_bg, icon); }
+    else { egui::Image::new(icon).paint_at(ui, icon_bg); }
     let color = if selected {
         settings_color(&ctx, Color32::WHITE, Color32::from_rgb(30,34,41))
     } else {
         settings_color(&ctx, Color32::from_gray(225), Color32::from_gray(55))
     };
-    ui.painter().with_clip_rect(rect.shrink2(egui::vec2(5.0,0.0))).text(
+    let mut text_clip = rect.shrink2(egui::vec2(5.0,0.0));
+    #[cfg(feature="sdk-js")]
+    if plugin.is_some() {
+        text_clip.max.x -= 38.0;
+        crate::sdk_spike::local::sidebar_plugin_tag(ui, rect);
+    }
+    ui.painter().with_clip_rect(text_clip).text(
         egui::pos2(rect.left()+40.0,rect.center().y), egui::Align2::LEFT_CENTER, name,
         egui::FontId::proportional(13.0), color,
     );
     response
+}
+
+fn settings_plugin_icon(
+    ui: &egui::Ui, rect: egui::Rect, id: &str,
+    #[cfg(feature="sdk-js")] navigation_icon: Option<&crate::sdk_spike::local::NavigationIcon>,
+) {
+    let painter = ui.painter();
+    #[cfg(feature="sdk-js")]
+    if let Some(icon) = navigation_icon {
+        let [r, g, b] = icon.background();
+        painter.rect_filled(rect, 6.0, Color32::from_rgb(r, g, b));
+        crate::plugin_canvas_ui::draw_navigation_icon(painter, rect, icon.commands(), Color32::WHITE);
+        return;
+    }
+    let bg = match id {
+        "daozai.notes" => Color32::from_rgb(181, 119, 37),
+        "daozai.gold" => Color32::from_rgb(162, 114, 24),
+        "daozai.live-pay" => Color32::from_rgb(34, 142, 101),
+        "daozai.world-clock" => Color32::from_rgb(57, 126, 175),
+        _ => Color32::from_rgb(102, 86, 171),
+    };
+    painter.rect_filled(rect, 6.0, bg);
+    let at = |x, y| rect.min + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.3, Color32::WHITE);
+    let line = |a, b| { painter.line_segment([a, b], stroke); };
+    let box_outline = |a, b| {
+        painter.rect_stroke(egui::Rect::from_min_max(a, b), 2.0, stroke, egui::StrokeKind::Inside);
+    };
+    match id {
+        "daozai.notes" => {
+            box_outline(at(6.0, 5.0), at(17.0, 18.0));
+            line(at(9.0, 9.0), at(14.0, 9.0));
+            line(at(9.0, 12.0), at(14.0, 12.0));
+            line(at(9.0, 15.0), at(12.0, 15.0));
+        }
+        "daozai.gold" => {
+            painter.add(egui::Shape::closed_line(vec![at(4.5, 15.5), at(7.5, 8.0),
+                at(15.5, 8.0), at(18.5, 15.5)], stroke));
+            line(at(9.0, 10.5), at(14.0, 10.5));
+        }
+        "daozai.live-pay" => {
+            box_outline(at(4.5, 6.0), at(18.5, 17.0));
+            painter.circle_stroke(rect.center(), 2.6, stroke);
+        }
+        "daozai.world-clock" => {
+            let center = rect.center();
+            painter.circle_stroke(center, 6.5, stroke);
+            line(at(11.5, 7.5), center);
+            line(center, at(14.5, 13.0));
+        }
+        _ => {
+            box_outline(at(6.0, 6.0), at(17.0, 17.0));
+            line(at(11.5, 9.0), at(11.5, 14.0));
+            line(at(9.0, 11.5), at(14.0, 11.5));
+        }
+    }
 }
 
 impl App {
@@ -1934,7 +1985,7 @@ impl App {
         let icon = settings_tab_module(start).and_then(|page|self.plugins.appearance_icon(page,true)).unwrap_or(icon);
         let selected = (start..=end).contains(&self.settings_tab);
         if settings_sidebar_row(
-            ui, name, icon, row_h, selected, start == SETTINGS_TAB_WIRELESS,
+            ui, name, icon, row_h, selected, start == SETTINGS_TAB_WIRELESS, None,
             #[cfg(feature="sdk-js")]
             None,
         ).clicked() && !selected {
@@ -2109,10 +2160,10 @@ impl App {
                                         if self.plugins.status_page_settings_hidden(id) {continue;}
                                         let selected = self.settings_tab == SETTINGS_TAB_PLUGIN_DETAIL
                                             && self.settings_plugin.as_ref() == Some(id);
-                                        let icon = egui::include_image!("../assets/settings-icons/system/pages.svg");
+                                        let icon = egui::include_image!("../assets/settings-icons/system/shelf.svg");
                                         let response = ui.push_id(("plugin-settings-sidebar", id), |ui| {
                                             settings_sidebar_row(
-                                                ui, name, icon, row_h, selected, false,
+                                                ui, name, icon, row_h, selected, false, Some(id),
                                                 self.plugins.navigation_icon(id),
                                             ).on_hover_text(name)
                                         }).inner;
@@ -2289,7 +2340,7 @@ impl App {
                             #[derive(Clone)]
                             struct PageDrag(egui::Id);
                             #[cfg(feature = "sdk-js")]
-                            let plugins: Vec<_> = self.plugins.status_page_preferences()
+                            let plugins: Vec<_> = self.plugins.independent_status_page_preferences()
                                 .filter(|(_, _, enabled, _)| *enabled)
                                 .map(|(id, _, _, _)| id.to_owned()).collect();
                             #[cfg(not(feature = "sdk-js"))]
@@ -2544,7 +2595,13 @@ impl App {
                             setting_row(ui,crate::tr!("岛仔吉祥物", "Daozai Mascot"),crate::tr!("收起时常驻，播放音乐时一起唱歌", "Show the mascot when collapsed and animate it during music playback"),&mut pet);
                             if pet!=self.settings.pet {self.set_pet(pet);}
                             #[cfg(feature="sdk-js")]
-                            self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Pet,None);
+                            {
+                                use crate::sdk_spike::local::appearance_assets::Kind;
+                                self.plugins.appearance_picker(ui, Kind::PetBody, None);
+                                if self.plugins.appearance_id(Kind::PetBody).is_none() {
+                                    self.plugins.appearance_picker(ui, Kind::Pet, None);
+                                }
+                            }
                             settings_advanced(ui,"settings-appearance-advanced",|ui|{
                                 setting_row(ui,crate::tr!("OLED 像素偏移", "OLED Pixel Shift"),crate::tr!("防止 OLED 屏幕烧屏：收起静止时让岛体缓慢移动几个像素，不改动你保存的位置", "Move the collapsed island a few pixels to reduce OLED burn-in. Your saved position is preserved."),&mut self.settings.oled_shift);
                             });
@@ -2614,6 +2671,8 @@ impl App {
                                 ui.separator();
                                 setting_row(ui,crate::tr!("展开时显示歌词", "Lyrics in Expanded View"),crate::tr!("在播放器右侧同步滚动", "Scroll synced lyrics beside playback controls"),&mut self.settings.lyrics_enabled);
                                 self.show_lyrics=self.settings.lyrics_enabled;
+                                #[cfg(feature="sdk-js")]
+                                self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Lyrics,None);
                                 ui.separator();
                                 let mut advance=-self.settings.lyric_delay_ms as f64/1000.0;
                                 if setting_number(ui,crate::tr!("时间偏移", "Timing Offset"),&mut advance,-5.0,5.0,crate::tr!(" 秒", " sec"),0.1){self.settings.lyric_delay_ms=(-advance*1000.0).round()as i32;}

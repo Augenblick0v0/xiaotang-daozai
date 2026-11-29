@@ -339,11 +339,13 @@ pub struct Settings {
     pub show_performance: bool,
     pub performance_bar: crate::performance::BarStyle,
     pub performance_metrics: u16,
+    pub performance_temperature: bool,
+    pub(crate) performance_metric_order: Vec<crate::performance::Metric>,
     pub performance_view: crate::performance::View,
     pub clock_12h: bool,
     pub clock_period: u8,
     pub clock_seconds: bool,
-    pub resident_order: Vec<usize>,
+    pub(crate) resident_order: Vec<crate::bar_layout::ResidentItem>,
     pub system_hud: bool,
     pub input_language_hud: bool,
     pub bluetooth_notifications: bool,
@@ -423,12 +425,20 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), language: Language::default(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), language: Language::default(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
 impl Settings {
     pub fn avoids_top_bar(&self) -> bool { self.avoid_top_bar && !self.top_bar_on_top }
+
+    pub(crate) fn performance_visible_metrics(&self) -> u16 {
+        if self.performance_temperature {
+            self.performance_metrics
+        } else {
+            self.performance_metrics & !crate::performance::Metric::TEMPERATURE_MASK
+        }
+    }
 
     /// 主窗口（灵动岛）的界面缩放倍率。
     pub fn island_scale(&self) -> f32 {
@@ -465,6 +475,7 @@ impl Settings {
     pub fn load() -> Self {
         let mut s = Self::default();
         let mut resident_custom_seen=false;
+        let mut performance_temperature = None;
         for (k, v) in read_kv(&config_dir().join("settings.txt")) {
             match k.as_str() {
                 "language" => s.language = Language::parse(&v),
@@ -486,14 +497,7 @@ impl Settings {
                 "browser_minimal" => s.browser_minimal = v == "1",
                 "avoid_browsers" => s.avoid_browsers = v != "0",
                 "avoid_apps" => s.avoid_apps = serde_json::from_str(&v).unwrap_or_default(),
-                "resident_order" => {
-                    let mut order:Vec<usize>=v.split(',').filter_map(|n|n.parse().ok()).collect();
-                    if order.len()==6 && !order.contains(&crate::bar_layout::WEATHER) {
-                        if let Some(clock)=order.iter().position(|slot|*slot==crate::bar_layout::CLOCK){order.insert(clock+1,crate::bar_layout::WEATHER);}
-                    }
-                    if order.len()==7 && !order.contains(&crate::bar_layout::PERFORMANCE) {order.push(crate::bar_layout::PERFORMANCE);}
-                    if crate::bar_layout::valid_order(&order){s.resident_order=order;}
-                }
+                "resident_order" => s.resident_order = crate::bar_layout::ResidentItem::parse_order(&v),
                 "show_page_shortcuts" => s.show_page_shortcuts = v == "1",
                 "hide_page_arrows" => s.hide_page_arrows = v == "1",
                 "page_order" => {
@@ -518,7 +522,21 @@ impl Settings {
                 "show_weather" => s.show_weather = v != "0",
                 "show_performance" => s.show_performance = v != "0",
                 "performance_bar" => s.performance_bar = crate::performance::BarStyle::parse(&v),
-                "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics) & 0x1ff,
+                "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics) & 0x3ff,
+                "performance_temperature" => performance_temperature = Some(v == "1"),
+                "performance_metric_order" => {
+                    use crate::performance::Metric;
+                    let mut seen = 0;
+                    s.performance_metric_order = v.split(',')
+                        .filter_map(|part| part.parse::<u16>().ok())
+                        .filter_map(|bit| Metric::ALL.into_iter().find(|m| m.bit() == bit))
+                        .filter(|m| {
+                            let exists = seen & m.bit() != 0;
+                            seen |= m.bit();
+                            !exists
+                        })
+                        .collect();
+                }
                 "performance_view" => s.performance_view = crate::performance::View::parse(&v),
                 "visible_pages" if (6..=11).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
                     for (enabled,value) in s.visible_pages.iter_mut().zip(v.bytes()) { *enabled=value==b'1'; }
@@ -590,6 +608,8 @@ impl Settings {
                 _ => {}
             }
         }
+        s.performance_temperature = performance_temperature
+            .unwrap_or(s.performance_metrics & crate::performance::Metric::TEMPERATURE_MASK != 0);
         if !s.visible_pages.contains(&true) { s.visible_pages[0]=true; }
         for (hidden,enabled) in s.hidden_settings_pages.iter_mut().zip(s.visible_pages) {
             *hidden &= !enabled;
@@ -630,8 +650,10 @@ impl Settings {
                 ("show_performance".into(),u8::from(self.show_performance).to_string()),
                 ("performance_bar".into(),self.performance_bar.key().into()),
                 ("performance_metrics".into(),self.performance_metrics.to_string()),
+                ("performance_temperature".into(),u8::from(self.performance_temperature).to_string()),
+                ("performance_metric_order".into(),self.performance_metric_order.iter().map(|m| m.bit().to_string()).collect::<Vec<_>>().join(",")),
                 ("performance_view".into(),self.performance_view.key().into()),
-                ("resident_order".into(),self.resident_order.iter().map(usize::to_string).collect::<Vec<_>>().join(",")),
+                ("resident_order".into(),self.resident_order.iter().map(crate::bar_layout::ResidentItem::key).collect::<Vec<_>>().join(",")),
                 ("clock_period".into(), self.clock_period.to_string()),
                 ("clock_12h".into(), (self.clock_12h as u8).to_string()),
                 ("clock_seconds".into(), (self.clock_seconds as u8).to_string()),
@@ -1073,6 +1095,42 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn performance_temperature_preserves_legacy_selection_and_saves_disabled_state() {
+        use crate::performance::Metric;
+        let _guard = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = std::env::temp_dir().join(format!("daozai-temperature-settings-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.txt");
+        let previous = std::env::var_os("DAOZAI_DATA_DIR");
+        std::env::set_var("DAOZAI_DATA_DIR", &dir);
+
+        fs::write(&path, "performance_metrics=7\n").unwrap();
+        let disabled_by_default = Settings::load();
+        let selected = Metric::Cpu.bit() | Metric::TEMPERATURE_MASK;
+        fs::write(&path, format!("performance_metrics={selected}\n")).unwrap();
+        let legacy = Settings::load();
+        let mut settings = legacy.clone();
+        settings.performance_temperature = false;
+        settings.save();
+        let disabled = Settings::load();
+
+        match previous {
+            Some(previous) => std::env::set_var("DAOZAI_DATA_DIR", previous),
+            None => std::env::remove_var("DAOZAI_DATA_DIR"),
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+
+        assert!(!Settings::default().performance_temperature);
+        assert!(!disabled_by_default.performance_temperature);
+        assert!(legacy.performance_temperature);
+        assert_eq!(legacy.performance_visible_metrics(), selected);
+        assert!(!disabled.performance_temperature);
+        assert_eq!(disabled.performance_metrics, selected);
+        assert_eq!(disabled.performance_visible_metrics(), Metric::Cpu.bit());
+    }
 
     #[test]
     fn wechat_wake_shortcut_validates_the_whole_combination() {

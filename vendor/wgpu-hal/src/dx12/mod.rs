@@ -44,6 +44,8 @@ mod suballocation;
 mod types;
 mod view;
 
+pub use device::upload_buffer_stats;
+
 use std::{ffi, fmt, mem, num::NonZeroU32, ops::Deref, sync::Arc};
 
 use arrayvec::ArrayVec;
@@ -598,6 +600,8 @@ pub struct Device {
     render_doc: auxil::renderdoc::RenderDoc,
     null_rtv_handle: descriptor::Handle,
     mem_allocator: Mutex<suballocation::GpuAllocatorWrapper>,
+    upload_buffers: Mutex<ArrayVec<Buffer, 8>>,
+    reuse_upload_buffers: bool,
     dxc_container: Option<Arc<shader_compilation::DxcContainer>>,
     counters: Arc<wgt::HalCounters>,
 }
@@ -620,6 +624,9 @@ impl Adapter {
 
 impl Drop for Device {
     fn drop(&mut self) {
+        for buffer in mem::take(self.upload_buffers.get_mut()) {
+            self.release_buffer(buffer);
+        }
         self.rtv_pool.lock().free_handle(self.null_rtv_handle);
         if self
             .private_caps
@@ -776,6 +783,7 @@ pub struct Buffer {
     resource: Direct3D12::ID3D12Resource,
     size: wgt::BufferAddress,
     allocation: Option<suballocation::AllocationWrapper>,
+    upload_capacity: u64,
 }
 
 unsafe impl Send for Buffer {}

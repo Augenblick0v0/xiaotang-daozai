@@ -58,6 +58,27 @@ fn example_font() -> &'static Path {
 }
 
 #[test]
+fn lyrics_palette_pack_validates_and_persists_explicit_selection() -> Result<()> {
+    for invalid in ["{}", r#"{"active":null}"#, r##"{"active":"#FF00"}"##, r##"{"extra":"#ABCDEF"}"##] {
+        assert!(Pack::decode(Kind::Lyrics, invalid).is_err(), "{invalid}");
+    }
+    let files = Fixtures::new()?;
+    let id = "test.lyrics-colors";
+    let path = files.pack(id, Kind::Lyrics, json!({"active":"#FFC069"}))?;
+    let state = files.0.join("state");
+    let mut plugins = LocalPlugins::open(state.clone());
+    plugins.install(&path)?;
+    plugins.enable(id, true)?;
+    assert_eq!(plugins.appearance_lyrics(), (None, None));
+    plugins.select_appearance(Kind::Lyrics, Some(id))?;
+    let mut plugins = LocalPlugins::open(state);
+    assert_eq!(plugins.appearance_lyrics(), (Some(egui::Color32::from_rgb(255, 192, 105)), None));
+    plugins.enable(id, false)?;
+    assert_eq!(plugins.appearance_lyrics(), (None, None));
+    Ok(())
+}
+
+#[test]
 fn sdk_spike_canvas_font_pack_rejects_invalid_assets() -> Result<()> {
     use super::super::font_assets::{self, Entry};
 
@@ -156,6 +177,7 @@ fn save_font_preview(host: &LocalPlugins, dir: &Path) -> Result<()> {
                 crate::theme::font(15.0, crate::theme::W::Semibold), egui::Color32::WHITE);
             plugin_canvas_ui::draw(&card, "font-preview", &canvas, card.rect(16.0, 42.0, 387.0, 172.0),
                 plugin_canvas_ui::CanvasTheme { palette: None, accent: None, background: egui::Color32::BLACK },
+                None,
                 |_, _, _| None);
         });
     });

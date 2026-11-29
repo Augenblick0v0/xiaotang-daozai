@@ -22,6 +22,8 @@ struct Shell {
     readback_at: Option<Instant>,
     #[cfg(windows)]
     was_interactive_transition: bool,
+    #[cfg(windows)]
+    layered_capture_bounds: egui::Rect,
     media: smtc::Shared,
     seek_rx: Option<(&'static str,std::sync::mpsc::Receiver<bool>)>,
     media_control:Option<smtc::ControlWorker>,
@@ -369,6 +371,8 @@ impl Shell {
             readback_at: None,
             #[cfg(windows)]
             was_interactive_transition: false,
+            #[cfg(windows)]
+            layered_capture_bounds: egui::Rect::NOTHING,
             media,
             seek_rx: None,
             media_control:None,
@@ -953,6 +957,10 @@ impl eframe::App for Shell {
         let draw_cost=frame_start.elapsed()-pre_cost;
         #[allow(unused_mut)]
         let mut native_cost=Duration::ZERO;
+        #[allow(unused_mut)]
+        let mut readback_trace = ([0_usize; 2], Duration::ZERO, false);
+        #[cfg(windows)]
+        let mut window_timings=None;
         #[cfg(all(windows, feature = "sdk-material"))]
         let mut out = out;
         #[cfg(windows)]
@@ -992,16 +1000,32 @@ impl eframe::App for Shell {
             // 读回完成本身触发的那一帧若画面没变就停下，静止时不会一直空转。
             if native.wants_frames() {
                 let (shot,other_input)=ctx.input(|i|(
-                    i.events.iter().rev().find_map(|e|match e{egui::Event::Screenshot{image,..}=>Some(image.clone()),_=>None}),
+                    i.events.iter().rev().find_map(|e| match e {
+                        egui::Event::Screenshot { image, user_data, .. } => {
+                            let region = user_data.data.as_ref()
+                                .and_then(|data| data.downcast_ref::<eframe::egui_wgpu::capture::ReadbackRegion>())
+                                .copied();
+                            Some((image.clone(), region))
+                        }
+                        _ => None,
+                    }),
                     i.events.iter().any(|e|!matches!(e,egui::Event::Screenshot{..})),
                 ));
-                let changed=shot.as_ref().is_some_and(|image|native.present_frame(image.size,image.as_raw()));
+                let changed = shot.as_ref().is_some_and(|(image, region)| {
+                    let start = Instant::now();
+                    let changed = native.present_readback(image.size, image.as_raw(), *region);
+                    readback_trace = (image.size, start.elapsed(), changed);
+                    changed
+                });
                 let startup_capture=(!self.hidden && native.waiting_for_first_layered_frame())
                     .then(||self.frame_at+Duration::from_secs_f64(1.0/60.0));
                 // 若首张截图没产生回调，也继续尝试，直到正常交接或走轮廓回退。
                 if let Some(deadline)=startup_capture {schedule_repaint(ctx,deadline.saturating_duration_since(Instant::now()));}
                 // 动画刚停稳时也交付最后一帧，避免最终位置延迟到下一次闲置刷新。
                 let capture_transition=interactive_transition || (last_transition_frame && !self.hidden);
+                if !capture_transition {
+                    self.layered_capture_bounds = egui::Rect::NOTHING;
+                }
                 let interactive=other_input || capture_transition || startup_capture.is_some();
                 if shot.is_none() || changed || interactive {
                     // 输入结束后，短暂的切换过渡仍需逐帧交付。
@@ -1010,9 +1034,16 @@ impl eframe::App for Shell {
                         None=>{
                             self.readback_at=Some(now);
                             let data=if let Some(deadline)=startup_capture {
-                                egui::UserData::new(eframe::InteractiveCapture(deadline))
+                                egui::UserData::new(eframe::InteractiveCapture { deadline, region: None })
                             } else if capture_transition && self.app.render_compat_running {
-                                egui::UserData::new(eframe::InteractiveCapture(self.frame_at+Duration::from_secs_f64(1.0/60.0)))
+                                let region = native.layered_readback_surface().and_then(|surface| {
+                                    self.layered_capture_bounds = self.layered_capture_bounds.union(ctx.paint_bounds()).union(out.region);
+                                    daozai::layered::readback_region(surface, self.layered_capture_bounds, ctx.pixels_per_point())
+                                });
+                                egui::UserData::new(eframe::InteractiveCapture {
+                                    deadline: self.frame_at + Duration::from_secs_f64(1.0 / 60.0),
+                                    region,
+                                })
                             } else {Default::default()};
                             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(data));
                         }
@@ -1038,14 +1069,19 @@ impl eframe::App for Shell {
             });
             native.request_crop(tight,out.geometry_transitioning);
             let native_start=Instant::now();
-            if let Some(wait)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()}) {
+            let (wait,timings)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()});
+            let repaint_start=Instant::now();
+            if let Some(wait)=wait {
                 ctx.request_repaint_after(wait);
             }
             let pill_hover=(!self.hidden && out.resident_clip.is_some()
                 && self.app.settings.island_shape==daozai::model::IslandShape::Pill).then_some(out.hit);
             let outside_hover_cursor=env.desktop_cursor.filter(|_| !self.hidden && out.watch_outside_hover);
+            let hover_start=Instant::now();
             native.watch_outside_hover(pill_hover,outside_hover_cursor,ppp,self.app.settings.dock);
-            native_cost=native_start.elapsed();
+            let now=Instant::now();
+            native_cost=now-native_start;
+            window_timings=Some((timings,hover_start-repaint_start,now-hover_start));
             _frame.root_window_offset=native.paint_offset();
             native.set_page_scroll_area(out.page_scroll_area.filter(|_|!self.hidden && out.expanded),ppp);
             if !self.hidden && self.app.settings.dock==daozai::model::Dock::Top {
@@ -1241,11 +1277,20 @@ impl eframe::App for Shell {
         let elapsed=frame_start.elapsed();
         if elapsed>=Duration::from_millis(60) {
             let (page,open)=self.app.debug_state();
+            let timestamp=chrono::Utc::now().timestamp_millis();
+            let pid=std::process::id();
+            #[cfg(windows)]
+            let window_details=window_timings.map(|(timings,repaint,hover)|{
+                format!("｜窗口分段（ms） {timings}、重绘调度 {:.1}、悬停 {:.1}",
+                    repaint.as_secs_f64()*1000.0,hover.as_secs_f64()*1000.0)
+            }).unwrap_or_default();
+            #[cfg(not(windows))]
+            let window_details="";
             daozai::resources::append_log(&daozai::model::config_dir().join("diagnostics"),"frames",
-                &format!("帧 {:.0} ms｜页面 {}｜展开 {}｜前置 {:.0}｜岛体 {:.0}（插件 {:.1}）｜窗口 {:.0}｜设置 {:.0}",
+                &format!("帧 {:.0} ms｜页面 {}｜展开 {}｜前置 {:.0}｜岛体 {:.0}（插件 {:.1}）｜窗口 {:.0}｜设置 {:.0}｜time_ms={timestamp} pid={pid} compat={}{window_details}",
                     elapsed.as_secs_f64()*1000.0,page,open,pre_cost.as_secs_f64()*1000.0,draw_cost.as_secs_f64()*1000.0,
                     daozai::resources::PLUGIN_FRAME_US.load(std::sync::atomic::Ordering::Relaxed) as f64/1000.0,
-                    native_cost.as_secs_f64()*1000.0,settings_cost.as_secs_f64()*1000.0));
+                    native_cost.as_secs_f64()*1000.0,settings_cost.as_secs_f64()*1000.0,self.app.render_compat_running));
         }
         // 设了 DAOZAI_FRAME_TRACE 时逐帧记下动画帧：上一帧逻辑和逻辑之外（绘制、读回、提交、等待）各占多少。
         thread_local!{
@@ -1261,13 +1306,14 @@ impl eframe::App for Shell {
             if std::env::var_os("DAOZAI_FRAME_TRACE").is_some() {
                 let (page,open)=self.app.debug_state();
                 daozai::resources::append_log(&daozai::model::config_dir().join("diagnostics"),"frames",
-                    &format!("间隔 {:.0} ms｜页面 {}｜展开 {}｜上帧逻辑 {:.1}（前置 {:.1}、设置窗口 {:.1}、其余 {:.1}、材质与提醒 {:.1}）｜逻辑之外 {:.1}｜本帧岛体 {:.1}（插件 {:.1}）｜窗口 {:.1}｜本帧前置：{}｜过渡 {} 交互起点 {} 兼容 {}",
+                    &format!("间隔 {:.0} ms｜页面 {}｜展开 {}｜上帧逻辑 {:.1}（前置 {:.1}、设置窗口 {:.1}、其余 {:.1}、材质与提醒 {:.1}）｜逻辑之外 {:.1}｜本帧岛体 {:.1}（插件 {:.1}）｜窗口 {:.1}｜本帧前置：{}｜过渡 {} 交互起点 {} 兼容 {}｜读回 {}×{}｜分层呈现 {} {:.2} ms",
                         interval.as_secs_f64()*1000.0,page,open,logic.as_secs_f64()*1000.0,
                         parts[0].as_secs_f64()*1000.0,parts[1].as_secs_f64()*1000.0,parts[2].as_secs_f64()*1000.0,parts[3].as_secs_f64()*1000.0,
                         interval.saturating_sub(logic).as_secs_f64()*1000.0,draw_cost.as_secs_f64()*1000.0,
                         daozai::resources::PLUGIN_FRAME_US.load(std::sync::atomic::Ordering::Relaxed) as f64/1000.0,
                         native_cost.as_secs_f64()*1000.0,pre_parts,out.interactive_transition,
-                        _frame.interactive_frame_start.is_some(),self.app.render_compat_running));
+                        _frame.interactive_frame_start.is_some(),self.app.render_compat_running,
+                        readback_trace.0[0], readback_trace.0[1], readback_trace.2, readback_trace.1.as_secs_f64() * 1000.0));
             }
         }
         PREVIOUS_FRAME.set(Some((frame_start,elapsed)));
@@ -1530,6 +1576,11 @@ mod open_path_tests {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(all(windows, feature = "sdk-js"))]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--codex-task-hook") {
+        daozai::sdk_spike::codex_tasks::run_hook();
+        return std::process::ExitCode::SUCCESS;
+    }
     #[cfg(any(feature="sdk-js",feature="sdk-wasm"))]
     if let Some(code)=daozai::sdk_spike::command(){return code;}
     daozai::locale::set(daozai::model::Settings::load().language);

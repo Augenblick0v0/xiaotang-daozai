@@ -1,6 +1,6 @@
 use crate::app::App;
 use crate::extras::{settings_card, settings_control_row, settings_hint, settings_label};
-use crate::plugin_notice::{Bridge, Event};
+use crate::plugin_notice::{Bridge, Decision, Event};
 use eframe::egui;
 
 #[derive(Default)]
@@ -9,6 +9,7 @@ pub(crate) struct NoticeHost {
     source_id: String,
     source_name: String,
     message: String,
+    screen_locked: bool,
 }
 
 impl App {
@@ -34,7 +35,7 @@ impl App {
         {
             bridge.display(
                 self.settings.notifications,
-                self.settings.notification_preview,
+                self.settings.notification_preview && !self.plugin_notice_host.screen_locked,
             );
             for event in bridge.drain() {
                 self.receive_plugin_notice(event);
@@ -60,6 +61,22 @@ impl App {
         }
     }
 
+    pub(crate) fn set_plugin_notice_screen_locked(&mut self, locked: bool) {
+        if self.plugin_notice_host.screen_locked == locked {
+            return;
+        }
+        self.plugin_notice_host.screen_locked = locked;
+        if let Some(bridge) = &self.plugin_notice_host.bridge {
+            bridge.display(self.settings.notifications, self.settings.notification_preview && !locked);
+        }
+    }
+
+    pub(crate) fn submit_plugin_notice_decision(&mut self, source: &str, id: &str, decision: Decision) -> bool {
+        self.settings.notifications && self.settings.notification_preview
+            && !self.plugin_notice_host.screen_locked
+            && self.plugin_notice_host.bridge.as_ref().is_some_and(|bridge| bridge.decide(source, id, decision))
+    }
+
     pub(crate) fn plugin_notice_settings(&mut self, ui: &mut egui::Ui) {
         let host = &mut self.plugin_notice_host;
         settings_label(ui, crate::tr!("本机通知来源", "Local notification sources"));
@@ -78,7 +95,10 @@ impl App {
             };
             settings_hint(
                 ui,
-                crate::tr!("接入端可发送通知、更新状态并处理你点击的动作。关闭提醒会暂停接收，撤销全部授权会关闭本机接口。", "Connected apps can send notifications, update status, and handle actions. Turning off reminders pauses delivery. Revoking all access closes the local endpoint."),
+                crate::tr!(
+                    "接入端可更新状态并接收你在岛上确认的操作。显示通知正文后，可处理接入端发来的审批和提问。",
+                    "Connected apps can update their status and receive actions you confirm on the island. Enable notification previews to handle approval requests and questions."
+                ),
             );
             for source in bridge.sources() {
                 ui.push_id(&source.id, |ui| {
@@ -147,7 +167,7 @@ impl App {
         if let Some(bridge) = &self.plugin_notice_host.bridge {
             bridge.display(
                 self.settings.notifications,
-                self.settings.notification_preview,
+                self.settings.notification_preview && !self.plugin_notice_host.screen_locked,
             );
         }
     }

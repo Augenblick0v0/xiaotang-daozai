@@ -8,6 +8,44 @@ use serde_json::json;
 
 const START: i64 = 1_795_500_000;
 
+#[test]
+fn pinned_flow_shows_the_full_text_to_its_end() {
+    let text = "核对常驻文字".repeat(30) + "完整末尾";
+    let canvas = |text: &str| Canvas::parse_pinned(json!({
+        "width": 150,
+        "nodes": [{"text":text,"at":[15,15],"size":11,"max_width":135,
+            "loop":{"kind":"flow","period_ms":60000}}]
+    })).unwrap().1;
+    let ctx = egui::Context::default();
+    theme::load_fonts(&ctx);
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let c = Card::new(ui, Pos2::ZERO, ui.clip_rect());
+            let mut short = canvas("便签").nodes;
+            assert!(!pinned_text_flow(&c, &mut short, Transform::new(1.0), 80.0, Duration::ZERO));
+            assert!(short[0].looping.is_none());
+            for (elapsed, expect_at_start) in [(Duration::ZERO, true), (Duration::from_millis(59700), false)] {
+                let mut nodes = canvas(&text).nodes;
+                assert!(pinned_text_flow(&c, &mut nodes, Transform::new(1.0), 80.0, elapsed));
+                let Kind::Group { group, clip: Some(clip), .. } = &nodes[0].kind else {
+                    panic!("滚动文字应固定裁剪区域");
+                };
+                assert_eq!(clip[2].initial(), 65.0);
+                let Kind::Text { text: displayed, max_width: None, at, .. } = &group[0].kind else {
+                    panic!("裁剪组内应保留未截断文字");
+                };
+                assert_eq!(displayed, &text);
+                if expect_at_start {
+                    assert_eq!(at[0].initial(), 15.0);
+                } else {
+                    let bounds = hit::bounds(&c, &group[0], Transform::new(1.0));
+                    assert!((bounds.right() - 80.0).abs() < 1.0, "{bounds:?}");
+                }
+            }
+        });
+    });
+}
+
 fn theme() -> CanvasTheme {
     CanvasTheme {
         palette: Some(GLASS_DARK),
@@ -64,6 +102,7 @@ fn frame(
                             revision,
                             allow_action: true,
                             interactive: true,
+                            pinned_elapsed: None,
                         },
                         |_, _, _| None,
                     );
@@ -274,6 +313,7 @@ fn plugin_canvas_host_pet_uses_installed_sheet_and_sleep_stays_idle() {
                                 revision: 1,
                                 allow_action: false,
                                 interactive: false,
+                                pinned_elapsed: None,
                             },
                             Some(Arc::clone(&sheets)),
                             |_, _, _| None,

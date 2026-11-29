@@ -28,7 +28,7 @@ try {
             $env:DAOZAI_BUNDLED_HALO = (Get-Item -LiteralPath $HaloExecutable).FullName
             $trimFlags = $privatePaths | ForEach-Object { '"/d1trimfile:' + $_ + '"' }
             $env:CL = (@($originalCL) + $trimFlags) -join ' '
-            cargo +stable-x86_64-pc-windows-msvc build --locked --release --features sdk-js,sdk-material --bin daozai --target x86_64-pc-windows-msvc
+            cargo +stable-x86_64-pc-windows-msvc build --locked --release --features sdk-js,sdk-material --bin daozai --bin daozai-codex-adapter --target x86_64-pc-windows-msvc
             if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
         } finally {
             $env:CL = $originalCL
@@ -40,13 +40,16 @@ try {
         $Executable = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\daozai.exe'
     }
     $binary = Get-Item -LiteralPath $Executable
-    & (Join-Path $PSScriptRoot 'check-runtime.ps1') -Executable $binary.FullName
-    if ($binary.VersionInfo.FileVersion -ne $version -and $binary.VersionInfo.FileVersion -ne "$version.0") { throw 'Executable version mismatch' }
-    $bytes = [IO.File]::ReadAllBytes($binary.FullName)
-    foreach ($encoding in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
-        $content = $encoding.GetString($bytes).Replace('/', '\')
-        foreach ($private in $privatePaths) {
-            if ($content.IndexOf($private.Replace('/', '\'), [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "发布程序包含本机构建路径（$($encoding.WebName)）" }
+    $adapter = Get-Item -LiteralPath (Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\daozai-codex-adapter.exe')
+    foreach ($program in @($binary, $adapter)) {
+        & (Join-Path $PSScriptRoot 'check-runtime.ps1') -Executable $program.FullName
+        if ($program.VersionInfo.FileVersion -ne $version -and $program.VersionInfo.FileVersion -ne "$version.0") { throw "$($program.Name) 的版本不匹配" }
+        $bytes = [IO.File]::ReadAllBytes($program.FullName)
+        foreach ($encoding in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
+            $content = $encoding.GetString($bytes).Replace('/', '\')
+            foreach ($private in $privatePaths) {
+                if ($content.IndexOf($private.Replace('/', '\'), [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$($program.Name) 包含本机构建路径（$($encoding.WebName)）" }
+            }
         }
     }
     if (-not $NsisCompiler) {
@@ -63,6 +66,7 @@ try {
     if (Test-Path -LiteralPath $stagingDirectory) { throw 'Package directory already exists' }
     New-Item -ItemType Directory -Path $stagingDirectory -Force | Out-Null
     Copy-Item -LiteralPath $binary.FullName -Destination (Join-Path $stagingDirectory 'daozai.exe')
+    Copy-Item -LiteralPath $adapter.FullName -Destination $stagingDirectory
     # ZIP 保留给免安装使用和应用内更新；普通用户只需下载安装 EXE。
     @('LICENSE','THIRD_PARTY_NOTICES.txt') | ForEach-Object {
         Copy-Item -LiteralPath (Join-Path $projectRoot $_) -Destination $stagingDirectory -Recurse

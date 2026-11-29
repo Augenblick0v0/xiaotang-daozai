@@ -1,0 +1,23 @@
+{
+  "id": "example.image-file-drop",
+  "name": "图片压缩与转码",
+  "author": "岛仔",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": ["status.page", "settings", "file.drop"],
+  "dataVersion": 1,
+  "permissions": {},
+  "settings": [
+    {"key":"output-format","type":"choice","label":"输出格式","default":"jpeg","choices":[
+      {"label":"JPEG","value":"jpeg"}, {"label":"PNG","value":"png"}, {"label":"WebP","value":"webp"}
+    ]},
+    {"key":"longest-edge","type":"number","label":"最长边","default":"1920","min":64,"max":8192,"step":1,"unit":"px","precision":0},
+    {"key":"jpeg-quality","type":"number","label":"JPEG 画质","default":"82","min":1,"max":100,"step":1,"precision":0}
+  ],
+  "fileDrop": {"mode":"image","extensions":["png", "jpg", "jpeg", "webp"]},
+  "statusLayout": {"components": [{"type": "state"}, {"type": "text"}]}
+}

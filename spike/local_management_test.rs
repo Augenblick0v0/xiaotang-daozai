@@ -313,6 +313,55 @@ fn storage_limit_error_is_visible_in_local_plugin_details() -> Result<()> {
 }
 
 #[test]
+fn status_plugin_settings_info_has_a_page_without_a_save_button() -> Result<()> {
+    const ID: &str = "example.read-only-status";
+    const NAME: &str = "模拟只读状态详情";
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-read-only-settings-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir)?;
+    let manifest = dir.join("plugin.json");
+    fs::write(&manifest, serde_json::to_vec(&json!({
+        "id": ID, "name": NAME, "author": "岛仔", "version": "1.0.0", "api": 2,
+        "runtime": "js", "entry": "main.js", "cover": "cover.png", "owner": "status",
+        "capabilities": ["status.page"], "dataVersion": 1, "permissions": {}, "settings": [],
+        "data": ["info.json"],
+        "settingsInfo": [{
+            "title": "兼容名单",
+            "collapsed": false,
+            "source": {"file": "info.json"},
+            "labelField": "name",
+            "valueFields": ["state"]
+        }]
+    }))?)?;
+    fs::write(dir.join("main.js"), "function refresh() { return {status: null}; }")?;
+    fs::write(dir.join("cover.png"), include_bytes!("examples/payday/cover.png"))?;
+    fs::write(dir.join("info.json"), r#"[{"name": "键盘", "state": "已支持"}]"#)?;
+
+    let mut host = LocalPlugins::open(dir.join("installed"));
+    host.install(&manifest)?;
+    assert!(host.standalone_settings_pages().next().is_none());
+    host.enable(ID, true)?;
+    assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
+
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let settings = frame(&ctx, vec![], |ui| host.standalone_settings(ui, ID));
+    for label in ["兼容名单", "键盘", "已支持"] {
+        assert!(has_text(&settings, label), "只读设置页缺少 {label}");
+    }
+    assert!(!has_text(&settings, "保存设置"));
+
+    drop(host);
+    let _ = fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn status_page_management_opens_and_switches_independently() -> Result<()> {
     const ID: &str = "example.status-management";
     const NAME: &str = "模拟状态详情";
@@ -432,7 +481,6 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
     });
     assert_eq!(settings, Some(SettingsNavigation::Plugin(ID.into())));
     frame(&ctx, vec![], |ui| host.standalone_settings(ui, ID));
-    host.drafts.get_mut(ID).unwrap().insert("title".into(), "未保存的设置".into());
     let switch = ctx
         .read_response(egui::Id::new(("settings-plugin-switch", format!("{ID}:status-page"))))
         .expect("独立设置页开关")
@@ -442,7 +490,6 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
     assert!(host.records[ID].enabled);
     assert!(host.status_pages().next().is_none());
     assert!(!host.status_page_settings_hidden(ID), "普通关闭应保留左栏入口");
-    assert_eq!(host.drafts[ID]["title"], "未保存的设置");
     assert!(!has_text(&frame(&ctx, vec![], |ui| draw(ui, &mut host)), "打开"));
     assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
     assert!(has_text(&frame(&ctx, vec![], |ui| draw(ui, &mut host)), NAME));
@@ -492,6 +539,139 @@ fn status_page_management_opens_and_switches_independently() -> Result<()> {
     assert!(switch.rect.right() <= size.x, "插件名不能把开关挤出页面");
     drop(host);
     let _ = fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
+fn embedded_status_plugin_only_has_settings_in_its_owner_module() -> Result<()> {
+    const ID: &str = "example.payday";
+    const NAME: &str = "待办关联日子";
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-embedded-status-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+    ));
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json"))?;
+    let mut record = host.records[ID].clone();
+    let manifest = &mut record.package.as_mut().unwrap().manifest;
+    manifest.name = NAME.into();
+    manifest.capabilities.push("status.page".into());
+    host.put(ID, record)?;
+    host.enable(ID, true)?;
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+
+    let page_management = frame(&ctx, vec![], |ui| {
+        assert_eq!(host.status_page_settings(ui, ID), None);
+    });
+    assert!(!has_text(&page_management, NAME));
+    assert!(ctx.read_response(egui::Id::new(("settings-plugin-switch", ID))).is_none());
+
+    assert_eq!(host.settings_destination(ID), Some(crate::app::PAGE_SETTINGS_TABS[crate::app::TODO_PAGE]));
+    let tasks = frame(&ctx, vec![], |ui| host.settings(ui, "tasks", true));
+    assert!(has_text(&tasks, NAME));
+    assert!(has_text(&tasks, "插件"));
+    let paused = frame(&ctx, vec![], |ui| host.settings(ui, "tasks", false));
+    assert!(!has_text(&paused, NAME));
+
+    drop(host);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn days_settings_start_collapsed_and_open_for_direct_navigation() -> Result<()> {
+    const ID: &str = "daozai.days";
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-days-settings-fold-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+    ));
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json"))?;
+    let mut record = host.records["example.payday"].clone();
+    let manifest = &mut record.package.as_mut().unwrap().manifest;
+    manifest.id = ID.into();
+    manifest.name = "日子".into();
+    host.put(ID, record)?;
+    host.enable(ID, true)?;
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let mut draw = |ui: &mut egui::Ui| host.settings(ui, "tasks", true);
+    let closed = frame(&ctx, vec![], &mut draw);
+    assert!(has_text(&closed, "日子"));
+    assert!(!has_text(&closed, "倒计时名称"));
+    click(&ctx, "展开设置", &mut draw);
+    assert!(has_text(&frame(&ctx, vec![], &mut draw), "倒计时名称"));
+    click(&ctx, "收起", &mut draw);
+    assert!(!has_text(&frame(&ctx, vec![], &mut draw), "倒计时名称"));
+    assert!(host.settings_destination(ID).is_some());
+    assert!(has_text(&frame(&ctx, vec![], |ui| host.settings(ui, "tasks", true)), "倒计时名称"));
+    drop(host);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn days_standalone_settings_switch_persists_without_the_tasks_page() -> Result<()> {
+    const ID: &str = "daozai.days";
+    const NAME: &str = "我的日子";
+    let dir = std::env::temp_dir().join(format!("daozai-days-standalone-{}", std::process::id()));
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json"))?;
+    let mut record = host.records["example.payday"].clone();
+    let package = record.package.as_mut().unwrap();
+    package.manifest.id = ID.into();
+    package.manifest.name = NAME.into();
+    package.manifest.owner = "status".into();
+    package.manifest.capabilities = vec!["status.page".into(), "settings".into()];
+    package.source = "function refresh() { return {status: null}; }".into();
+    host.put(ID, record)?;
+    host.enable(ID, true)?;
+    host.tick_features(true, false, false, "2026-11-25");
+    host.tick_features(false, false, false, "2026-11-25");
+    assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
+    assert_eq!(host.status_pages().next(), Some((ID, NAME)));
+    assert!(!host.has_card());
+
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let tasks = frame(&ctx, vec![], |ui| host.settings(ui, "tasks", true));
+    assert!(!has_text(&tasks, NAME));
+    let settings = frame(&ctx, vec![], |ui| host.standalone_settings(ui, ID));
+    assert!(has_text(&settings, "启用我的日子"));
+    assert!(!has_text(&settings, "插件"));
+    host.drafts.get_mut(ID).unwrap().insert("title".into(), "未保存的日子".into());
+    let switch = ctx
+        .read_response(egui::Id::new(("settings-plugin-switch", "daozai.days:status-page")))
+        .expect("我的日子独立开关")
+        .rect
+        .center();
+    click_at(&ctx, switch, |ui| host.standalone_settings(ui, ID));
+    assert!(host.records[ID].enabled);
+    assert!(host.status_pages().next().is_none());
+    assert_eq!(host.drafts[ID]["title"], "未保存的日子");
+    drop(host);
+
+    let mut host = LocalPlugins::open(dir.clone());
+    assert_eq!(host.independent_status_page_preferences().next(), Some((ID, NAME, true, false)));
+    assert_eq!(host.standalone_settings_pages().next(), Some((ID, NAME)));
+    let pages = frame(&ctx, vec![], |ui| {
+        let _ = host.status_page_settings(ui, ID);
+    });
+    assert!(!has_text(&pages, "打开"));
+    let management_switch = ctx
+        .read_response(egui::Id::new(("settings-plugin-switch", ID)))
+        .expect("页面管理的独立开关")
+        .rect
+        .center();
+    click_at(&ctx, management_switch, |ui| {
+        let _ = host.status_page_settings(ui, ID);
+    });
+    assert_eq!(host.status_pages().next(), Some((ID, NAME)));
+    drop(host);
+    fs::remove_dir_all(dir)?;
     Ok(())
 }
 
@@ -558,6 +738,35 @@ fn management_buttons_jump_disable_and_confirm_uninstall() -> Result<()> {
     assert!(!host.records.contains_key("example.payday"));
     assert!(jumped);
     fs::remove_dir(dir)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn multiple_source_settings_confirm_authorization_once() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-source-confirmation-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+    ));
+    let id = "example.gold-price";
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/gold-price/plugin.json"))?;
+    host.enable(id, true)?;
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    click(&ctx, "授权数据源", |ui| host.standalone_settings(ui, id));
+    click(&ctx, "授权读取这些来源", |ui| host.standalone_settings(ui, id));
+    let confirmed = frame(&ctx, vec![], |ui| host.standalone_settings(ui, id));
+    assert!(host.source_grant(id).is_some());
+    assert!(has_text(&confirmed, "授权成功"));
+    assert!(!has_text(&confirmed, "授权读取这些来源"));
+    click(&ctx, "完成", |ui| host.standalone_settings(ui, id));
+    let settings = frame(&ctx, vec![], |ui| host.standalone_settings(ui, id));
+    assert!(has_text(&settings, "已授权"));
+    assert!(has_text(&settings, "等待读取"));
+    drop(host);
+    fs::remove_dir_all(dir)?;
     Ok(())
 }
 
@@ -768,6 +977,7 @@ fn market_buttons_install_and_update_an_existing_sample() -> Result<()> {
 fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<()> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use market_metrics::tests::next_request;
+    use market_state::MarketView;
     use std::{io::Write, net::TcpListener, sync::mpsc, thread};
 
     const ID: &str = "example.payday";
@@ -786,15 +996,17 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     let index_file = dir.join("catalog.json");
     market::pack(&sample, &bundle)?;
     market::submit(&bundle, &index_file)?;
-    let contents = |name: &str| -> Result<Vec<u8>> {
+    let contents = |channel, name: &str| -> Result<Vec<u8>> {
         let bytes = fs::read(dir.join(name))?;
         Ok(serde_json::to_vec(&json!({
-            "type": "file", "path": format!("preview/{name}"), "encoding": "base64",
+            "type": "file", "path": format!("{channel}/{name}"), "encoding": "base64",
             "size": bytes.len(), "content": STANDARD.encode(&bytes)
         }))?)
     };
-    let index_body = contents("catalog.json")?;
-    let zip_body = contents(ZIP)?;
+    let index_body = contents("preview", "catalog.json")?;
+    let zip_body = contents("preview", ZIP)?;
+    let stable_index = contents("stable", "catalog.json")?;
+    let stable_zip = contents("stable", ZIP)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     listener.set_nonblocking(true)?;
@@ -830,6 +1042,15 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
                 }
                 "GET /v1/stats?channel=preview HTTP/1.1" => {
                     ("统计 GET", snapshot(downloads, favorites))
+                }
+                "GET /contents/stable/catalog.json?ref=master HTTP/1.1" => {
+                    ("正式目录 GET", stable_index.clone())
+                }
+                "GET /contents/stable/plugin-example.payday-1.0.0.zip?ref=master HTTP/1.1" => {
+                    ("正式 ZIP GET", stable_zip.clone())
+                }
+                "GET /v1/stats?channel=stable HTTP/1.1" => {
+                    ("正式统计 GET", snapshot(14, 3))
                 }
                 "POST /v1/events HTTP/1.1" => {
                     assert_eq!(data["channel"], "preview");
@@ -895,6 +1116,19 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
         );
     };
     let click_button = |host: &mut LocalPlugins, label| click(&ctx, label, |ui| draw(host, ui));
+    let close_drawer = |host: &mut LocalPlugins| {
+        frame(
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            |ui| draw(host, ui),
+        );
+    };
     let finish = |host: &mut LocalPlugins| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -920,7 +1154,7 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     finish(&mut host);
     assert_requests("首次打开", &["目录 GET", "统计 GET", "ZIP GET"]);
     assert!(
-        host.market_stats_repaint_delay().is_none(),
+        host.market_view_repaint_delay(MarketView::Online).is_none(),
         "空闲集市无需定时刷新"
     );
     click_button(&mut host, "收藏 0");
@@ -929,24 +1163,14 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     click_button(&mut host, "已安装");
     click_button(&mut host, "去插件集市");
     click_button(&mut host, "本地测试");
-    click_button(&mut host, "官方");
+    click_button(&mut host, if market::IS_PREVIEW_BUILD { "预览集市" } else { "官方" });
     click_button(&mut host, "发薪倒计时");
     let detail = egui::Id::new("plugin-market-details");
     assert_eq!(
         ctx.data(|data| data.get_temp::<String>(detail)).as_deref(),
         Some(ID)
     );
-    let _ = frame(
-        &ctx,
-        vec![egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }],
-        |ui| draw(&mut host, ui),
-    );
+    close_drawer(&mut host);
     assert!(ctx.data(|data| data.get_temp::<String>(detail)).is_none());
     let _ = frame(&ctx, vec![], |ui| {
         ui.label("其他设置");
@@ -963,26 +1187,55 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
         host.records[ID].package.as_ref().unwrap().manifest.version,
         "1.0.0"
     );
-    assert_eq!(host.market_counts(ID).unwrap().downloads, 1);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().downloads, 1);
     assert_requests("安装", &["ZIP GET", "下载 POST"]);
     let catalog = host.market_catalog(true).unwrap();
     let entry = &catalog.entries[0];
     host.set_favorite(entry, true)?;
     finish(&mut host);
-    assert_eq!(host.market_counts(ID).unwrap().favorites, 1);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().favorites, 1);
     assert_requests("收藏", &["收藏 POST"]);
     host.remove_favorite(ID)?;
     finish(&mut host);
-    assert_eq!(host.market_counts(ID).unwrap().favorites, 0);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().favorites, 0);
     assert_requests("取消收藏", &["取消收藏 POST"]);
 
     drop(host);
     let mut host = open()?;
     host.ensure_official_catalog();
-    assert_eq!(host.market_counts(ID).unwrap().downloads, 1);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().downloads, 1);
     assert!(host.market_catalog(true).is_some());
     assert!(!host.market_pending());
     assert_requests("重启后恢复目录和统计", &[]);
+
+    host.set_stable_test_index(url::Url::parse(&format!(
+        "http://{addr}/contents/stable/catalog.json?ref=master"
+    ))?);
+    host.stable_market_metrics = Some(market_metrics::MarketMetrics::for_stable_view_test(
+        &storage,
+        url::Url::parse(&format!("http://{addr}"))?,
+    ));
+    click_button(&mut host, "正式集市");
+    finish(&mut host);
+    assert_requests("打开正式集市", &["正式目录 GET", "正式统计 GET", "正式 ZIP GET"]);
+    let stable = host.market_view_catalog(MarketView::Stable).unwrap();
+    assert_ne!(stable.path, host.market_catalog(true).unwrap().path);
+    assert_eq!(host.market_view_counts(MarketView::Stable, ID).unwrap().downloads, 14);
+    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().downloads, 1);
+    let out = frame(&ctx, vec![], |ui| draw(&mut host, ui));
+    assert!(has_text(&out, "14"));
+    assert!(has_text(&out, "仅浏览"));
+    assert!(!has_text(&out, "安装"));
+    click_button(&mut host, "发薪倒计时");
+    let out = frame(&ctx, vec![], |ui| draw(&mut host, ui));
+    assert!(out.shapes.iter().any(|shape| matches!(
+        &shape.shape, egui::Shape::Text(text) if text.galley.text().contains("下载 14 · 收藏 3")
+    )));
+    assert!(!has_text(&out, "安装"));
+    close_drawer(&mut host);
+    click_button(&mut host, "预览集市");
+    finish(&mut host);
+    assert_requests("切回预览集市", &["ZIP GET"]);
     stop.send(())?;
     server.join().unwrap();
     fs::remove_dir_all(dir)?;
@@ -1114,6 +1367,45 @@ fn header_tabs_keep_market_on_the_left_in_a_right_aligned_title_row() {
     };
     assert!(x("集市") < x("已安装"));
     let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn market_names_the_preview_channel_with_or_without_a_local_catalog() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("daozai-market-channel-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let mut host = LocalPlugins::open(dir.join("installed"));
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let preview = option_env!("DAOZAI_TEST_BUILD").is_some();
+    let draw = |host: &mut LocalPlugins, ui: &mut egui::Ui| {
+        host.manage(
+            ui,
+            true,
+            true,
+            true,
+            #[cfg(feature = "sdk-material")]
+            None,
+        );
+    };
+    let online = frame(&ctx, vec![], |ui| draw(&mut host, ui));
+    assert_eq!(has_text(&online, "预览集市"), preview);
+    assert!(!has_text(&online, "本地测试"));
+
+    let catalog = dir.join("catalog.json");
+    fs::write(&catalog, r#"{"format":1,"plugins":[]}"#)?;
+    host.set_market_catalog(&catalog)?;
+    let online = frame(&ctx, vec![], |ui| draw(&mut host, ui));
+    assert_eq!(has_text(&online, "预览集市"), preview);
+    assert_eq!(has_text(&online, "官方"), !preview);
+    assert!(has_text(&online, "本地测试"));
+    click(&ctx, "本地测试", |ui| draw(&mut host, ui));
+    assert!(has_text(
+        &frame(&ctx, vec![], |ui| draw(&mut host, ui)),
+        "本地测试集市",
+    ));
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1374,9 +1666,8 @@ fn guide_opens_from_the_market_copies_a_prompt_and_stacks_the_template_form() {
     for expected in ["卡片与标注", "自绘画布", "岛上常驻", "交互与数据", "页面交互"] {
         assert!(has_text(&expanded, expected), "{expected}");
     }
-    let pinned_description = "开启常驻的插件在岛收起时一起显示，可在「页面管理 › 岛上显示」排序。同一插件可提供多张轮播画布。";
-    assert!(has_text(&expanded, pinned_description));
-    assert!(text_rect("岛上常驻").bottom() <= text_rect(pinned_description).top());
+    assert!(text_rect("已开启的插件在岛收起时一起显示").left() >= text_rect("岛上常驻").left() - 1.0);
+    assert!(!has_text(&expanded, "收起时轮流显示至多三个插件的简短内容，可在岛设置里排序"));
     click_in(&ctx, WINDOW, capabilities_title, |ui| draw(&mut host, ui));
     let collapsed = frame_in(&ctx, WINDOW, vec![], |ui| draw(&mut host, ui));
     assert!(!has_text(&collapsed, "卡片与标注"));

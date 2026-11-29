@@ -132,16 +132,29 @@ fn launch_compatible_with(prefer_vulkan:bool,options:eframe::NativeOptions,launc
     }
 }
 
-/// 验收与排障：设置环境变量 `DAOZAI_RENDERER=wgpu` 直接使用兼容图形后端，
-/// 在正常电脑上也能检查 OpenGL 失败后用户会看到的画面。
-fn forced_compatible()->bool {
-    std::env::var("DAOZAI_RENDERER").is_ok_and(|value|value.trim().eq_ignore_ascii_case("wgpu"))
-}
-
 pub fn run(options:eframe::NativeOptions,launch:impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
     // 上次崩在显卡 OpenGL 驱动里时，崩溃处理留下的标记会在这里转成设置。
     let _=daozai::renderer::apply_pending_fallback();
-    let forced=forced_compatible();
+    let renderer=std::env::var("DAOZAI_RENDERER").unwrap_or_default();
+    run_with_renderer(&renderer,options,launch)
+}
+
+/// 排障时 `wgpu` 走正常的兼容后端顺序，`vulkan` 只尝试 Vulkan。
+fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
+    let renderer=renderer.trim();
+    if renderer.eq_ignore_ascii_case("vulkan") {
+        if matches!(&options.wgpu_options.wgpu_setup,eframe::egui_wgpu::WgpuSetup::Existing(setup)
+            if setup.adapter.get_info().backend!=eframe::wgpu::Backend::Vulkan)
+        {
+            return Err(eframe::Error::AppCreation("强制 Vulkan 渲染要求使用 Vulkan 设备".into()));
+        }
+        daozai::renderer::set_compat_active(true);
+        return launch(compatible(options,eframe::wgpu::Backends::VULKAN)).map_err(|error|{
+            daozai::renderer::set_compat_active(false);
+            eframe::Error::AppCreation(format!("强制 Vulkan 渲染启动失败：{error}").into())
+        });
+    }
+    let forced=renderer.eq_ignore_ascii_case("wgpu");
     #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
     let compat_enabled=daozai::renderer::compat_requested();
     #[cfg(not(all(windows, feature = "sdk-js", feature = "sdk-material")))]
@@ -227,6 +240,30 @@ mod tests {
         });
         assert!(result.is_ok());
         assert_eq!(backends,[eframe::wgpu::Backends::DX12,eframe::wgpu::Backends::VULKAN],"先 Direct3D 12，失败再 Vulkan");
+    }
+
+    #[test]
+    fn forced_vulkan_tries_only_vulkan(){
+        let mut attempts=0;
+        run_with_renderer(" Vulkan ",eframe::NativeOptions::default(),|options|{
+            attempts+=1;
+            assert_eq!(options.renderer,eframe::Renderer::Wgpu);
+            let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=options.wgpu_options.wgpu_setup else{panic!("应创建 Vulkan 设备")};
+            assert_eq!(setup.instance_descriptor.backends,eframe::wgpu::Backends::VULKAN);
+            Ok(())
+        }).unwrap();
+        assert_eq!(attempts,1);
+    }
+
+    #[test]
+    fn forced_vulkan_error_does_not_try_another_backend(){
+        let mut attempts=0;
+        let error=run_with_renderer("vulkan",eframe::NativeOptions::default(),|_|{
+            attempts+=1;
+            Err(no_adapter())
+        }).unwrap_err().to_string();
+        assert_eq!(attempts,1);
+        assert!(error.contains("Vulkan") && error.contains("测试"),"{error}");
     }
 
     #[cfg(all(windows, feature = "sdk-material"))]

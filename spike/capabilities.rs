@@ -51,6 +51,9 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "browser.open", runtime: "js", role: Role::Helper },
     Capability { name: "event", runtime: "js", role: Role::Helper },
     Capability { name: "notice", runtime: "js", role: Role::Helper },
+    Capability { name: "file.drop", runtime: "js", role: Role::Helper },
+    Capability { name: "navigation.goto", runtime: "js", role: Role::Helper },
+    Capability { name: "codex.tasks", runtime: "js", role: Role::Helper },
     Capability {
         name: "appearance.material",
         runtime: "material",
@@ -59,7 +62,9 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "appearance.skin", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
     Capability { name: "appearance.icon", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
     Capability { name: "appearance.pet", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
+    Capability { name: "appearance.pet-body", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
     Capability { name: "appearance.font", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
+    Capability { name: "appearance.lyrics", runtime: "assets", role: Role::Exclusive { owner: "appearance" } },
     Capability {
         name: "navigation.shortcuts",
         runtime: "assets",

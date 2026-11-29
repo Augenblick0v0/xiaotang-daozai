@@ -126,6 +126,17 @@ pub(super) fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
 }
 
 pub(super) fn read_text(reader: impl Read, cancelled: &AtomicBool, limit: u64) -> io::Result<String> {
+    let bytes = read_bytes(reader, cancelled, limit)?;
+    let mut text =
+        String::from_utf8(bytes).map_err(|_| io::Error::other("数据源必须使用 UTF-8"))?;
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
+    check_cancelled(cancelled)?;
+    Ok(text)
+}
+
+fn read_bytes(reader: impl Read, cancelled: &AtomicBool, limit: u64) -> io::Result<Vec<u8>> {
     let mut reader = reader.take(limit + 1);
     let mut bytes = Vec::new();
     let mut buf = [0; 4096];
@@ -140,13 +151,8 @@ pub(super) fn read_text(reader: impl Read, cancelled: &AtomicBool, limit: u64) -
     if bytes.len() as u64 > limit {
         return Err(io::Error::other(format!("数据源超过 {} KiB", limit / 1024)));
     }
-    let mut text =
-        String::from_utf8(bytes).map_err(|_| io::Error::other("数据源必须使用 UTF-8"))?;
-    if text.starts_with('\u{feff}') {
-        text.drain(..'\u{feff}'.len_utf8());
-    }
     check_cancelled(cancelled)?;
-    Ok(text)
+    Ok(bytes)
 }
 
 #[cfg(windows)]
@@ -170,6 +176,20 @@ fn is_file_path(path: &Path) -> bool {
 
 #[cfg(windows)]
 fn read_file(path: &Path, cancelled: &AtomicBool) -> io::Result<String> {
+    read_text(open_local_file(path, cancelled)?, cancelled, MAX_BYTES)
+}
+
+#[cfg(windows)]
+pub(super) fn read_local_bytes(
+    path: &Path,
+    cancelled: &AtomicBool,
+    limit: u64,
+) -> io::Result<Vec<u8>> {
+    read_bytes(open_local_file(path, cancelled)?, cancelled, limit)
+}
+
+#[cfg(windows)]
+fn open_local_file(path: &Path, cancelled: &AtomicBool) -> io::Result<std::fs::File> {
     use std::{
         fs,
         os::windows::{
@@ -237,7 +257,7 @@ fn read_file(path: &Path, cancelled: &AtomicBool) -> io::Result<String> {
     {
         return Err(invalid());
     }
-    read_text(file, cancelled, MAX_BYTES)
+    Ok(file)
 }
 
 #[cfg(not(windows))]

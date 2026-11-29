@@ -345,7 +345,14 @@ mod archive {
             fs::write(diag.join("credentials.json"), "synthetic-oauth-token").unwrap();
             fs::write(root.join("settings.txt"), "dock=left\nlyrics_enabled=1\nnotifications=some-secret\nemail=private@example.test\nvisible_pages=11111111101\npage_order=10,0,1,2,3,4,5,6,7,8,9\npage_order=11\nvisible_pages=111111111111").unwrap();
 
-            let snapshot = Map::from_iter([("Path".into(), json!(raw_path))]);
+            let mut snapshot = Map::from_iter([("Path".into(), json!(raw_path))]);
+            environment::record_media_query(
+                &mut snapshot,
+                Err(crate::smtc::MediaQueryError::windows(
+                    "GetSessions",
+                    windows::core::Error::from_hresult(windows::core::HRESULT(0x80070005u32 as i32)),
+                )),
+            );
             let masks = [("USERPROFILE", account_dir.into())];
             assert!(save(&root, &diag.join("frames.log"), snapshot.clone(), &masks).is_err());
             let output = root.join("out");
@@ -368,6 +375,11 @@ mod archive {
                 assert_eq!(text("music-gaps.log"), "missing album");
                 let environment: Value = serde_json::from_str(&text("environment.json")).unwrap();
                 assert_eq!(environment["Path"], r"%USERPROFILE%\Player\player.exe");
+                assert_eq!(environment["MediaQuery"], "无法读取系统媒体会话");
+                assert_eq!(environment["MediaQueryError"], json!({
+                    "Stage": "GetSessions", "Kind": "WindowsError", "HRESULT": "0x80070005"
+                }));
+                assert!(environment.get("MediaSessions").is_none());
                 assert_eq!(environment["DisplaySettings"], json!(["dock=left"]));
                 assert_eq!(
                     environment["FeatureSettings"],

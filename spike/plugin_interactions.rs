@@ -20,10 +20,14 @@ fn apply_multiline_draft(status: &mut PluginStatus, form: &Values) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(super) enum EventName {
     #[serde(rename = "focus.finished")]
     FocusFinished,
+    #[serde(rename = "device.use")]
+    DeviceUse,
+    #[serde(rename = "keyboard.key")]
+    KeyboardKey,
 }
 
 #[derive(Clone, Serialize)]
@@ -54,9 +58,17 @@ pub(super) enum Call {
     Refresh,
     Action { id: String, form: Values },
     Event(FocusFinished),
+    HostEvent(EventName, Value),
 }
 
 impl Call {
+    pub(super) fn host_event_id(&self, name: EventName) -> Option<&str> {
+        match self {
+            Self::HostEvent(event, payload) if *event == name => payload["id"].as_str(),
+            _ => None,
+        }
+    }
+
     pub(super) fn prepare(self, input: &mut Value) -> &'static str {
         match self {
             Self::Refresh => "JSON.stringify(refresh(__input))",
@@ -66,6 +78,11 @@ impl Call {
             }
             Self::Event(event) => {
                 input["event"] = json!(event);
+                "JSON.stringify(event(__input))"
+            }
+            Self::HostEvent(name, mut event) => {
+                event["name"] = json!(name);
+                input["event"] = event;
                 "JSON.stringify(event(__input))"
             }
         }
@@ -174,6 +191,14 @@ impl Manifest {
             .any(|capability| capability == name)
     }
 
+    fn subscribes_to(&self, name: EventName) -> bool {
+        self.events.as_ref().is_some_and(|events| events.contains(&name))
+    }
+
+    pub(super) fn declares_device_use(&self) -> bool {
+        self.subscribes_to(EventName::DeviceUse)
+    }
+
     // 只有已声明的精确域名可以跳过确认。新能力不授予 HTTP 读取权限。
     fn open_action_url(&self, raw: &str) -> Option<(Url, bool)> {
         #[cfg(not(windows))]
@@ -253,6 +278,10 @@ impl Manifest {
 }
 
 impl Record {
+    pub(super) fn subscribes_to(&self, name: EventName) -> bool {
+        self.package.as_ref().is_some_and(|package| package.manifest.subscribes_to(name))
+    }
+
     pub(super) fn owner_on(&self, tasks_on: bool, calendar_on: bool, quota_on: bool) -> bool {
         let Some(package) = &self.package else {
             return false;
@@ -271,6 +300,65 @@ impl Record {
 }
 
 impl LocalPlugins {
+    #[cfg(windows)]
+    pub(super) fn device_use_granted(&self, id: &str) -> bool {
+        self.records.get(id).is_some_and(|record| {
+            record.device_use_granted && record.subscribes_to(EventName::DeviceUse)
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_device_use_grant(&mut self, id: &str, enabled: bool) -> Result<()> {
+        let mut record = self.installed(id)?;
+        if !record.subscribes_to(EventName::DeviceUse) {
+            return Err(fail("此插件未声明摄像头和麦克风的使用状态事件"));
+        }
+        if record.device_use_granted != enabled {
+            record.device_use_granted = enabled;
+            self.put(id, record)?;
+            self.forget_view(id);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn tick_device_use(&mut self, tasks_on: bool, calendar_on: bool, quota_on: bool) {
+        let subscribers = self.records.iter().filter_map(|(id, record)| {
+            (record.enabled && record.device_use_granted && record.subscribes_to(EventName::DeviceUse)
+                && record.owner_on(tasks_on, calendar_on, quota_on)).then(|| id.clone())
+        }).collect();
+        for (id, snapshot) in self.device_use.poll(subscribers) {
+            self.queue_host_event(&id, EventName::DeviceUse, snapshot);
+        }
+    }
+
+    pub(super) fn queue_host_event(&mut self, id: &str, name: EventName, event: Value) -> bool {
+        if !self.records.get(id).is_some_and(|record| record.enabled && record.subscribes_to(name)) {
+            return false;
+        }
+        #[cfg(windows)]
+        if name == EventName::DeviceUse && !self.device_use_granted(id) {
+            return false;
+        }
+        #[cfg(not(windows))]
+        if name == EventName::DeviceUse {
+            return false;
+        }
+        let queue = self.interactions.calls.entry(id.to_owned()).or_default();
+        if let Some(Call::HostEvent(_, waiting)) = queue.iter_mut().find(|call| {
+            matches!(call, Call::HostEvent(queued, _) if *queued == name)
+        }) {
+            let was_snapshot = name == EventName::DeviceUse && waiting["kind"] == "snapshot";
+            *waiting = event;
+            if was_snapshot && waiting["kind"] == "changed" {
+                waiting["kind"] = json!("snapshot");
+            }
+        } else {
+            queue.push_back(Call::HostEvent(name, event));
+        }
+        true
+    }
+
     pub(crate) fn focus_finished(
         &mut self,
         at: i64,
@@ -301,11 +389,7 @@ impl LocalPlugins {
         for (id, record) in &self.records {
             if record.enabled
                 && record.owner_on(tasks_on, calendar_on, quota_on)
-                && record
-                    .package
-                    .as_ref()
-                    .and_then(|package| package.manifest.events.as_ref())
-                    .is_some_and(|events| events.contains(&event.name))
+                && record.subscribes_to(event.name)
             {
                 self.interactions
                     .calls
@@ -368,6 +452,7 @@ impl LocalPlugins {
                 revision,
                 allow_action: enabled,
                 interactive: card.live,
+                pinned_elapsed: None,
             };
             live = crate::plugin_canvas_ui::draw_live_with_pet(card, id, canvas, area, theme, options, pet_sheets.clone(), |name, pixels, fit| {
                 package.canvas_images.get(name)?.texture(ctx, name, pixels, fit)
@@ -482,6 +567,15 @@ impl LocalPlugins {
 
     fn action_available(&self, id: &str) -> bool {
         !self.jobs.contains_key(id) && !self.interactions.has_call(id)
+            && !self.source_settings_refreshing(id)
+    }
+
+    fn source_settings_refreshing(&self, id: &str) -> bool {
+        #[cfg(windows)]
+        if self.source_settings_pending.contains(id) {
+            return true;
+        }
+        self.jobs.get(id).is_some_and(|job| job.settings_refresh)
     }
 
     fn submit_action(
@@ -491,6 +585,9 @@ impl LocalPlugins {
         revision: u64,
         target: ClickTarget,
     ) -> bool {
+        if self.source_settings_refreshing(id) {
+            return false;
+        }
         let Some((_, Some(status), StatusHealth::Ready)) = self.status_page(id) else {
             return false;
         };
@@ -608,6 +705,7 @@ impl LocalPlugins {
                     markdown: notice.body.unwrap_or_default(),
                     title: Some(notice.title),
                     action_label: None,
+                    interaction: None,
                 }))
             })
             .collect()

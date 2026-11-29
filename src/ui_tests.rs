@@ -2082,6 +2082,64 @@ fn shelf_quick_drop_in_the_capture_zone_shows_the_added_file(){
     assert!(!h.app.open && !h.app.settings_open,"关闭置物架后应忽略拖入");
 }
 
+#[cfg(all(windows, feature="sdk-js"))]
+#[test]
+fn plugin_file_drop_runs_only_on_the_open_target_and_saves_on_confirmation() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let directory = crate::model::config_dir().join("plugin-file-drop");
+    std::fs::create_dir_all(&directory).unwrap();
+    let manifest = directory.join("plugin.json");
+    std::fs::write(&manifest, r#"{
+        "id":"test.xml-fix", "name":"XML 修复", "author":"测试", "version":"1.0.0", "api":1,
+        "runtime":"js", "entry":"main.js", "cover":"cover.png", "owner":"status",
+        "capabilities":["status.page", "file.drop"], "dataVersion":1, "permissions":{}, "settings":[],
+        "fileDrop":{"extensions":["xml"]}
+    }"#).unwrap();
+    std::fs::write(directory.join("main.js"), r#"
+        function refresh() { return {status: {state: 'idle', label: '拖入时间线'}}; }
+        function fileDrop({files}) { return {files: [{source: 0, text: files[0].text.replace('old', 'fixed')}]}; }
+    "#).unwrap();
+    std::fs::write(directory.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
+    let original = directory.join("时间线.xml");
+    let result = directory.join("时间线-岛仔.xml");
+    std::fs::write(&original, "<old />").unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable("test.xml-fix", true).unwrap();
+    h.app.settings.visible_pages[3] = false;
+    h.app.settings.pet = false;
+    h.app.show_status_page("test.xml-fix");
+    h.hover(Pos2::new(WIN_W / 2.0, 48.0), 1.0);
+    assert!(h.app.open && h.app.is_plugin_status_page());
+    assert!(h.file_drop_zone.unwrap().height() > 96.0);
+
+    h.hovered_files.push(egui::HoveredFile { path: Some(original.clone()), ..Default::default() });
+    h.frame(vec![]);
+    assert!(h.app.is_plugin_status_page() && !h.app.drag_hot);
+    h.hovered_files.clear();
+    h.dropped_files.push(egui::DroppedFile { path: Some(original.clone()), ..Default::default() });
+
+    let mut save_button = None;
+    for _ in 0..120 {
+        h.frame(vec![]);
+        save_button = h.shapes.iter().find_map(|shape| {
+            let egui::Shape::Text(text) = &shape.shape else { return None };
+            (text.galley.text() == "保存结果").then(|| text.pos + text.galley.size() / 2.0)
+        });
+        if save_button.is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(h.app.shelf.items.is_empty() && !result.exists());
+    h.click(save_button.expect("文件处理完成后应有保存入口"));
+    for _ in 0..120 {
+        h.frame(vec![]);
+        if result.exists() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), "<old />");
+    assert_eq!(std::fs::read_to_string(&result).unwrap(), "<fixed />");
+}
+
 #[test]
 fn settings_opening_restores_focus_once_without_becoming_topmost() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
@@ -7687,7 +7745,7 @@ fn shelf_remove_icon_stays_centered_on_hover_and_preserves_the_file(){
 
 #[test]
 fn resident_components_can_be_dragged_saved_and_reset(){
-    use crate::bar_layout::{CLOCK,BATTERY,WEATHER};
+    use crate::bar_layout::{CLOCK,BATTERY,WEATHER,BLUETOOTH};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     fn draw(h:&mut H,events:Vec<egui::Event>,slot:usize)->[Pos2;2]{
         let mut points=[Pos2::ZERO;2];
@@ -7696,7 +7754,7 @@ fn resident_components_can_be_dragged_saved_and_reset(){
         h.shapes=out.shapes;points
     }
     fn point(h:&H,label:&str)->Pos2{h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect().center()),_=>None}).unwrap()}
-    for slot in [CLOCK,WEATHER] {
+    for slot in [CLOCK,WEATHER,BLUETOOTH] {
     let mut h=H::new();
     draw(&mut h,vec![],slot);let [from,to]=draw(&mut h,vec![],slot);
     let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
@@ -7705,8 +7763,8 @@ fn resident_components_can_be_dragged_saved_and_reset(){
     draw(&mut h,vec![egui::Event::PointerMoved(to)],slot);
     for _ in 0..3{draw(&mut h,vec![],slot);}
     draw(&mut h,vec![button(to,false)],slot);
-    assert_eq!(h.app.settings.resident_order.first(),Some(&slot));
-    assert!(h.app.settings.resident_order.contains(&BATTERY));
+    assert_eq!(h.app.settings.resident_order.first(),Some(&slot.into()));
+    assert!(h.app.settings.resident_order.contains(&BATTERY.into()));
     h.app.settings.save();assert_eq!(crate::model::Settings::load().resident_order,h.app.settings.resident_order);
     let reset=point(&h,"恢复默认");draw(&mut h,vec![egui::Event::PointerMoved(reset),button(reset,true)],slot);draw(&mut h,vec![button(reset,false)],slot);
     assert!(h.app.settings.resident_order.is_empty());
@@ -7720,7 +7778,8 @@ fn weather_resident_settings_preserve_old_orders_and_the_status_switch(){
     let path=crate::model::config_dir().join("settings.txt");std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path,"resident_order=7,6,2,0,9,1\nshow_weather=0\n").unwrap();
     h.app.settings=crate::model::Settings::load();
-    assert_eq!(h.app.settings.resident_order,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,crate::bar_layout::PERFORMANCE],"旧排列应在时钟后插入天气并保留其余顺序");
+    let migrated=[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,crate::bar_layout::PERFORMANCE,crate::bar_layout::BLUETOOTH].map(crate::bar_layout::ResidentItem::Builtin);
+    assert_eq!(h.app.settings.resident_order,migrated,"旧排列应在时钟后插入天气，在末尾补上无线电量");
     h.app.weather.snapshot=Some(crate::weather::Snapshot{temp:9.0,..Default::default()});
     assert!(h.app.weather_pill().is_none(),"状态开关关闭后天气不占常驻位置");
     assert!(h.app.module_on(8),"关闭常驻天气应保留天气页面");
@@ -8626,7 +8685,7 @@ fn clock_seconds_keep_resident_spacing_and_digit_width(){
         h.quota_accounts(3);h.power=(Some(76),true);
         h.app.weather.snapshot=Some(crate::weather::Snapshot{place:"杭州".into(),temp:19.0,..Default::default()});
         for reversed in [false,true] {
-            h.app.settings.resident_order=crate::bar_layout::DEFAULT_ORDER.to_vec();
+            h.app.settings.resident_order=crate::bar_layout::DEFAULT_ORDER.map(crate::bar_layout::ResidentItem::Builtin).to_vec();
             if reversed {h.app.settings.resident_order.reverse();}
             for _ in 0..90 {h.frame(vec![]);}
             let digits=if twelve {"9:41:00"}else{"09:41:00"};
@@ -9304,7 +9363,7 @@ fn deepseek_balance_gallery(){
 #[test]
 fn deepseek_compact_amount_fits_text_and_opens_account(){
     use crate::quota::{Provider,Event};
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.quota_accounts(5);h.app.settings.pet=false;h.app.settings.resident_order=vec![1,9,2,0,5,6,7,10];
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.quota_accounts(5);h.app.settings.pet=false;h.app.settings.resident_order=[1,9,2,0,5,6,7,10,11].map(crate::bar_layout::ResidentItem::Builtin).to_vec();
     let id=h.app.quota.config.connect_deepseek("preview".into(),"DeepSeek".into());let mut width:Option<f32>=None;let mut amount_rect=Rect::NOTHING;
     for (amount,label) in [("4.18","¥4.1"),("12800.00","¥1.28万"),("128000.00","¥12.8万")]{
         let snapshot=crate::quota::parse(Provider::DeepSeek,&serde_json::json!({"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":amount,"topped_up_balance":amount,"granted_balance":"0.00"}]})).unwrap();h.app.quota_event(Event{id:id.clone(),result:Ok(snapshot)});
@@ -11603,6 +11662,7 @@ fn wide_resident_island_stays_inside_the_window_region_while_morphing() {
     let mut h=H::new();
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=BarStyle::Custom;
+    h.app.settings.performance_temperature=true;
     h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
     for _ in 0..30 {h.frame(vec![]);}
     assert!(h.app.resident.target.width>PW+20.0,"常驻条要比展开面板宽：{}",h.app.resident.target.width);
@@ -11626,6 +11686,7 @@ fn long_island_hover_keeps_open_at_the_original_edge() {
         h.app.settings.dock=dock;
         h.app.set_page_visible(PERFORMANCE_PAGE,true);
         h.app.settings.performance_bar=BarStyle::Custom;
+        h.app.settings.performance_temperature=true;
         h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
         let frame=|h:&mut H,cursor| {
             if dock.is_side() { side_frame(h,cursor).hit }
@@ -11738,7 +11799,7 @@ fn performance_gallery() {
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     let start=std::time::Instant::now();
     while start.elapsed().as_secs()<61 {
-        h.app.performance.tick(true,true,true,&h.ctx);
+        h.app.performance.tick(true,true,true,true,&h.ctx);
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
     let today=chrono::Local::now().date_naive().to_string();
@@ -11761,6 +11822,7 @@ fn performance_gallery() {
     h.app.performance.view=None;
     let all_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
     h.app.settings.performance_metrics=all_metrics;
+    h.app.settings.performance_metric_order=vec![Metric::Cpu,Metric::Ram,Metric::Download,Metric::Vram,Metric::GpuTemp,Metric::Gpu,Metric::CpuTemp,Metric::Read,Metric::Upload,Metric::Write];
     for style in BarStyle::ALL {
         h.app.settings.performance_bar=style;
         shoot_feature(&mut h,&mut raster,&dir,style.key(),240,None,&today);
@@ -11801,32 +11863,39 @@ pub(crate) fn open_quota_details(h:&H){
 
 #[test]
 fn performance_custom_selection_controls_both_docks_and_persists() {
-    use crate::performance::{BarStyle, Metric};
+    use crate::performance::{BarStyle, CustomColumn, Metric};
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=BarStyle::Custom;
-    for (metrics, width, height) in [
-        (vec![], 0., 0.),
-        (vec![Metric::Ram], 52., 23.),
-        (vec![Metric::Upload], 66., 23.),
-        (vec![Metric::Write], 66., 23.),
-        (vec![Metric::Ram, Metric::Upload, Metric::Write], 184., 69.),
-        (vec![Metric::GpuTemp, Metric::Download, Metric::Upload, Metric::Read, Metric::Write], 200., 69.),
-        (Metric::ALL.to_vec(), 320., 161.),
+    h.app.settings.performance_temperature=true;
+    for (metrics, reordered, width, height) in [
+        (vec![], false, 0., 0.),
+        (vec![Metric::Ram], false, 52., 23.),
+        (vec![Metric::Upload], false, 66., 23.),
+        (vec![Metric::Write], false, 66., 23.),
+        (vec![Metric::Ram, Metric::Upload, Metric::Write], false, 184., 69.),
+        (vec![Metric::GpuTemp, Metric::Download, Metric::Upload, Metric::Read, Metric::Write], false, 200., 69.),
+        (Metric::ALL.to_vec(), false, 320., 184.),
+        (vec![Metric::Upload, Metric::Download, Metric::CpuTemp], true, 134., 46.),
+        (vec![Metric::Upload, Metric::Ram, Metric::Download, Metric::Write, Metric::Cpu], true, 184., 115.),
+        (vec![Metric::CpuTemp, Metric::Upload, Metric::Cpu, Metric::Read, Metric::GpuTemp, Metric::Download,
+            Metric::Vram, Metric::Write, Metric::Ram, Metric::Gpu], true, 322., 230.),
     ] {
         let mask=metrics.iter().fold(0,|bits,m|bits|m.bit());
+        let order=if reordered {metrics.as_slice()} else {&[]};
         h.app.settings.performance_metrics=mask;
-        let shown=BarStyle::value_columns(mask).flat_map(|(m,n,_)|std::iter::once(m).chain(n))
-            .chain(BarStyle::rate_columns(mask).flatten().flatten()).collect::<Vec<_>>();
+        h.app.settings.performance_metric_order=order.to_vec();
+        let shown=BarStyle::custom_columns(mask,order).flat_map(|CustomColumn(first,second)|[Some(first),second])
+            .flatten().collect::<Vec<_>>();
         assert_eq!(shown,metrics);
-        assert_eq!(BarStyle::Custom.width(mask),width);
-        assert_eq!(BarStyle::Custom.side_height(mask),height);
+        assert_eq!(BarStyle::Custom.width(mask,order),width);
+        assert_eq!(BarStyle::Custom.side_height(mask,order),height);
         assert_eq!(h.app.performance_on_bar(),!metrics.is_empty());
         h.frame(vec![]);
         let w=h.app.resident.current();
         assert_eq!(w.x[crate::bar_layout::PERFORMANCE].is_some(),!metrics.is_empty());
-        if !metrics.is_empty() {assert_eq!(w.widths[crate::bar_layout::PERFORMANCE],BarStyle::Custom.width(mask));}
+        if !metrics.is_empty() {assert_eq!(w.widths[crate::bar_layout::PERFORMANCE],width);}
         let side=h.app.side_items().into_iter().find_map(|item|match item {
             crate::side_dock::SideItem::Performance(h)=>Some(h), _=>None,
         });
@@ -11834,6 +11903,277 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
         h.app.settings.save();
         let loaded=crate::model::Settings::load();
         assert_eq!((loaded.performance_bar,loaded.performance_metrics),(BarStyle::Custom,mask));
+        assert_eq!(loaded.performance_metric_order,order);
+    }
+}
+
+#[test]
+fn performance_custom_mixed_rates_fill_both_rows_in_preview_and_top_bar() {
+    use crate::performance::{BarStyle, Metric};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.performance_bar=BarStyle::Custom;
+    h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|mask,m|mask | m.bit());
+    h.app.settings.performance_metric_order=vec![
+        Metric::Cpu,Metric::Ram,Metric::Download,Metric::Vram,Metric::GpuTemp,
+        Metric::Gpu,Metric::CpuTemp,Metric::Read,Metric::Upload,Metric::Write,
+    ];
+    h.app.performance.latest.cpu=Some(11.);
+    h.app.performance.latest.gpu=Some(22.);
+    h.app.performance.latest.memory=Some((33,100));
+    h.app.performance.latest.video_memory=Some((1 << 30,2 << 30));
+    h.app.performance.latest.network=[Some(401.),Some(602.)];
+    h.app.performance.latest.disk=[Some(503.),Some(704.)];
+
+    let draw=|h:&mut H,preview:bool| {
+        h.t+=0.02;
+        let raw=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(440.,720.))),time:Some(h.t),..Default::default()};
+        let out=h.ctx.run(raw,|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                if preview {
+                    h.app.performance_settings(ui);
+                } else {
+                    let origin=egui::pos2(30.,20.);
+                    let clip=Rect::from_min_size(origin,egui::vec2(380.,30.));
+                    h.app.paint_performance_bar(&crate::paint::Card::new(ui,origin,clip),190.);
+                }
+            });
+        });
+        h.shapes=out.shapes;
+    };
+    let position=|h:&H,value:&str|{
+        let clip=h.shapes.iter().find_map(|s|match &s.shape {
+            egui::Shape::Text(t) if t.galley.text()=="显存" && s.clip_rect.height()<=31.=>Some(s.clip_rect),
+            _=>None,
+        }).expect("找到自由搭配的预览或顶栏");
+        h.shapes.iter().filter(|s|s.clip_rect==clip).find_map(|s|match &s.shape {
+            egui::Shape::Text(t) if t.galley.text()==value => {
+                let bounds=t.visual_bounding_rect();
+                assert!(clip.contains_rect(bounds),"读数应完整显示：{value}");
+                Some(bounds)
+            }
+            _=>None,
+        })
+    };
+    let columns=[
+        [("CPU","11%"),("内存","33%")],
+        [("↓","401 B/s"),("显存","1.0 GB")],
+        [("GPU","22%"),("读","503 B/s")],
+        [("↑","602 B/s"),("写","704 B/s")],
+    ];
+    let mask=h.app.settings.performance_visible_metrics();
+    assert_eq!(BarStyle::Custom.width(mask,&h.app.settings.performance_metric_order),252.);
+    assert_eq!(BarStyle::Custom.side_height(mask,&h.app.settings.performance_metric_order),184.);
+    for preview in [false,true] {
+        draw(&mut h,preview);
+        let mut prior_right=0.;
+        let mut baseline:Option<(f32,f32)>=None;
+        for column in columns {
+            let [above,below]=column.map(|(label,value)| {
+                let label=position(&h,label).expect(label);
+                let value=position(&h,value).expect(value);
+                assert!(label.right() < value.left(),"同一行的标签与读数须分开");
+                assert!((label.center().y-value.center().y).abs()<0.5,"标签与读数须在同一行");
+                label.union(value)
+            });
+            assert!(above.center().y < below.center().y);
+            if let Some((upper,lower))=baseline {
+                assert!((above.center().y-upper).abs()<0.5 && (below.center().y-lower).abs()<0.5);
+            }
+            baseline=Some((above.center().y,below.center().y));
+            assert!(prior_right < above.left().min(below.left()),"列间保持排列顺序，文字互不重叠");
+            prior_right=above.right().max(below.right());
+        }
+        assert!(position(&h,"CPU 温度").is_none() && position(&h,"显卡温度").is_none());
+    }
+
+    let origin=egui::pos2(30.,20.);
+    let clip=Rect::from_min_size(origin,egui::vec2(36.,184.));
+    let raw=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(100.,240.))),..Default::default()};
+    let side=h.ctx.run(raw,|ctx|{
+        egui::CentralPanel::default().show(ctx,|ui|{
+            let card=crate::paint::Card::new(ui,origin,clip);
+            h.app.side_performance(&card,18.,92.,184.);
+        });
+    });
+    let side_y=|label:&str|side.shapes.iter().find_map(|s|match &s.shape {
+        egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect().center().y),
+        _=>None,
+    }).expect(label);
+    let labels=["CPU","内存","下载","显存","GPU","磁盘读","上传","磁盘写"];
+    for (idx,label) in labels.into_iter().enumerate() {
+        assert!((side_y(label)-side_y("CPU")-idx as f32*23.).abs()<0.5,"侧边指标独立占位并遵循排序");
+    }
+
+    h.app.settings.performance_metrics &= !Metric::Write.bit();
+    for preview in [false,true] {
+        draw(&mut h,preview);
+        let label=position(&h,"上传").expect("单项尾列须显示完整名称");
+        let value=position(&h,"602 B/s").expect("单项尾列须显示读数");
+        assert!(label.center().y < value.center().y);
+        assert!((label.center().x-value.center().x).abs()<2.,"单项上下居中填满一列");
+        assert!(position(&h,"↑").is_none());
+    }
+}
+
+#[test]
+fn performance_custom_chips_reorder_and_preview_during_drag() {
+    use crate::performance::{BarStyle, Metric};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.performance_bar=BarStyle::Custom;
+    let mask=Metric::Cpu.bit() | Metric::Gpu.bit() | Metric::Upload.bit();
+    h.app.settings.performance_metrics=mask;
+    let draw=|h:&mut H,events|{
+        h.t+=0.02;
+        let mut centers=[Pos2::ZERO;Metric::ALL.len()];
+        let out=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(440.,720.))),time:Some(h.t),events,..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                h.app.performance_settings(ui);
+                for (point,metric) in centers.iter_mut().zip(Metric::ALL) {
+                    *point=ctx.read_response(egui::Id::new(("performance-metric",metric.bit()))).unwrap().rect.center();
+                }
+            });
+        });
+        h.shapes=out.shapes;
+        centers
+    };
+    let center=|points:&[Pos2],metric:Metric|points[Metric::ALL.iter().position(|&m|m==metric).unwrap()];
+    let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    let positions=draw(&mut h,vec![]);
+    let (from,to)=(center(&positions,Metric::Gpu),center(&positions,Metric::Cpu));
+    let label=|h:&H,metric:Metric,preview:bool|h.shapes.iter().find_map(|s|match &s.shape {
+        egui::Shape::Text(t) if t.galley.text()==metric.label() => {
+            let point=t.visual_bounding_rect().center();
+            ((point.y < to.y-14.)==preview).then_some(point)
+        }
+        _=>None,
+    });
+    let preview_x=|h:&H,metric:Metric|label(h,metric,true).unwrap().x;
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Gpu),"无实时读数时也应显示实际排列的指标");
+    let grip=label(&h,Metric::Gpu,false).unwrap()-from;
+
+    draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
+    let positions=draw(&mut h,vec![egui::Event::PointerMoved(to)]);
+    assert_eq!(center(&positions,Metric::Gpu),to,"拖动期间指标已经移入目标位置");
+    assert_eq!(center(&positions,Metric::Cpu),from,"其余指标在松手前让位");
+    assert!(preview_x(&h,Metric::Gpu)<preview_x(&h,Metric::Cpu),"预览在当帧同步暂时顺序");
+    assert!(h.app.settings.performance_metric_order.is_empty(),"松手前不写入顺序");
+
+    let between=to+egui::vec2(10.,8.);
+    draw(&mut h,vec![egui::Event::PointerMoved(between)]);
+    assert!(label(&h,Metric::Gpu,false).unwrap().distance(between+grip)<1.,"拖动指标跟随指针，而非停在槽位中心");
+
+    draw(&mut h,vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Gpu),"取消后预览恢复");
+    draw(&mut h,vec![button(between,false)]);
+    assert!(h.app.settings.performance_metric_order.is_empty());
+    assert_eq!(h.app.settings.performance_metrics,mask);
+
+    draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
+    draw(&mut h,vec![egui::Event::PointerMoved(to)]);
+    let outside=egui::pos2(to.x,to.y+280.);
+    draw(&mut h,vec![egui::Event::PointerMoved(outside),button(outside,false)]);
+    assert!(h.app.settings.performance_metric_order.is_empty(),"在指标区域外释放会取消拖动");
+    assert!(preview_x(&h,Metric::Cpu)<preview_x(&h,Metric::Gpu));
+
+    draw(&mut h,vec![egui::Event::PointerMoved(from),button(from,true)]);
+    draw(&mut h,vec![egui::Event::PointerMoved(to)]);
+    let positions=draw(&mut h,vec![button(to,false)]);
+    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Gpu));
+    assert!(preview_x(&h,Metric::Gpu)<preview_x(&h,Metric::Cpu));
+    assert_eq!(h.app.settings.performance_metrics,mask);
+
+    let point=center(&positions,Metric::Gpu);
+    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
+    let positions=draw(&mut h,vec![button(point,false)]);
+    assert_eq!(h.app.settings.performance_metrics,mask & !Metric::Gpu.bit());
+    assert_eq!(h.app.settings.performance_metric_order.first(),Some(&Metric::Gpu));
+    assert!(label(&h,Metric::Gpu,true).is_none());
+
+    let point=center(&positions,Metric::CpuTemp);
+    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
+    draw(&mut h,vec![button(point,false)]);
+    assert_eq!(h.app.settings.performance_metrics,mask & !Metric::Gpu.bit(),"温度监测关闭时禁止选择温度");
+
+    let switch=h.shapes.iter().find_map(|s|match &s.shape {
+        egui::Shape::Rect(r) if r.rect.size()==egui::vec2(34.,20.)=>Some(r.rect.center()),
+        _=>None,
+    }).unwrap();
+    draw(&mut h,vec![egui::Event::PointerMoved(switch),button(switch,true)]);
+    draw(&mut h,vec![button(switch,false)]);
+    assert!(h.app.settings.performance_temperature);
+    draw(&mut h,vec![egui::Event::PointerMoved(point),button(point,true)]);
+    draw(&mut h,vec![button(point,false)]);
+    assert_eq!(h.app.settings.performance_metrics,(mask & !Metric::Gpu.bit()) | Metric::CpuTemp.bit());
+    assert!(label(&h,Metric::CpuTemp,true).is_some());
+
+    draw(&mut h,vec![egui::Event::PointerMoved(switch),button(switch,true)]);
+    draw(&mut h,vec![button(switch,false)]);
+    assert!(!h.app.settings.performance_temperature);
+    assert!(label(&h,Metric::CpuTemp,true).is_none());
+    assert!(label(&h,Metric::CpuTemp,false).is_some());
+    h.app.settings.save();
+    let loaded=crate::model::Settings::load();
+    assert!(!loaded.performance_temperature);
+    assert_eq!(loaded.performance_metrics & Metric::CpuTemp.bit(),Metric::CpuTemp.bit());
+    assert_eq!(loaded.performance_metrics,h.app.settings.performance_metrics);
+    assert_eq!(loaded.performance_metric_order,h.app.settings.performance_metric_order);
+
+    draw(&mut h,vec![egui::Event::PointerMoved(switch),button(switch,true)]);
+    let positions=draw(&mut h,vec![button(switch,false)]);
+    let gpu=center(&positions,Metric::Gpu);
+    draw(&mut h,vec![egui::Event::PointerMoved(gpu),button(gpu,true)]);
+    draw(&mut h,vec![button(gpu,false)]);
+    let preview_y=|h:&H,metric|label(h,metric,true).unwrap().y;
+    assert!(preview_y(&h,Metric::Gpu)<preview_y(&h,Metric::Cpu));
+    let reset=h.shapes.iter().find_map(|s|match &s.shape {
+        egui::Shape::Text(t) if t.galley.text()=="恢复默认顺序"=>Some(t.visual_bounding_rect().center()),
+        _=>None,
+    }).expect("自由搭配提供恢复默认顺序按钮");
+    draw(&mut h,vec![egui::Event::PointerMoved(reset),button(reset,true)]);
+    draw(&mut h,vec![button(reset,false)]);
+    assert!(h.app.settings.performance_metric_order.is_empty());
+    assert!(preview_y(&h,Metric::Cpu)<preview_y(&h,Metric::Gpu),"恢复后同一帧刷新预览顺序");
+    let positions=draw(&mut h,vec![]);
+    assert_eq!((center(&positions,Metric::Cpu),center(&positions,Metric::Gpu)),(to,from));
+    h.app.settings.save();
+    let loaded=crate::model::Settings::load();
+    assert!(loaded.performance_metric_order.is_empty());
+    assert_eq!(loaded.performance_metrics,mask | Metric::CpuTemp.bit());
+    assert!(loaded.performance_temperature);
+}
+
+#[test]
+fn performance_temperature_switch_hides_both_sensors_from_details_and_docks() {
+    use crate::performance::{BarStyle, Metric, View};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
+    h.app.settings.performance_bar=BarStyle::Custom;
+    h.app.settings.performance_metrics=Metric::TEMPERATURE_MASK;
+    h.app.performance.latest.cpu_temp=Some(79.);
+    h.app.performance.latest.gpu_temp=Some(63.);
+
+    for enabled in [false,true] {
+        h.app.settings.performance_temperature=enabled;
+        assert_eq!(h.app.performance_on_bar(),enabled);
+        assert_eq!(h.app.side_items().iter().any(|item|matches!(item,crate::side_dock::SideItem::Performance(_))),enabled);
+        for view in [View::Overview,View::Cpu,View::Gpu] {
+            h.app.performance.view=Some(view);
+            h.t+=1.;
+            let out=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(480.,420.))),time:Some(h.t),..Default::default()},|ctx|{
+                ctx.animate_bool_with_time(egui::Id::new("performance-depth"),view!=View::Overview,0.);
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    let card=crate::paint::Card::new(ui,Pos2::ZERO,ui.max_rect()).ghost();
+                    h.app.page_performance(&card);
+                });
+            });
+            let has=|text:&str|out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==text));
+            assert_eq!(has("温度"),enabled && view!=View::Overview);
+            assert_eq!(has("79 °C"),enabled && view!=View::Gpu);
+            assert_eq!(has("63 °C"),enabled && view!=View::Cpu);
+        }
     }
 }
 #[path="bluetooth_ui_tests.rs"]
@@ -11886,7 +12226,7 @@ fn performance_side_gallery() {
         h.app.settings.performance_bar=style;
         h.app.settings.performance_metrics=0b1_1000_0101;
         let start=std::time::Instant::now();
-        while start.elapsed().as_secs()<4 {h.app.performance.tick(true,true,false,&h.ctx);std::thread::sleep(std::time::Duration::from_millis(50));}
+        while start.elapsed().as_secs()<4 {h.app.performance.tick(true,true,false,true,&h.ctx);std::thread::sleep(std::time::Duration::from_millis(50));}
         let mut raster=feature_raster_sized(w,hgt);
         for frame in 0..60 {
             h.t+=1.0/60.0;

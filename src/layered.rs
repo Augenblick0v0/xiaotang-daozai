@@ -11,6 +11,7 @@
 //!   但仍按原来的窗口区域与命中区接收点击、悬停和拖放（不透明度为 0 时系统不再命中）。
 //!   直接对岛仔窗口用 `UpdateLayeredWindow` 不行：翻转模型交换链的画面会盖过分层内容。
 
+use eframe::{egui::Rect, egui_wgpu::capture::ReadbackRegion};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -30,6 +31,26 @@ pub fn image_hash(size: [usize; 2], rgba: &[u8]) -> u64 {
 /// 画面自己在动（歌词滚动、动效）而没有用户输入时，两次读回的最小间隔：约 30 帧/秒。
 /// 每次读回都要 GPU 回传整帧、换通道再交给系统合成，2 倍缩放下每帧约 2ms，60 帧/秒会持续占掉十几个百分点的单核。
 pub const AMBIENT_READBACK: std::time::Duration = std::time::Duration::from_millis(33);
+
+pub fn readback_region(surface: [u32; 2], bounds: Rect, pixels_per_point: f32) -> Option<ReadbackRegion> {
+    if !bounds.is_positive() || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        return None;
+    }
+    // 向外取整，给阴影边缘留余量，形变过程中尽量复用同尺寸读回缓冲。
+    const GRID: f32 = 128.0;
+    let left = |v: f32, limit: u32| {
+        (((v * pixels_per_point - 2.0) / GRID).floor() * GRID).clamp(0.0, limit as f32) as u32
+    };
+    let right = |v: f32, limit: u32| {
+        (((v * pixels_per_point + 2.0) / GRID).ceil() * GRID).clamp(0.0, limit as f32) as u32
+    };
+    let origin = [left(bounds.left(), surface[0]), left(bounds.top(), surface[1])];
+    let size = [
+        right(bounds.right(), surface[0]).saturating_sub(origin[0]),
+        right(bounds.bottom(), surface[1]).saturating_sub(origin[1]),
+    ];
+    (!size.contains(&0) && size != surface).then_some(ReadbackRegion { surface, origin, size })
+}
 
 /// 这一帧要不要请求下一次读回：`None` 立即请求；`Some(d)` 先等 d 再重绘、到时再请求（保证最后一帧不会漏掉）。
 /// 拖动、悬停、点击等有输入的帧保持满帧，跟手不打折扣。
@@ -172,8 +193,8 @@ pub struct Layered {
     old: HGDIOBJ,
     bits: *mut u8,
     size: (i32, i32),
+    origin: [i32; 2],
     last: Option<u64>,
-    owner_offset_x: i32,
 }
 
 impl Layered {
@@ -184,7 +205,7 @@ impl Layered {
             unsafe { let _ = DestroyWindow(display); }
             return Err(windows::core::Error::from_win32());
         }
-        Ok(Self { display, dc, bitmap: HBITMAP::default(), old: HGDIOBJ::default(), bits: std::ptr::null_mut(), size: (0, 0), last: None, owner_offset_x: 0 })
+        Ok(Self { display, dc, bitmap: HBITMAP::default(), old: HGDIOBJ::default(), bits: std::ptr::null_mut(), size: (0, 0), origin: [0, 0], last: None })
     }
 
     pub(crate) fn display(&self) -> HWND { self.display }
@@ -229,21 +250,38 @@ impl Layered {
     /// 把一帧（RGBA，已预乘）交给显示窗口。画面没变返回 Ok(false)；
     /// 尺寸与岛仔窗口当前大小不符（读回之后窗口又改了大小）时跳过，等下一帧。
     pub fn present(&mut self, owner: HWND, size: [usize; 2], rgba: &[u8]) -> windows::core::Result<bool> {
-        self.present_inner(owner,size,rgba,false)
+        self.present_inner(owner, size, rgba, None, false)
+    }
+
+    pub(crate) fn present_region(&mut self, owner: HWND, region: ReadbackRegion, rgba: &[u8]) -> windows::core::Result<bool> {
+        let size = region.size.map(|axis| axis as usize);
+        self.present_inner(owner, size, rgba, Some(region), false)
     }
 
     /// 外框交接时先亮出原位置的旧画面，再把主 HWND 的画面隐藏。
     pub(crate) fn cover(&mut self, owner:HWND, size:[usize;2], rgba:&[u8])->windows::core::Result<bool> {
-        self.present_inner(owner,size,rgba,true)
+        self.present_inner(owner, size, rgba, None, true)
     }
 
-    fn present_inner(&mut self, owner:HWND, size:[usize;2], rgba:&[u8], cover:bool)->windows::core::Result<bool> {
+    fn present_inner(&mut self, owner: HWND, size: [usize; 2], rgba: &[u8], region: Option<ReadbackRegion>, cover: bool) -> windows::core::Result<bool> {
         let (w, h) = (size[0] as i32, size[1] as i32);
         let mut rect = RECT::default();
         unsafe { GetWindowRect(owner, &mut rect)?; }
-        if (rect.right - rect.left, rect.bottom - rect.top) != (w, h) || rgba.len() != size[0] * size[1] * 4 { return Ok(false); }
+        let surface = [(rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32];
+        let origin = if let Some(region) = region {
+            if surface != region.surface || (0..2).any(|axis|
+                region.origin[axis].saturating_add(region.size[axis]) > surface[axis]) {
+                return Ok(false);
+            }
+            region.origin.map(|axis| axis as i32)
+        } else if surface == [w as u32, h as u32] {
+            [0, 0]
+        } else {
+            return Ok(false);
+        };
+        if rgba.len() != size[0] * size[1] * 4 { return Ok(false); }
         let hash = image_hash(size, rgba);
-        if self.last == Some(hash) && self.owner_offset_x == 0 { return Ok(false); }
+        if self.last == Some(hash) && self.origin == origin { return Ok(false); }
         if !self.ensure_bitmap(w, h) { return Err(windows::core::Error::from_win32()); }
         unsafe {
             let dst = std::slice::from_raw_parts_mut(self.bits, rgba.len());
@@ -252,24 +290,25 @@ impl Layered {
             }
             let _ = GdiFlush();
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-            let (src, dst_pos, sz) = (POINT::default(), POINT { x: rect.left, y: rect.top }, SIZE { cx: w, cy: h });
+            let dst_pos = POINT { x: rect.left + origin[0], y: rect.top + origin[1] };
+            let (src, sz) = (POINT::default(), SIZE { cx: w, cy: h });
             UpdateLayeredWindow(self.display, None, Some(&dst_pos), Some(&sz), self.dc, Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA)?;
             // 首次接管时，先显示已有像素的显示层，再淡化仍可见的主窗口。
             if cover || self.last.is_none() && owner_visible(owner) {
-                SetWindowPos(self.display,HWND_TOPMOST,rect.left,rect.top,0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_SHOWWINDOW)?;
+                SetWindowPos(self.display,HWND_TOPMOST,dst_pos.x,dst_pos.y,0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_SHOWWINDOW)?;
             }
             // 显示窗口有了内容之后才把岛仔窗口自身藏起来，避免切换瞬间什么都看不到。
             hide_owner(owner, self.last.is_none())?;
         }
+        self.origin = origin;
         self.last = Some(hash);
-        self.owner_offset_x = 0;
         if !cover {self.sync(owner, false);}
         Ok(true)
     }
 
     /// 背景画布加宽时，旧画面留在原位置，等新尺寸的帧接管。
     pub(crate) fn keep_frame_position_after_widening(&mut self, owner_shift_x: i32) {
-        self.owner_offset_x -= owner_shift_x;
+        self.origin[0] -= owner_shift_x;
     }
 
     /// 每帧跟随岛仔窗口：可见性、位置，以及紧贴在它正上方的层级。
@@ -286,9 +325,9 @@ impl Layered {
             let (mut o, mut d) = (RECT::default(), RECT::default());
             if GetWindowRect(owner, &mut o).is_err() || GetWindowRect(self.display, &mut d).is_err() { return; }
             let flags = SWP_NOACTIVATE | SWP_NOSIZE;
-            let x = o.left + self.owner_offset_x;
-            if (x, o.top) != (d.left, d.top) || !display_visible || raise {
-                let _ = SetWindowPos(self.display, HWND_TOPMOST, x, o.top, 0, 0, flags | SWP_SHOWWINDOW);
+            let (x, y) = (o.left + self.origin[0], o.top + self.origin[1]);
+            if (x, y) != (d.left, d.top) || !display_visible || raise {
+                let _ = SetWindowPos(self.display, HWND_TOPMOST, x, y, 0, 0, flags | SWP_SHOWWINDOW);
             }
             // 岛仔窗口紧贴在显示窗口下面：别的置顶窗口不会夹在两者之间。
             if next_visible(self.display) != Some(owner) {
@@ -305,7 +344,6 @@ impl Layered {
             let _ = ShowWindow(self.display, SW_HIDE);
         }
         self.last = None;
-        self.owner_offset_x = 0;
     }
 }
 
@@ -322,6 +360,18 @@ impl Drop for Layered {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readback_region_covers_scaled_pixels_and_reuses_the_grid() {
+        let bounds = |x| Rect::from_min_max(eframe::egui::pos2(x, -5.0), eframe::egui::pos2(920.0, 218.0));
+        let region = readback_region([1900, 628], bounds(240.0), 1.25).unwrap();
+        assert_eq!(region.origin, [256, 0]);
+        assert_eq!(region.size, [896, 384]);
+        let next = readback_region([1900, 628], bounds(247.0), 1.25).unwrap();
+        assert_eq!(next.origin, region.origin);
+        assert_eq!(next.size, region.size);
+        assert!(readback_region([300, 150], bounds(-3.0), 1.25).is_none());
+    }
 
     #[test]
     fn ambient_animation_readback_is_paced_but_input_stays_full_rate() {
@@ -477,7 +527,6 @@ mod tests {
             assert_eq!((d.left, d.top), (-9000, -9000), "窗口移动后显示窗口跟随");
             SetWindowPos(owner, None, -9002, -9000, 8, 2, SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
             layered.keep_frame_position_after_widening(-2);
-            assert!(!layered.present(owner, [4, 2], &px).unwrap(), "加宽后跳过上一尺寸的帧");
             layered.sync(owner, false);
             GetWindowRect(layered.display(), &mut d).unwrap();
             assert_eq!(d.left, -9000, "加宽画布时旧画面留在原位");

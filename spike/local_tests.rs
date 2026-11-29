@@ -646,13 +646,13 @@ mod test_market {
             .unwrap();
         assert_eq!(image.bytes(), avatar.as_slice());
         assert!(host.official_cover(&remote, &remote.entries[0]).is_none());
-        assert_eq!(host.official_cover_is_material(&remote.entries[0]), None);
+        assert_eq!(host.official_cover_is_material(&remote, &remote.entries[0]), None);
         settle_market(&mut host);
         assert!(matches!(
             host.official_cover(&remote, &remote.entries[0]),
             Some(Ok(_))
         ));
-        assert_eq!(host.official_cover_is_material(&remote.entries[0]), Some(false));
+        assert_eq!(host.official_cover_is_material(&remote, &remote.entries[0]), Some(false));
         host.market_action(true, ID)?;
         settle_market(&mut host);
         assert!(host.records[ID].official_market);
@@ -665,7 +665,7 @@ mod test_market {
         host.save(ID, values.clone())?;
         let installed = fs::read(host.path(ID))?;
 
-        host.refresh_official_catalog();
+        host.load_market_view(market_state::MarketView::Online, true)?;
         settle_market(&mut host);
         let remote = host.market_catalog(true).unwrap();
         assert_eq!(
@@ -688,17 +688,17 @@ mod test_market {
         let mut host = LocalPlugins::open(storage);
         host.set_official_test_index(index_url);
         host.ensure_official_catalog();
-        assert!(!host.official_catalog_busy());
-        assert!(host.official_catalog_error().is_none());
+        assert!(!host.market_view_syncing(market_state::MarketView::Online));
+        assert!(host.market_view_error(market_state::MarketView::Online).is_none());
         assert_eq!(
             host.market_catalog(true).unwrap().entries[0].version,
             "1.1.0"
         );
-        host.refresh_official_catalog();
+        host.load_market_view(market_state::MarketView::Online, true)?;
         settle_market(&mut host);
         let remote = host.market_catalog(true).unwrap();
         assert!(host
-            .official_catalog_error()
+            .market_view_error(market_state::MarketView::Online)
             .unwrap()
             .contains("非预期跳转"));
         assert_eq!(remote.entries[0].version, "1.1.0");
@@ -1092,7 +1092,7 @@ mod material_tests {
             .to_string()
             .contains("需要更新岛仔"));
 
-        future["api"] = json!(2);
+        future["api"] = json!(API_VERSION + 1);
         fs::write(&path, serde_json::to_vec(&future)?)?;
         assert!(host
             .install(&path)

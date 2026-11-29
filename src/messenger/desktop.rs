@@ -35,8 +35,8 @@ pub(crate) unsafe fn main_window(window:HWND,client:Messenger)->bool{
     if !client_main_frame(client,&class,style,GetWindowLongW(window,GWL_EXSTYLE)as u32){return false;}
     if client==Messenger::DingTalk && class!=DINGTALK_FRAME{
         let pid=window_pid(window);
-        if has_dingtalk_frame(pid) || !IsWindowVisible(window).as_bool()
-            && has_preferred_dingtalk_qt(pid,dingtalk_frameless_main_style(style)){return false;}
+        if has_dingtalk_frame(pid) || !dingtalk_frameless_main_style(style)
+            && has_preferred_dingtalk_qt(pid,!IsWindowVisible(window).as_bool()){return false;}
     }
     if client==Messenger::Feishu && !feishu_title(&window_title(window)) && feishu_main_frame(window_pid(window)).is_some(){return false;}
     window_sized(window)
@@ -58,22 +58,22 @@ fn dingtalk_frameless_main_style(style:u32)->bool{
     let frame=(WS_POPUP|WS_SYSMENU|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX).0;
     style&(frame|WS_CAPTION.0)==frame
 }
-/// 可见窗口优先。全隐藏时，仍要用闪动窗口和同进程唯一候选同时确认主窗口。
-unsafe fn has_preferred_dingtalk_qt(pid:u32,visible_only:bool)->bool{
-    struct Search{pid:u32,visible_only:bool,found:bool}
+/// 无标题栏主窗口优先。缺少这类窗口时，可见的普通 Qt 窗口优先于隐藏窗口。
+unsafe fn has_preferred_dingtalk_qt(pid:u32,allow_visible_fallback:bool)->bool{
+    struct Search{pid:u32,allow_visible_fallback:bool,found:bool}
     unsafe extern "system" fn visit(window:HWND,data:LPARAM)->BOOL{
         let search=&mut *(data.0 as *mut Search);
         if window_pid(window)==search.pid && GetWindow(window,GW_OWNER).is_err(){
             let class=class_name(window);
             let style=GetWindowLongW(window,GWL_STYLE)as u32;
             if class.starts_with("Qt") && class.ends_with("QWindowIcon")
-                && (IsWindowVisible(window).as_bool() || !search.visible_only && dingtalk_frameless_main_style(style))
+                && (dingtalk_frameless_main_style(style) || search.allow_visible_fallback && IsWindowVisible(window).as_bool())
                 && main_frame(Messenger::DingTalk,&class,style,GetWindowLongW(window,GWL_EXSTYLE)as u32)
                 && window_sized(window){search.found=true;return false.into();}
         }
         true.into()
     }
-    let mut search=Search{pid,visible_only,found:false};
+    let mut search=Search{pid,allow_visible_fallback,found:false};
     let _=EnumWindows(Some(visit),LPARAM((&mut search as *mut Search)as isize));
     search.found
 }
@@ -476,7 +476,11 @@ mod tests{
             assert_eq!(flash_target(Messenger::DingTalk,dialogs[0],&paths),Some(Unread::of(Messenger::DingTalk)),"旧版多个 Qt 主窗口仍不能猜账号");
             for dialog in dialogs{DestroyWindow(dialog).unwrap();}
         }
-        // 钉钉 9.0.5 的 Qt 主窗口最小化时样式是 0xB60F0000。收进托盘后，此处模拟它清除可见和最小化标志。
+        // 钉钉 9.x 的无标题栏 Qt 主窗口与同进程普通 Qt 窗口可同时最小化。
+        let auxiliary=CreateWindowExW(WINDOW_EX_STYLE(0x100),w!("Qt51511QWindowIcon"),w!(""),WINDOW_STYLE(0x06c70000),-10000,-10000,655,517,None,None,instance,None).unwrap();
+        let _=ShowWindow(auxiliary,SW_SHOWMINNOACTIVE);
+        assert!(IsWindowVisible(auxiliary).as_bool() && IsIconic(auxiliary).as_bool());
+        assert!(window_sized(auxiliary),"辅助窗口的恢复尺寸达到主窗口下限");
         for (state,main_style) in [("显示",0x960f0000u32),("最小化",0xb60f0000),("关到托盘",0x860f0000)]{
             let main=CreateWindowExW(WINDOW_EX_STYLE(0x100),w!("Qt51511QWindowIcon"),w!("Daozai synthetic client"),WINDOW_STYLE(main_style),-10000,-10000,1200,800,None,None,instance,None).unwrap();
             let dialogs=[0;3].map(|_|CreateWindowExW(WINDOW_EX_STYLE(0x100),w!("Qt51511QWindowIcon"),w!(""),WINDOW_STYLE(0x86cf0000),-10000,-10000,655,517,None,None,instance,None).unwrap());
@@ -484,13 +488,18 @@ mod tests{
             assert_eq!(flash_target(Messenger::DingTalk,main,&paths),Some(original.unread),"{state}：闪动必须对应到原主窗口");
             assert!(ready_with_paths(original,&paths),"{state}：点击时仍能确认原主窗口");
             assert_eq!(flash_target(Messenger::DingTalk,dialogs[0],&paths),Some(Unread::of(Messenger::DingTalk)),"{state}：无归属关系的对话框不能代替主窗口");
+            assert_eq!(flash_target(Messenger::DingTalk,auxiliary,&paths),Some(Unread::of(Messenger::DingTalk)),"{state}：最小化的辅助窗口不能代替主窗口");
             let log=describe_process_windows(Messenger::DingTalk,pid);
             assert!(log.contains("Qt51511QWindowIcon") && log.contains("655×517") && !log.contains("Daozai"),"{state}：诊断只记类名和尺寸，不记标题：{log}");
             DestroyWindow(main).unwrap();for dialog in dialogs{DestroyWindow(dialog).unwrap();}
         }
-        // 两个同样式的 Qt 主窗口无论显示还是隐藏，都不能凭闪动猜账号。
-        for style in [0x16cf0000,0x860f0000]{
-            let pair=[0;2].map(|_|CreateWindowExW(WINDOW_EX_STYLE(0x100),w!("Qt51511QWindowIcon"),w!(""),WINDOW_STYLE(style),-10000,-10000,1200,800,None,None,instance,None).unwrap());
+        let old=Target{unread:Unread{source:Messenger::DingTalk,pid,window:auxiliary.0 as isize},started};
+        assert_eq!(flash_target(Messenger::DingTalk,auxiliary,&paths),Some(old.unread),"只有普通 Qt 主窗口的旧版仍可识别");
+        assert!(ready_with_paths(old,&paths));
+        DestroyWindow(auxiliary).unwrap();
+        // 两个同类的 Qt 主窗口不能凭闪动猜账号，包括一个无标题栏主窗口隐藏的情况。
+        for styles in [[0x16cf0000;2],[0x860f0000;2],[0x960f0000,0x860f0000]]{
+            let pair=styles.map(|style|CreateWindowExW(WINDOW_EX_STYLE(0x100),w!("Qt51511QWindowIcon"),w!(""),WINDOW_STYLE(style),-10000,-10000,1200,800,None,None,instance,None).unwrap());
             assert_eq!(flash_target(Messenger::DingTalk,pair[0],&paths),Some(Unread::of(Messenger::DingTalk)));
             for window in pair{DestroyWindow(window).unwrap();}
         }

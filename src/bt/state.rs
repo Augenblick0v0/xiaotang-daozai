@@ -53,6 +53,8 @@ pub struct Device {
     pub name:String,
     pub battery:Option<u8>,
     pub kind:DeviceKind,
+    /// 增强包识别的外设图标；接收器身份仍由 kind 保留。
+    pub(crate) receiver_icon_kind:Option<DeviceKind>,
     pub reading:Option<BatteryReading>,
     pub charging_only:Option<(bool,Instant)>,
     pub connected:bool,
@@ -60,9 +62,12 @@ pub struct Device {
     pub airpods:Option<AirPodsBattery>,
 }
 impl Default for Device {
-    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,reading:None,charging_only:None,connected:true,airpods_supported:false,airpods:None}}
+    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,receiver_icon_kind:None,reading:None,charging_only:None,connected:true,airpods_supported:false,airpods:None}}
 }
 impl Device {
+    pub(crate) fn icon_kind(&self)->DeviceKind {
+        if self.kind==DeviceKind::Receiver24G {self.receiver_icon_kind.unwrap_or(self.kind)} else {self.kind}
+    }
     pub fn stale_at(&self,now:Instant)->bool {!self.connected||self.reading.as_ref().is_some_and(|r|now.saturating_duration_since(r.observed)>FRESH_FOR)}
     pub fn summary(&self)->String {match self.battery.filter(|_|!self.stale_at(Instant::now())) {
         Some(b)=>format!("{} · 电量 {}{b}%",self.name,if self.reading.as_ref().is_some_and(|reading|reading.approximate) {"≈"} else {""}),

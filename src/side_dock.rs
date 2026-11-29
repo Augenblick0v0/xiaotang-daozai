@@ -6,6 +6,7 @@
 //! 吉祥物和岛上歌词是横向内容，侧边停靠时不显示。
 
 use crate::app::{App, Env, Phase, BAR_H_MIN, BAR_W_MIN, PILL_GAP, PW};
+use crate::bar_layout::{self as bar, ResidentItem};
 use crate::model::{Dock, IslandShape, ResidentDate};
 use crate::paint::{self, Card, H};
 use crate::resident_date::ResidentDay;
@@ -56,13 +57,33 @@ impl App {
         if self.weather_pill().is_some() {items.push(SideItem::Weather);}
         if !self.wireless_resident().is_empty(){items.push(SideItem::Wireless);}
         if self.settings.show_battery && self.resident_power.0.is_some() { items.push(SideItem::Battery); }
-        if self.performance_on_bar() {items.push(SideItem::Performance(self.settings.performance_bar.side_height(self.settings.performance_metrics)));}
+        if self.performance_on_bar() {items.push(SideItem::Performance(self.settings.performance_bar.side_height(self.settings.performance_visible_metrics(),&self.settings.performance_metric_order)));}
         if self.media.is_music() { items.push(SideItem::Music); }
         if self.pomo.running { items.push(SideItem::Focus); }
         items.extend(self.quota_side_items().into_iter().map(|(index, h)| SideItem::Quota(index, h)));
         if self.notification_bell().is_some() { items.push(SideItem::Bell); }
         #[cfg(feature="sdk-js")]
         items.extend((0..self.pinned_displays.len()).map(SideItem::Pinned));
+        if !self.settings.resident_order.is_empty() {
+            items.sort_by_key(|item| {
+                let slot = match item {
+                    SideItem::Clock | SideItem::Date(_) => bar::CLOCK,
+                    SideItem::Weather => bar::WEATHER,
+                    SideItem::Battery => bar::BATTERY,
+                    SideItem::Music => bar::MUSIC,
+                    SideItem::Focus => bar::FOCUS,
+                    SideItem::Wireless => bar::BLUETOOTH,
+                    SideItem::Performance(_) => bar::PERFORMANCE,
+                    SideItem::Quota(..) => bar::QUOTA,
+                    SideItem::Bell => bar::BELL,
+                    #[cfg(feature="sdk-js")]
+                    SideItem::Pinned(index) => return self.settings.resident_order.iter().position(|entry| {
+                        matches!(entry, ResidentItem::Plugin(id) if *id == self.pinned_displays[*index].plugin)
+                    }).unwrap_or(usize::MAX),
+                };
+                self.settings.resident_order.iter().position(|entry| *entry == ResidentItem::Builtin(slot)).unwrap_or(usize::MAX)
+            });
+        }
         items
     }
 
@@ -167,8 +188,12 @@ impl App {
                 SideItem::Quota(index, h) => self.draw_quota_side(c, cx, mid, h, index),
                 #[cfg(feature="sdk-js")]
                 SideItem::Pinned(index) => if let Some(display) = self.pinned_displays.get(index) {
+                    let width = display.side_width(width);
+                    if c.live && c.rect(cx - width / 2.0, mid - h / 2.0, width, h).intersect(c.painter.clip_rect()).is_positive() {
+                        self.visible_plugin_pins.push(index);
+                    }
                     let (click, repaint_after, animating) =
-                        display.draw(c, cx, mid, display.width(width), true, self.pinned_canvas_theme());
+                        display.draw(c, cx, mid, width, true, self.pinned_canvas_theme());
                     self.pinned_frame.include(repaint_after, animating);
                     if click {
                         let id=display.plugin.clone();

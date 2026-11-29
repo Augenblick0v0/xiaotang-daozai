@@ -21,6 +21,8 @@ use ::windows::Win32::{
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+mod cpu_temperature;
+
 type Interfaces = HashMap<u64, [u64; 2]>;
 
 #[derive(Default)]
@@ -41,12 +43,15 @@ pub(super) struct Sampler {
 }
 
 impl Sampler {
-    pub fn read(&mut self, now: Instant, detail: bool) -> Reading {
+    pub fn read(&mut self, now: Instant, detail: bool, temperature: bool) -> Reading {
         let mut r = Reading::default();
         let times = cpu_times();
         // 按时间统计，与任务管理器「进程」页的 CPU 总值一致。「% Processor Utility」按频率折算，
         // 在大小核处理器上实测约高一倍（任务管理器 12.5%、按时间 13.7%、Utility 27.7%），不采用。
         r.cpu = self.cpu.zip(times).and_then(|(prev, cur)| cpu_load(prev, cur));
+        if temperature {
+            r.cpu_temp = cpu_temperature::read();
+        }
         self.cpu = times;
         // 逐核读数很便宜，常驻的「核心点阵」也要用，所以一直采。
         let cores = core_times();
@@ -68,7 +73,7 @@ impl Sampler {
             self.gpu_retry = Some(now + Duration::from_secs(30));
         }
         if let Some(gpu) = &mut self.gpu {
-            if !gpu.read(now, &mut r) {
+            if !gpu.read(now, &mut r, temperature) {
                 self.gpu = None;
             }
         }
@@ -640,7 +645,7 @@ impl Gpu {
     fn stat(&self, kind: D3DKMT_QUERYSTATISTICS_TYPE, index: u32) -> Option<D3DKMT_QUERYSTATISTICS_RESULT> {
         query_stat(self.luid, kind, index)
     }
-    fn read(&mut self, now: Instant, r: &mut Reading) -> bool {
+    fn read(&mut self, now: Instant, r: &mut Reading, temperature: bool) -> bool {
         let times: Option<Vec<_>> = (0..self.nodes)
             .map(|i| {
                 Some(unsafe {
@@ -694,7 +699,7 @@ impl Gpu {
                 });
             r.shared_memory = used.map(|v| (v, self.shared));
         }
-        if let Some(handle) = self.handle {
+        if let Some(handle) = self.handle.filter(|_| temperature) {
             let mut perf = D3DKMT_ADAPTER_PERFDATA::default();
             let mut q = D3DKMT_QUERYADAPTERINFO {
                 hAdapter: handle,
@@ -760,27 +765,28 @@ mod tests {
     #[test]
     fn detail_sampling_lists_programs_and_volumes() {
         let mut sampler = Sampler::default();
-        sampler.read(Instant::now(), true);
+        sampler.read(Instant::now(), true, false);
         std::thread::sleep(Duration::from_millis(1050));
-        let r = sampler.read(Instant::now(), true);
+        let r = sampler.read(Instant::now(), true, false);
         assert!(!r.cores.is_empty() && r.cores.iter().all(|v| (0.0..=100.0).contains(v)));
         assert!(!r.by_memory.is_empty() && r.by_memory.iter().all(|p| !p.name.is_empty() && p.memory > 0));
         assert!(r.by_memory.windows(2).all(|w| w[0].memory >= w[1].memory));
         assert!(r.volumes.iter().all(|v| v.used <= v.total) && !r.volumes.is_empty());
         assert!(r.memory_cache.is_some() && r.memory_kernel.is_some() && r.memory_free.is_some());
         println!("{:?} {:?} {:?} {:?} {:?}", r.cpu_mhz, r.cpu_kernel, r.disk_active, r.link_speed, &r.by_cpu);
-        let quiet = sampler.read(Instant::now(), false);
+        let quiet = sampler.read(Instant::now(), false, false);
         assert!(quiet.by_memory.is_empty() && quiet.volumes.is_empty(), "收起后不再统计程序和分区");
     }
     #[test]
     fn windows_samples_live_cpu_and_memory() {
         let mut sampler = Sampler::default();
-        let first = sampler.read(Instant::now(), false);
+        let first = sampler.read(Instant::now(), false, false);
         assert!(first.cpu.is_none());
         std::thread::sleep(Duration::from_millis(1050));
-        let next = sampler.read(Instant::now(), false);
+        let next = sampler.read(Instant::now(), false, false);
         assert!(next.cpu.is_some_and(|v| (0.0..=100.0).contains(&v)));
         assert!(next.memory.is_some_and(|(used, total)| used <= total && total > 0));
+        assert_eq!((next.cpu_temp, next.gpu_temp), (None, None));
         println!("{next:?}");
     }
 }

@@ -1,5 +1,5 @@
 #[cfg(windows)]
-use super::market_state::MarketStatus;
+use super::market_state::{MarketStatus, MarketView};
 use super::*;
 use crate::{
     extras::{
@@ -49,6 +49,7 @@ struct SourceDialog {
     url: String,
     secret: String,
     error: String,
+    result: Option<&'static str>,
 }
 
 #[cfg(windows)]
@@ -223,16 +224,34 @@ pub(crate) fn plugin_tag(ui: &mut egui::Ui) {
     small_tag(ui, crate::tr!("插件", "Plugin"));
 }
 
+pub(crate) fn sidebar_plugin_tag(ui: &egui::Ui, row: egui::Rect) {
+    let (galley, fg, bg) = tag_style(ui, crate::tr!("插件", "Plugin"));
+    let size = galley.size() + egui::vec2(12.0, 2.0);
+    let center = egui::pos2(row.right() - 7.0 - size.x / 2.0, row.center().y);
+    paint_tag(ui, egui::Rect::from_center_size(center, size), galley, fg, bg);
+}
+
 /// 名称旁的小标签，例如「官方」「验收样例」「插件」。高度贴着文字，不撑高标题行。
 fn small_tag(ui: &mut egui::Ui, label: &str) {
+    let (galley, fg, bg) = tag_style(ui, label);
+    let size = galley.size() + egui::vec2(12.0, 2.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    paint_tag(ui, rect, galley, fg, bg);
+}
+
+fn tag_style(ui: &egui::Ui, label: &str) -> (std::sync::Arc<egui::Galley>, Color32, Color32) {
     let ctx = ui.ctx().clone();
     let fg = color(&ctx, Color32::from_rgb(215, 201, 252), Color32::from_rgb(91, 80, 140));
     let bg = color(&ctx, Color32::from_rgb(57, 49, 81), Color32::from_rgb(237, 232, 249));
     let galley = ui.fonts(|fonts| {
         fonts.layout_no_wrap(label.to_owned(), egui::FontId::proportional(10.5), fg)
     });
-    let size = galley.size() + egui::vec2(12.0, 2.0);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    (galley, fg, bg)
+}
+
+fn paint_tag(
+    ui: &egui::Ui, rect: egui::Rect, galley: std::sync::Arc<egui::Galley>, fg: Color32, bg: Color32,
+) {
     ui.painter().rect_filled(rect, 4.0, bg);
     let pos = rect.min + egui::vec2(6.0, 1.0);
     ui.painter().galley(pos, galley.clone(), fg);
@@ -532,9 +551,15 @@ fn option_card(ui: &mut egui::Ui, title: &str, detail: &str, danger: bool) -> bo
 #[cfg(windows)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PluginPage {
-    Market,
+    Market(MarketView),
     Mine,
-    TestMarket,
+}
+
+#[cfg(windows)]
+fn last_market_view(ui: &egui::Ui) -> MarketView {
+    ui.data(|data| data.get_temp::<MarketView>(egui::Id::new("settings-plugins-market-view")))
+        .filter(|view| view.is_read_only())
+        .unwrap_or(MarketView::Online)
 }
 
 /// 「开发者工具」入口：代码图标加正常字色，悬停变紫并出现下划线，一看就能点。
@@ -610,8 +635,8 @@ fn owner_settings_tab(owner: &str) -> usize {
 
 fn standalone_settings_page(manifest: &Manifest) -> bool {
     manifest.owner == "status" && manifest.is_status_page()
-        && (manifest.has_settings() || manifest.has_surface(Surface::IslandPinned)
-            || manifest.source_kind().is_some())
+        && (manifest.has_settings_content() || manifest.source_kind().is_some() || manifest.has_capability("codex.tasks")
+            || manifest.events.as_ref().is_some_and(|events| events.contains(&EventName::DeviceUse)))
 }
 
 // 官方面板按实际用途分组。其他清单字段保持原来的显示顺序。
@@ -825,9 +850,10 @@ impl LocalPlugins {
                     });
                 }
             }
-            egui::CollapsingHeader::new(egui::RichText::new(crate::tr!("兼容接收器", "Compatible receivers")).size(12.5))
-                .id_salt("wireless-compat-receivers")
-                .show(ui, |ui| {
+            if package.manifest.settings_info.is_some() {
+                settings_info::show(ui, package);
+            } else {
+                settings_info::folding_section(ui, crate::tr!("兼容接收器", "Compatible receivers"), true, |ui| {
                     let Ok(table) = package.wireless_table() else {
                         settings_hint(ui, crate::tr!("无法读取兼容接收器名单", "Unable to read the receiver list"));
                         return;
@@ -837,19 +863,11 @@ impl LocalPlugins {
                         ui,
                         &crate::tr!("此包补充识别 {} 个 2.4G USB 接收器，可按 USB ID 核对。", "This pack adds support for {} 2.4 GHz USB receivers. Check by USB ID."; receivers.len()),
                     );
-                    egui::Grid::new("wireless-compat-receiver-list")
-                        .num_columns(2)
-                        .min_row_height(18.0)
-                        .max_col_width((ui.available_width() - 90.0).max(100.0))
-                        .spacing([16.0, 6.0])
-                        .show(ui, |ui| {
-                            for ((vid, pid), name) in receivers {
-                                ui.add(egui::Label::new(egui::RichText::new(name).size(12.5)).wrap());
-                                settings_hint(ui, &format!("{vid:04X}:{pid:04X}"));
-                                ui.end_row();
-                            }
-                        });
+                    settings_info::draw_rows(ui, true, receivers.map(|((vid, pid), name)| {
+                        (name, format!("{vid:04X}:{pid:04X}"))
+                    }));
                 });
+            }
             ui.hyperlink_to(crate::tr!("反馈设备适配", "Request device support"), WIRELESS_FEEDBACK_URL);
             if let Some(error) = ui.data(|data| data.get_temp::<Option<String>>(error_id).flatten()) {
                 settings_hint(ui, &error);
@@ -896,7 +914,7 @@ impl LocalPlugins {
         let (id, body) = cards.nth(self.card_index).unwrap();
         c.fill(42., 130., 335., 40., 9., theme::CARD);
         let manifest = &self.records[id].package.as_ref().unwrap().manifest;
-        let has_settings = manifest.has_settings() || manifest.has_surface(Surface::IslandPinned);
+        let has_settings = manifest.has_settings_content();
         c.text(
             52.,
             145.,
@@ -984,7 +1002,7 @@ impl LocalPlugins {
     fn current_page(&self, ui: &egui::Ui, nothing_installed: bool) -> PluginPage {
         ui.data(|data| data.get_temp::<PluginPage>(egui::Id::new("settings-plugins-market")))
             .unwrap_or(if nothing_installed && self.invalid.is_empty() {
-                PluginPage::Market
+                PluginPage::Market(MarketView::Online)
             } else {
                 PluginPage::Mine
             })
@@ -1045,12 +1063,17 @@ impl LocalPlugins {
                 &[false, updates > 0],
                 13.0,
             ) {
-                let page = if index == 0 { PluginPage::Market } else { PluginPage::Mine };
                 market_browse_ui::close_detail(ui);
-                if page == PluginPage::Market {
+                let page = if index == 0 {
+                    let view = last_market_view(ui);
                     forget_covers(ui);
-                    self.refresh_official_catalog();
-                }
+                    if let Err(error) = self.load_market_view(view, true) {
+                        self.notice = error.to_string();
+                    }
+                    PluginPage::Market(view)
+                } else {
+                    PluginPage::Mine
+                };
                 ui.data_mut(|data| data.insert_temp(key, page));
             }
         }
@@ -1094,18 +1117,23 @@ impl LocalPlugins {
             ui.add_space(4.0);
         }
         #[cfg(windows)]
-        if page != PluginPage::Mine {
-            match self.market(ui, page == PluginPage::Market) {
+        if let PluginPage::Market(view) = page {
+            ui.data_mut(|data| data.insert_temp(egui::Id::new("settings-plugins-market-view"), view));
+            match self.market(ui, view) {
                 market_browse_ui::MarketNav::Stay => {}
                 market_browse_ui::MarketNav::Mine => {
                     ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Mine));
                     ui.ctx().request_repaint();
                 }
-                market_browse_ui::MarketNav::Source { official } => {
+                market_browse_ui::MarketNav::Source(view) => {
                     forget_covers(ui);
                     self.notice.clear();
-                    let target = if official { PluginPage::Market } else { PluginPage::TestMarket };
-                    ui.data_mut(|data| data.insert_temp(page_id, target));
+                    if view.is_read_only() {
+                        if let Err(error) = self.load_market_view(view, true) {
+                            self.notice = error.to_string();
+                        }
+                    }
+                    ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(view)));
                     ui.ctx().request_repaint();
                 }
             }
@@ -1115,7 +1143,7 @@ impl LocalPlugins {
             // 教程里的「从模板创建」「打开开发者工具」在集市页直接弹出，盖在教程上面。
             self.guide_drawer(ui);
             if self.developer_dialog(ui) {
-                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::TestMarket));
+                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(MarketView::Local)));
             }
             plugin_feedback(ui);
             return None;
@@ -1126,7 +1154,8 @@ impl LocalPlugins {
                 settings_hint(ui, crate::tr!("装好后可以在这里管理。", "Installed plugins appear here."));
                 #[cfg(windows)]
                 if ui.add(market_button(ui, crate::tr!("去插件集市", "Browse plugins"))).clicked() {
-                    ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market));
+                    let view = last_market_view(ui);
+                    ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(view)));
                 }
             });
         }
@@ -1214,11 +1243,11 @@ impl LocalPlugins {
                 );
             });
             if self.developer_dialog(ui) {
-                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::TestMarket));
+                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(MarketView::Local)));
             }
         }
         #[cfg(windows)]
-        self.detail_drawer(ui, true);
+        self.detail_drawer(ui, MarketView::Online);
         #[cfg(windows)]
         self.source_dialog(ui);
         #[cfg(all(windows, feature = "sdk-material"))]
@@ -1261,7 +1290,7 @@ impl LocalPlugins {
             "pages" | "wireless" | "appearance" | "mail" => true,
             _ => tasks_on,
         };
-        let has_settings = manifest.has_settings() || manifest.has_surface(Surface::IslandPinned);
+        let has_settings = manifest.has_settings_content();
         #[cfg(windows)]
         let has_source = manifest.source_kind().is_some();
         let key = egui::Id::new(("installed", &r.origin, id, &manifest.version));
@@ -1525,6 +1554,7 @@ impl LocalPlugins {
                 url,
                 secret: String::new(),
                 error: String::new(),
+                result: None,
             });
         });
     }
@@ -1556,17 +1586,19 @@ impl LocalPlugins {
                 ui.add(egui::Label::new(name).truncate());
                 settings_hint(ui, crate::tr!("仅在插件和所属页面均开启时刷新。", "Refreshes while the plugin and its page are enabled."));
                 if let Some(grant) = grant {
-                    ui.label(crate::tr!("已授权读取", "Read access granted"));
+                    ui.colored_label(ok_color(ui), egui::RichText::new(dialog.result.unwrap_or(crate::tr!("已授权", "Authorized"))).strong());
                     let target = match grant {
                         SourceGrant::File(path) => path.to_string_lossy(),
                         SourceGrant::Loopback(url) | SourceGrant::Https { url } => url.as_str().into(),
                         SourceGrant::HttpsSources { hosts, .. } => hosts.join("、").into(),
                     };
                     ui.add(egui::Label::new(target.as_ref()).truncate()).on_hover_text(target.as_ref());
+                } else if let Some(result) = dialog.result {
+                    settings_hint(ui, result);
                 }
                 match kind {
                     SourceKind::File => {
-                        pick = ui.button(crate::tr!("选择并授权读取文件…", "Choose and authorize a file…")).clicked();
+                        pick = ui.button(if grant.is_some() { crate::tr!("更换读取文件…", "Change file…") } else { crate::tr!("选择并授权读取文件…", "Choose and authorize a file…") }).clicked();
                         settings_hint(ui, crate::tr!("只读你选中的一个本地 UTF-8 文件。", "Reads one local UTF-8 file you select."));
                     }
                     SourceKind::Loopback => {
@@ -1574,7 +1606,7 @@ impl LocalPlugins {
                             .char_limit(2048).desired_width(385.0)
                             .hint_text("http://127.0.0.1:8080/status"));
                         approve = ui.add_enabled(!dialog.url.trim().is_empty(),
-                            egui::Button::new(crate::tr!("授权读取此地址", "Grant access to this address"))).clicked();
+                            egui::Button::new(if grant.is_some() { crate::tr!("更新授权", "Update access") } else { crate::tr!("授权读取此地址", "Grant access to this address") })).clicked();
                         settings_hint(ui, crate::tr!("仅向填写的本机地址发送 GET 请求。", "GET requests are sent only to the local address entered."));
                     }
                     SourceKind::Https => {
@@ -1589,10 +1621,20 @@ impl LocalPlugins {
                             ui.label(&credential.label);
                             ui.add(egui::TextEdit::singleline(&mut dialog.secret)
                                 .password(true).char_limit(2048).desired_width(385.0));
+                            if let Some(url) = credential.exchange_url() {
+                                settings_hint(ui, crate::tr!("API 密钥用于向此地址换取并自动续期访问令牌。", "The API key is exchanged for an access token at this address and used to renew it."));
+                                ui.add(egui::Label::new(url).truncate()).on_hover_text(url);
+                            }
                         }
-                        approve = ui.add_enabled((multiple || !dialog.url.trim().is_empty())
-                            && (network.credential.is_none() || !dialog.secret.is_empty()),
-                            egui::Button::new(if multiple { crate::tr!("授权读取这些来源", "Grant access to these sources") } else { crate::tr!("授权读取此地址", "Grant access to this address") })).clicked();
+                        if grant.is_none() || !multiple || network.credential.is_some() {
+                            let label = if grant.is_some() { crate::tr!("更新授权", "Update access") }
+                                else if multiple { crate::tr!("授权读取这些来源", "Grant access to these sources") }
+                                else { crate::tr!("授权读取此地址", "Grant access to this address") };
+                            approve = ui.add_enabled((multiple || !dialog.url.trim().is_empty())
+                                && (network.credential.is_none() || !dialog.secret.is_empty()),
+                                egui::Button::new(egui::RichText::new(label).color(Color32::WHITE))
+                                    .fill(plugin_accent(ui))).clicked();
+                        }
                     }
                 }
                 if !dialog.error.is_empty() {
@@ -1602,7 +1644,8 @@ impl LocalPlugins {
                     if grant.is_some() {
                         revoke = ui.button(crate::tr!("撤销授权", "Revoke access")).clicked();
                     }
-                    close |= ui.button(crate::tr!("完成", "Done")).clicked();
+                    let label = if grant.is_some() || dialog.result.is_some() { crate::tr!("完成", "Done") } else { crate::tr!("取消", "Cancel") };
+                    close |= ui.button(label).clicked();
                 });
                 close
             });
@@ -1623,6 +1666,7 @@ impl LocalPlugins {
         };
         if let Some(changed) = changed {
             let draft = self.drafts.get(id).cloned();
+            dialog.result = None;
             dialog.error = changed.and_then(|grant| {
                 if approve && kind == SourceKind::Https {
                     self.set_source_grant_with_secret(id, grant, Some(&dialog.secret))
@@ -1635,6 +1679,7 @@ impl LocalPlugins {
                     self.drafts.insert(id.clone(), draft);
                 }
                 dialog.secret.clear();
+                dialog.result = Some(if revoke { "已撤销授权" } else { crate::tr!("授权成功", "Access granted") });
                 if revoke {
                     dialog.url = network.and_then(|network| network.url).unwrap_or_default();
                 }
@@ -2063,8 +2108,7 @@ impl LocalPlugins {
     pub(crate) fn settings_destination(&mut self, id: &str) -> Option<usize> {
         let record = self.records.get(id)?;
         let manifest = &record.package.as_ref()?.manifest;
-        self.focus = (record.enabled
-            && (manifest.has_settings() || manifest.has_surface(Surface::IslandPinned)))
+        self.focus = (record.enabled && manifest.has_settings_content())
             .then(|| id.to_owned());
         (record.enabled || manifest.owner != "status").then(|| owner_settings_tab(&manifest.owner))
     }
@@ -2117,20 +2161,13 @@ impl LocalPlugins {
     }
 
     pub(crate) fn status_page_settings(&mut self, ui: &mut egui::Ui, id: &str) -> Option<SettingsNavigation> {
-        let (_, name, _, page_on) = self.status_page_preferences()
+        let (_, name, _, page_on) = self.independent_status_page_preferences()
             .find(|(plugin, _, enabled, _)| *plugin == id && *enabled)?;
         let name = name.to_owned();
         let manifest = &self.records[id].package.as_ref().unwrap().manifest;
-        let status_only = manifest.owner == "status";
-        let standalone = standalone_settings_page(manifest);
-        let configurable = standalone || (!status_only
-            && (manifest.has_settings() || manifest.has_surface(Surface::IslandPinned)));
+        let configurable = standalone_settings_page(manifest);
         let hidden = self.status_page_settings_hidden(id);
-        let description = if status_only {
-            crate::tr!("关闭后隐藏功能页并暂停后台", "Turning this off hides the page and pauses background updates")
-        } else {
-            crate::tr!("控制这个功能页在岛上显示", "Show or hide this page on the island")
-        };
+        let description = crate::tr!("关闭后隐藏功能页并暂停后台", "Turning this off hides the page and pauses background updates");
         ui.vertical(|ui| {
             let (switched, visibility_changed, jumped, settings) = ui.horizontal(|ui| {
                 let open_width = 42.0;
@@ -2149,13 +2186,13 @@ impl LocalPlugins {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.horizontal(|ui| {
                         ui.scope(|ui| {
-                            let badge_width = if standalone { 0.0 } else { 44.0 };
+                            let badge_width = if configurable { 0.0 } else { 44.0 };
                             ui.set_max_width((ui.available_width() - badge_width).max(0.0));
                             let title = egui::RichText::new(name.as_str()).size(13.0)
                                 .color(color(ui.ctx(), Color32::WHITE, Color32::from_rgb(30, 34, 41)));
                             ui.add(egui::Label::new(title).truncate()).on_hover_text(name.as_str());
                         });
-                        if !standalone { plugin_tag(ui); }
+                        if !configurable { plugin_tag(ui); }
                     });
                     let hint = egui::RichText::new(description).size(11.5)
                         .color(color(ui.ctx(), Color32::from_gray(185), Color32::from_gray(82)));
@@ -2163,7 +2200,7 @@ impl LocalPlugins {
                 });
                 let jumped = action(ui, crate::tr!("打开", "Open"), open_width, page_on);
                 let switched = plugin_switch_sized(ui, id, page_on, &name, egui::vec2(SETTINGS_SWITCH_W, 20.0));
-                let visibility_changed = if standalone {
+                let visibility_changed = if configurable {
                     page_visibility_action(ui, page_on, hidden, true)
                 } else {
                     ui.allocate_space(egui::vec2(PAGE_VISIBILITY_ACTION_WIDTH, 26.0));
@@ -2203,8 +2240,7 @@ impl LocalPlugins {
             .filter(|(_, r)| {
                 r.enabled
                     && r.package.as_ref().is_some_and(|p| {
-                        p.manifest.owner == owner
-                            && (p.manifest.has_settings() || p.manifest.has_surface(Surface::IslandPinned))
+                        p.manifest.owner == owner && p.manifest.has_settings_content()
                     })
             })
             .map(|(id, _)| id.clone())
@@ -2218,16 +2254,39 @@ impl LocalPlugins {
             ui.push_id(&id, |ui| {
                 let card = ui.scope(|ui| {
                     ui.add_space(6.0);
-                    let header = ui.horizontal(|ui| {
-                        ui.strong(&self.records[&id].package.as_ref().unwrap().manifest.name);
-                        plugin_tag(ui);
+                    let collapsible = id == "daozai.days";
+                    let fold = ui.make_persistent_id("owner-settings-expanded");
+                    let focused = self.focus.as_deref() == Some(&id);
+                    let mut open = !collapsible || focused
+                        || ui.data(|data| data.get_temp::<bool>(fold)).unwrap_or(false);
+                    let header = ui.scope(|ui| {
+                        let mut draw = |ui: &mut egui::Ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&self.records[&id].package.as_ref().unwrap().manifest.name);
+                                plugin_tag(ui);
+                                if collapsible {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.button(if open { "收起" } else { crate::tr!("展开设置", "Show settings") }).clicked() {
+                                            open = !open;
+                                        }
+                                    });
+                                }
+                            });
+                        };
+                        if collapsible { settings_card(ui, draw); }
+                        else { draw(ui); }
                     }).response;
-                    if self.focus.as_deref() == Some(&id) {
+                    if focused {
                         header.scroll_to_me(Some(egui::Align::Min));
                         self.focus = None;
                         ui.data_mut(|data| data.insert_temp(flash_id, (id.clone(), now)));
                     }
-                    self.settings_form(ui, &id);
+                    if collapsible {
+                        ui.data_mut(|data| data.insert_temp(fold, open));
+                    }
+                    if open {
+                        self.settings_form(ui, &id);
+                    }
                 });
                 let flash = ui
                     .data(|data| data.get_temp::<(String, f64)>(flash_id))
@@ -2259,9 +2318,14 @@ impl LocalPlugins {
 
     fn settings_form(&mut self, ui: &mut egui::Ui, id: &str) {
         let record = &self.records[id];
-        let manifest = &record.package.as_ref().unwrap().manifest;
+        let package = record.package.as_ref().unwrap();
+        let manifest = &package.manifest;
         let has_settings = manifest.has_settings();
         let supports_pinned = self.pinned_name(id).is_some();
+        #[cfg(windows)]
+        let device_use = manifest.declares_device_use().then(|| self.device_use_granted(id));
+        #[cfg(windows)]
+        let codex_tasks = manifest.has_capability("codex.tasks").then(|| self.codex_tasks_granted(id));
         let standalone = standalone_settings_page(manifest);
         let grouped = id == "daozai.days" || standalone;
         let mut sections = std::collections::BTreeMap::<_, Vec<_>>::new();
@@ -2281,8 +2345,15 @@ impl LocalPlugins {
                     if grouped && index > 0 {
                         ui.separator();
                     }
-                    let value = drafts.entry(field.key.clone()).or_insert_with(|| field.default.clone());
-                    submit |= script_settings_ui::field_row(ui, id, field, value);
+                    if id == "daozai.days" && field.key == "pinned_day" {
+                        let days = drafts.get("days").and_then(|value| serde_json::from_str::<Vec<Values>>(value).ok())
+                            .unwrap_or_default();
+                        let value = drafts.entry(field.key.clone()).or_insert_with(|| field.default.clone());
+                        script_settings_ui::day_pin_row(ui, field, value, &days);
+                    } else {
+                        let value = drafts.entry(field.key.clone()).or_insert_with(|| field.default.clone());
+                        submit |= script_settings_ui::field_row(ui, id, field, value);
+                    }
                 }
                 match (id, section) {
                     ("daozai.gold", 2) => settings_hint(ui, crate::tr!("提醒价填 0 时关闭该提醒", "Enter 0 to turn off the alert")),
@@ -2290,6 +2361,9 @@ impl LocalPlugins {
                     _ => {}
                 }
             });
+        }
+        if manifest.settings_info.is_some() {
+            settings_card(ui, |ui| settings_info::show(ui, package));
         }
         #[cfg(windows)]
         if record.source_kind().is_some() {
@@ -2303,7 +2377,7 @@ impl LocalPlugins {
                         ui.label(label);
                     }
                     if record.source_grant().is_some() {
-                        settings_hint(ui, crate::tr!("已授权", "Authorized"));
+                        ui.colored_label(ok_color(ui), crate::tr!("已授权", "Authorized"));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         authorize = ui.button(if record.source_grant().is_some() {
@@ -2313,6 +2387,17 @@ impl LocalPlugins {
                         }).clicked();
                     });
                 });
+                if record.source_grant().is_some() && record.network().is_some() {
+                    match self.source_fetch.get(id) {
+                        Some(fetch) if fetch.last_success.is_some() => {
+                            let time = fetch.last_success.as_ref().unwrap();
+                            settings_hint(ui, &crate::tr!("最近成功读取 {}", "Last read {}"; time.format("%m-%d %H:%M")));
+                        }
+                        Some(_) => { ui.colored_label(warn_color(ui), crate::tr!("暂未取到数据", "No data received yet")); }
+                        None if record.enabled && !record.status_page_disabled => settings_hint(ui, crate::tr!("等待读取", "Waiting for data")),
+                        None => {}
+                    }
+                }
                 if let Some(min) = record.network().and_then(|network| network.min_refresh_seconds) {
                     ui.separator();
                     let draft = drafts.entry(source_https::REFRESH_FIELD.into())
@@ -2329,6 +2414,31 @@ impl LocalPlugins {
         #[cfg(windows)]
         if authorize {
             self.open_source_dialog(ui, id);
+        }
+        #[cfg(windows)]
+        if device_use.is_some() || codex_tasks.is_some() {
+            settings_label(ui, crate::tr!("插件授权", "Plugin permissions"));
+            settings_card(ui, |ui| {
+                if let Some(granted) = device_use {
+                    if plugin_setting_switch_row(ui, "device-use-grant", crate::tr!("设备占用", "Device activity"),
+                        crate::tr!("申请读取摄像头和麦克风的占用状态及应用名称。", "Request camera and microphone usage and app names."), granted, true)
+                    {
+                        if let Err(error) = self.set_device_use_grant(id, !granted) {
+                            self.notice = error.to_string();
+                        }
+                    }
+                }
+                if let Some(granted) = codex_tasks {
+                    if device_use.is_some() { ui.separator(); }
+                    if plugin_setting_switch_row(ui, "codex-tasks-grant", crate::tr!("Codex 任务", "Codex tasks"),
+                        crate::tr!("读取任务状态。使用共享连接时，可在岛上提交你明确选择的审批或答案。", "Read task status. A shared connection lets you submit your selected approval or answer from the island."), granted, true)
+                    {
+                        if let Err(error) = self.set_codex_tasks_grant(id, !granted) {
+                            self.notice = error.to_string();
+                        }
+                    }
+                }
+            });
         }
         if supports_pinned {
             settings_label(ui, crate::tr!("岛上常驻", "Pin on island"));
@@ -2366,25 +2476,6 @@ impl LocalPlugins {
         if plugin_setting_switch_row(ui, &format!("{id}:pinned"), crate::tr!("在岛上常驻显示", "Pin on the island"), crate::tr!("岛收起时显示", "Show when the island is collapsed"), enabled, tagged) {
             if let Err(error) = self.set_pinned(id, !enabled) { self.notice = error.to_string(); }
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-        }
-    }
-
-    pub(crate) fn pinned_order_settings(&mut self, ui: &mut egui::Ui) {
-        if self.pinned.order.is_empty() { return; }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| { ui.strong(crate::tr!("岛上常驻插件", "Pinned plugins")); plugin_tag(ui); });
-        let order = self.pinned.order.clone();
-        for (index, id) in order.iter().enumerate() {
-            ui.push_id(id, |ui| ui.horizontal(|ui| {
-                ui.label(self.pinned_name(id).unwrap_or(id));
-                let earlier = ui.add_enabled(index > 0, egui::Button::new(crate::tr!("上移", "Move up"))).clicked();
-                let later = ui.add_enabled(index + 1 < order.len(), egui::Button::new(crate::tr!("下移", "Move down"))).clicked();
-                if earlier || later {
-                    let target = if earlier { index - 1 } else { index + 1 };
-                    if let Err(error) = self.move_pinned(index, target) { self.notice = error.to_string(); }
-                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-                }
-            }));
         }
     }
 }

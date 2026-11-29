@@ -18,6 +18,8 @@ mod plugin_notice;
 mod plugin_notice_settings;
 #[cfg(windows)]
 mod plugin_notice_ui;
+#[cfg(all(windows, feature = "sdk-js"))]
+mod codex_live_ui;
 pub mod poll_clock;
 pub mod resources;
 pub mod anim;

@@ -26,7 +26,7 @@ use windows::UI::Notifications::{NotificationKinds, UserNotification, UserNotifi
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 
 #[path="notification_wake.rs"]
-mod notification_wake;
+pub(crate) mod notification_wake;
 use notification_wake::{NotificationEvent, NotificationLog};
 
 #[derive(Clone, Default, PartialEq, Eq)]

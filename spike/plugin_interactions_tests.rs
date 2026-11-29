@@ -98,6 +98,49 @@ fn canvas_action_dispatch_discards_the_previous_revision() -> Result<()> {
 }
 
 #[test]
+fn failed_action_keeps_status_storage_and_draft_for_retry() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut manifest: Value = serde_json::from_str(MANIFEST)?;
+    manifest["capabilities"].as_array_mut().unwrap().push(json!("island.pinned"));
+    fs::write(&fixture.manifest, manifest.to_string())?;
+    fs::write(fixture.root.join("main.js"), r#"
+function refresh({storage}) {
+    const note = storage?.note || "上次有效";
+    return {storage:{note}, pinned:{text:note}, status:{state:"idle",label:note,
+        fields:[{key:"note",label:"便签",max:80}],
+        actions:[{id:"fail",label:"失败"}, {id:"save",label:"重试"}]}};
+}
+function action({action}) {
+    if (action.id === "fail") throw Error("模拟动作失败");
+    return refresh({storage:{note:action.form.note}});
+}
+"#)?;
+    let mut host = fixture.host()?;
+    let current = revision(&host);
+    let disk_before = fs::read(host.path(ID))?;
+    assert_eq!(shown(&host), "上次有效");
+
+    assert!(queue_note(&mut host, current, "保留草稿"));
+    settle(&mut host);
+    assert!(host.errors[ID].contains("模拟动作失败"));
+    assert_eq!(revision(&host), current);
+    assert_eq!(shown(&host), "上次有效");
+    assert!(host.pinned.output.contains_key(ID));
+    assert_eq!(host.interactions.forms[ID]["note"], "保留草稿");
+    assert_eq!(host.records[ID].storage["note"], "上次有效");
+    assert_eq!(fs::read(host.path(ID))?, disk_before);
+
+    assert!(host.submit_action(&egui::Context::default(), ID, current, ClickTarget::Button(1)));
+    settle(&mut host);
+    assert_eq!(shown(&host), "保留草稿");
+    assert_ne!(revision(&host), current);
+    assert!(!host.errors.contains_key(ID));
+    assert!(!host.interactions.forms.contains_key(ID));
+    assert_eq!(host.records[ID].storage["note"], "保留草稿");
+    Ok(())
+}
+
+#[test]
 fn invalid_manifest_combinations_and_interaction_fields_are_rejected() -> Result<()> {
     let manifest = Manifest::decode(MANIFEST)?;
     let layout = manifest.status_layout.unwrap();
@@ -242,6 +285,53 @@ fn duplicate_focus_event_is_discarded_and_disabled_plugins_do_not_replay_it() ->
     host.queue_event(FocusFinished::new(1_700_003_000, 25), true, true, false);
     settle(&mut host);
     assert_eq!(shown(&host), "便签 3 / 8");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn device_use_consent_is_per_plugin_and_revoking_it_discards_queued_events() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut manifest: Value = serde_json::from_str(MANIFEST)?;
+    manifest["events"] = json!(["focus.finished", "device.use"]);
+    fs::write(&fixture.manifest, manifest.to_string())?;
+    let mut host = fixture.host()?;
+
+    let mut event = json!({"id":"one","at":1,"kind":"snapshot","devices":{"camera":[],"microphone":[]}});
+    assert!(!host.queue_host_event(ID, EventName::DeviceUse, event.clone()));
+    host.set_device_use_grant(ID, true)?;
+    assert!(host.device_use_granted(ID));
+    assert!(host.queue_host_event(ID, EventName::DeviceUse, event.clone()));
+    event["id"] = json!("two");
+    event["kind"] = json!("changed");
+    event["devices"]["camera"] = json!(["Camera.exe"]);
+    assert!(host.queue_host_event(ID, EventName::DeviceUse, event.clone()));
+    let mut input = json!({});
+    let call = host.interactions.pop_call(ID);
+    assert_eq!(call.host_event_id(EventName::DeviceUse), Some("two"));
+    call.prepare(&mut input);
+    assert_eq!(input["event"]["name"], "device.use");
+    assert_eq!(input["event"]["kind"], "snapshot");
+    assert_eq!(input["event"]["devices"]["camera"], json!(["Camera.exe"]));
+    assert!(!host.interactions.has_call(ID));
+
+    assert!(host.queue_host_event(ID, EventName::DeviceUse, event.clone()));
+    host.set_device_use_grant(ID, false)?;
+    assert!(!host.interactions.has_call(ID));
+    assert!(!host.queue_host_event(ID, EventName::DeviceUse, event.clone()));
+    host.set_device_use_grant(ID, true)?;
+    host.enable(ID, false)?;
+    assert!(host.device_use_granted(ID));
+    assert!(!host.queue_host_event(ID, EventName::DeviceUse, event.clone()));
+    drop(host);
+
+    let mut host = LocalPlugins::open(fixture.root.join("installed"));
+    assert!(host.device_use_granted(ID));
+    host.uninstall(ID, true)?;
+    host.install(&fixture.manifest)?;
+    host.enable(ID, true)?;
+    assert!(!host.device_use_granted(ID));
+    assert!(!host.queue_host_event(ID, EventName::DeviceUse, event));
     Ok(())
 }
 
@@ -402,7 +492,7 @@ function action({action}) {
     let note = rect("note");
     let search = rect("search");
     assert!(note.left() < search.left());
-    assert!((note.top() - search.top() - 200.0).abs() < 1.0);
+    assert!((note.top() - search.top() - 200.0 * crate::plugin_status_ui::STATUS_CANVAS_SCALE).abs() < 1.0);
     click_at(&ctx, search.center(), &mut draw);
     frame(&ctx, vec![
         egui::Event::Ime(egui::ImeEvent::Enabled),
