@@ -1602,12 +1602,15 @@ impl App {
             };
             setting_row(ui, crate::tr!("温度监测", "Temperature monitoring"), hint, &mut self.settings.performance_temperature);
             #[cfg(windows)]
-            if native_preview && self.settings.performance_temperature {
-                if self.performance.latest.cpu_package_temp {
-                    crate::extras::settings_hint(ui, crate::tr!("正在读取 PawnIO 封装温度", "Reading package temperature through PawnIO"));
-                } else if ui.button(crate::tr!("启动 CPU 自采集", "Start native CPU monitoring")).clicked()
-                    && !crate::performance::start_cpu_probe()
-                {
+            if native_preview {
+                let sampling = self.performance.latest.cpu_package_temp;
+                let label = if sampling {
+                    crate::tr!("正在读取 PawnIO 封装温度", "Reading package temperature through PawnIO")
+                } else {
+                    crate::tr!("启动 CPU 自采集", "Start native CPU monitoring")
+                };
+                let can_start = self.settings.performance_temperature && !sampling;
+                if ui.add_enabled(can_start, egui::Button::new(label)).clicked() && !crate::performance::start_cpu_probe() {
                     self.say(crate::tr!("无法启动 CPU 采集器", "Could not start the CPU sensor reader"));
                 }
             }
