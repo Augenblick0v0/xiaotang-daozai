@@ -11875,8 +11875,8 @@ fn download_rows_open_reveal_and_delete_and_the_running_one_boards_the_island(){
     use crate::download_scan::{DlState,DownloadItem,Source};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();h.app.settings.pet=false;
-    // 三个来源全关：不读本机真实下载记录，页面只认下面注入的两条。
-    h.app.settings.download_sources=[false;3];
+    // 开启 Ghost 的显示，inject 会阻止扫描器读取本机数据。
+    h.app.settings.download_sources=[false,false,true];
     h.app.settings.download_island=true;h.app.settings.download_island_speed=true;
     h.app.settings.notifications=true;
     let dir=std::env::temp_dir().join(format!("daozai-dl-{}",std::process::id()));
