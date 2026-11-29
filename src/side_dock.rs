@@ -188,7 +188,7 @@ impl App {
                 SideItem::Quota(index, h) => self.draw_quota_side(c, cx, mid, h, index),
                 #[cfg(feature="sdk-js")]
                 SideItem::Pinned(index) => if let Some(display) = self.pinned_displays.get(index) {
-                    let width = display.width(width);
+                    let width = display.side_width(width);
                     if c.live && c.rect(cx - width / 2.0, mid - h / 2.0, width, h).intersect(c.painter.clip_rect()).is_positive() {
                         self.visible_plugin_pins.push(index);
                     }

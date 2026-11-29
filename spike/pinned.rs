@@ -28,6 +28,7 @@ pub(super) struct Pinned {
     #[serde(default)]
     sensitive: bool,
     canvas: Option<Slides>,
+    side_canvas: Option<Slide>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -103,7 +104,7 @@ impl Pinned {
             return !slides.all().is_empty() && self.text.is_none()
                 && self.value.is_none() && self.icon.is_none();
         }
-        self.text.as_deref().is_some_and(|text| valid_text(text, 12))
+        self.side_canvas.is_none() && self.text.as_deref().is_some_and(|text| valid_text(text, 12))
             && self.value.as_ref().is_none_or(|value| match value {
                 PinnedValue::Text(text) => valid_text(text, 24),
                 PinnedValue::Number(number) => number.is_finite(),
@@ -117,7 +118,7 @@ impl Pinned {
             if !package.manifest.has_capability("status.canvas") {
                 return Err(fail("常驻画布需要声明 status.canvas"));
             }
-            for slide in slides.all() {
+            for slide in slides.all().iter().chain(self.side_canvas.iter()) {
                 slide.canvas.validate_images(|name| package.canvas_images.contains_key(name))
                     .map_err(|error| fail(&error))?;
             }
@@ -196,6 +197,7 @@ impl Pinned {
             plugin: String::new(),
             images: BTreeMap::new(),
             slide: self.canvas.as_ref().filter(|_| !hide).map(|slides| slides.all()[index].clone()),
+            side_slide: self.side_canvas.as_ref().filter(|_| !hide).cloned(),
             slide_width: self.canvas.as_ref().map(|slides| {
                 slides.all().iter().map(|slide| slide.width).fold(0.0, f32::max)
             }),
@@ -218,6 +220,7 @@ pub(crate) struct PinnedDisplay {
     pub(crate) plugin: String,
     images: super::canvas_images::CanvasImages,
     slide: Option<Slide>,
+    side_slide: Option<Slide>,
     slide_width: Option<f32>,
     elapsed: Duration,
     preview: bool,
@@ -243,6 +246,18 @@ impl PinnedDisplay {
 
     pub(crate) fn width(&self, available: f32) -> f32 {
         self.slide_width.map_or(available, |width| width.min(available))
+    }
+
+    pub(crate) fn side_width(&self, available: f32) -> f32 {
+        self.side_slide.as_ref().map_or_else(|| self.width(available), |slide| slide.width.min(available))
+    }
+
+    fn canvas_for_dock(&self, vertical: bool) -> Option<&Slide> {
+        if vertical {
+            self.side_slide.as_ref().or(self.slide.as_ref())
+        } else {
+            self.slide.as_ref()
+        }
     }
 
     pub(crate) fn caption(&self) -> String {
@@ -296,7 +311,8 @@ impl PinnedDisplay {
             theme::{self, W},
         };
         if width <= 0.0 { return (false, None, false); }
-        let payroll = self.payroll_counter(now);
+        let dedicated_side = vertical && self.side_slide.is_some();
+        let payroll = if dedicated_side { None } else { self.payroll_counter(now) };
         let height = if vertical && payroll.is_some() { 42.0 } else { 22.0 };
         let click = card.live && card.hit(x - width / 2.0, y - height / 2.0, width, height,
             ("plugin-pinned", self.plugin.as_str())).clicked();
@@ -304,8 +320,12 @@ impl PinnedDisplay {
             let (repaint, animating) = payroll::draw(card, x, y, width, vertical, theme, counter, now);
             return (click, repaint, animating);
         }
-        if let Some(slide) = &self.slide {
-            let natural = if slide.fit_width { self.slide_width.unwrap_or(slide.width) } else { slide.width };
+        if let Some(slide) = self.canvas_for_dock(vertical) {
+            let natural = if slide.fit_width && !dedicated_side {
+                self.slide_width.unwrap_or(slide.width)
+            } else {
+                slide.width
+            };
             let scrolling = slide.fit_width && plugin_canvas_ui::has_pinned_text_flow(&slide.canvas.nodes);
             let canvas_width = if !vertical || scrolling { natural.min(width) } else { natural };
             let card = if vertical { card.scaled(x, y, (width / canvas_width).min(1.0)) } else { card.clone() };
@@ -576,6 +596,28 @@ mod tests {
     use crate::app::{App, Env, Options, TODO_PAGE, WIN_H, WIN_W};
     use eframe::egui;
     use serde_json::json;
+
+    #[test]
+    fn pinned_side_canvas_uses_its_own_width_and_respects_sensitive_output() {
+        let canvas = |width| json!({"width":width,"nodes":[{"rect":[0,1,12,12]}]});
+        let output = |sensitive| json!({
+            "sensitive":sensitive, "canvas":canvas(140), "side_canvas":canvas(32)
+        });
+        let pinned: Pinned = serde_json::from_value(output(false)).unwrap();
+        assert!(pinned.valid());
+        let display = pinned.display(chrono::Utc::now()).0;
+        assert_eq!(display.width(156.0), 140.0);
+        assert_eq!(display.side_width(36.0), 32.0);
+        assert_eq!(display.side_width(28.0), 28.0);
+        assert_eq!(display.canvas_for_dock(true).unwrap().width, 32.0);
+        assert_eq!(display.canvas_for_dock(false).unwrap().width, 140.0);
+        let sensitive: Pinned = serde_json::from_value(output(true)).unwrap();
+        assert!(sensitive.display(chrono::Utc::now()).0.canvas_for_dock(true).is_none());
+        let missing_base: Pinned = serde_json::from_value(json!({"text":"测试","side_canvas":canvas(32)})).unwrap();
+        assert!(!missing_base.valid());
+        let original: Pinned = serde_json::from_value(json!({"canvas":canvas(32)})).unwrap();
+        assert_eq!(original.display(chrono::Utc::now()).0.canvas_for_dock(true).unwrap().width, 32.0);
+    }
 
     #[test]
     fn pinned_canvas_limits_size_and_rotates_its_slides() {

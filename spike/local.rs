@@ -1130,6 +1130,9 @@ impl Package {
         logs: &mut Vec<String>,
     ) -> Result<(Output, String)> {
         let mut input = json!({"settings":values,"storage":storage,"today":today});
+        if self.manifest.has_capability("island.pinned") && self.manifest.has_capability("status.canvas") {
+            input["supports_pinned_side_canvas"] = Value::Bool(true);
+        }
         if let Some(codex) = codex.filter(|_| self.manifest.has_capability("codex.tasks")) {
             input["codexTasks"] = codex.clone();
         }
