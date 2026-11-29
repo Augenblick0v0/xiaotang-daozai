@@ -1,9 +1,7 @@
 # CPU package temperature and power feasibility probe (Windows x64)
 
-Standalone, pre-integration. Does not install or start a driver or service, change access
-controls, start Core Temp, or change Daozai. The only enabled LibreHardwareMonitor
-hardware group is CPU. Incidental CPU telemetry internally sampled by the library
-is neither returned nor persisted. It does not poll GPU, fan controllers, or disk sensors.
+采集助手只启用 LibreHardwareMonitor 的 CPU 传感器。PawnIO 驱动需单独安装。
+除 CPU 封装温度和功耗外，其余传感器读数仅留在库内部。
 
 With .NET 10 SDK, in this directory:
 
@@ -18,7 +16,9 @@ temperature and/or power sample; 2 driver install marker not detected; 3 no vali
 an inaccessible or stopped driver); 4 explicit permission error; 5 other error;
 64 bad arguments. The process token’s elevation status is included, not modified.
 
-## Acceptance before integration
+验收版将采集助手放在主程序相邻的 `cpu-temperature-probe` 目录。从岛仔的「系统性能」设置启动时，助手申请管理员权限，通过当前会话的共享内存提供读数，随岛仔退出。
+
+## 硬件验收
 
 1. On Windows x64 without PawnIO, require exit 2, empty readings, and no setup prompt.
 2. On Intel i5-12450H and AMD Ryzen 7 5800H, after explicitly approved installation
@@ -33,5 +33,4 @@ an inaccessible or stopped driver); 4 explicit permission error; 5 other error;
    security features, or use WinRing0. Test a normal-user main process before shipping.
 
 Upstream: [LibreHardwareMonitorLib 0.9.6](https://www.nuget.org/packages/LibreHardwareMonitorLib/0.9.6)
-(MPL-2.0), [PawnIO official project](https://pawnio.eu/). This spike does not redistribute
-either the driver or the library binaries.
+(MPL-2.0), [PawnIO official project](https://pawnio.eu/)。PawnIO 驱动由官方提供。

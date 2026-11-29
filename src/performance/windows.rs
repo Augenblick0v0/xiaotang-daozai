@@ -21,7 +21,9 @@ use ::windows::Win32::{
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+mod cpu_native;
 mod cpu_temperature;
+pub(crate) use cpu_native::start_cpu_probe;
 mod gpu_power;
 
 type Interfaces = HashMap<u64, [u64; 2]>;
@@ -50,10 +52,12 @@ impl Sampler {
         // 按时间统计，与任务管理器「进程」页的 CPU 总值一致。「% Processor Utility」按频率折算，
         // 在大小核处理器上实测约高一倍（任务管理器 12.5%、按时间 13.7%、Utility 27.7%），不采用。
         r.cpu = self.cpu.zip(times).and_then(|(prev, cur)| cpu_load(prev, cur));
+        let native = if temperature || detail { cpu_native::read() } else { (None, None) };
         if temperature {
-            r.cpu_temp = cpu_temperature::read();
+            r.cpu_package_temp = native.0.is_some();
+            r.cpu_temp = native.0.or_else(cpu_temperature::read);
         }
-        if detail { r.cpu_watts = cpu_temperature::read_power(); }
+        if detail { r.cpu_watts = native.1.or_else(cpu_temperature::read_power); }
         self.cpu = times;
         // 逐核读数很便宜，常驻的「核心点阵」也要用，所以一直采。
         let cores = core_times();

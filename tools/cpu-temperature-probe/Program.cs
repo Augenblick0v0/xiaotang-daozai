@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
 using System.Security.Principal;
 using System.Text.Json;
 using LibreHardwareMonitor.Hardware;
@@ -5,9 +7,11 @@ using LibreHardwareMonitor.PawnIo;
 
 if (args is ["--self-test"])
     return SelfTest();
-if (args.Length != 0)
+int parentPid = 0;
+if (args.Length != 0 &&
+    (args is not ["--serve", var pid] || !int.TryParse(pid, out parentPid) || parentPid <= 0))
 {
-    Console.Error.WriteLine("Usage: CpuTemperatureProbe [--self-test]");
+    Console.Error.WriteLine("Usage: CpuTemperatureProbe [--self-test | --serve <daozai PID>]");
     return 64;
 }
 
@@ -18,26 +22,19 @@ try
     if (!PawnIo.IsInstalled)
         return Emit("driver_not_detected", elevated, null, []);
 
+    if (parentPid != 0 && !elevated)
+        return Emit("access_denied", false, PawnIo.Version?.ToString(), []);
+
     var computer = new Computer { IsCpuEnabled = true };
     try
     {
         computer.Open();
         var cpus = computer.Hardware.Where(h => h.HardwareType == HardwareType.Cpu).ToArray();
+        if (parentPid != 0)
+            return Serve(parentPid, cpus);
         for (int i = 0; i < 3; i++)
         {
-            var readings = new List<Reading>();
-            foreach (var cpu in cpus)
-            {
-                cpu.Update();
-                var reading = Select(cpu.Name, cpu.Sensors
-                    .Where(s => s.SensorType == SensorType.Temperature)
-                    .Select(s => (s.Name, s.Value)));
-                float? packageWatts = SelectPackagePower(cpu.Sensors
-                    .Where(s => s.SensorType == SensorType.Power)
-                    .Select(s => (s.Name, s.Value)));
-                if (reading is not null || packageWatts is not null)
-                    readings.Add(new Reading(cpu.Name, reading?.Sensor, reading?.Celsius, packageWatts));
-            }
+            var readings = ReadPackages(cpus);
 
             if (readings.Count != 0 && (i == 2 || readings.All(r =>
                 r.Celsius is not null && r.PackageWatts is not null)))
@@ -56,6 +53,54 @@ catch (Exception ex)
 {
     Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
     return Emit(ex is UnauthorizedAccessException ? "access_denied" : "probe_failed", null, null, []);
+}
+
+static List<Reading> ReadPackages(IHardware[] cpus)
+{
+    var readings = new List<Reading>();
+    foreach (var cpu in cpus)
+    {
+        cpu.Update();
+        var reading = Select(cpu.Name, cpu.Sensors
+            .Where(s => s.SensorType == SensorType.Temperature)
+            .Select(s => (s.Name, s.Value)));
+        float? packageWatts = SelectPackagePower(cpu.Sensors
+            .Where(s => s.SensorType == SensorType.Power)
+            .Select(s => (s.Name, s.Value)));
+        if (reading is not null || packageWatts is not null)
+            readings.Add(new Reading(cpu.Name, reading?.Sensor, reading?.Celsius, packageWatts));
+    }
+    return readings;
+}
+
+static int Serve(int parentPid, IHardware[] cpus)
+{
+    using var parent = Process.GetProcessById(parentPid);
+    if (!parent.ProcessName.Equals("daozai", StringComparison.OrdinalIgnoreCase))
+        return 64;
+
+    // 同一会话内只发布温度和功耗，岛仔以只读方式映射。父进程退出后随即结束。
+    using var mapping = MemoryMappedFile.CreateNew(
+        $@"Local\Daozai.CpuSensor.{parentPid}", 24, MemoryMappedFileAccess.ReadWrite);
+    using var view = mapping.CreateViewAccessor(0, 24);
+    uint sequence = 0;
+    view.Write(4, 1u);
+    do
+    {
+        var readings = ReadPackages(cpus);
+        float temperature = readings.Max(r => r.Celsius) ?? float.NaN;
+        float power = readings.Count == cpus.Length && readings.All(r => r.PackageWatts.HasValue)
+            ? readings.Sum(r => r.PackageWatts.GetValueOrDefault())
+            : float.NaN;
+        view.Write(0, ++sequence);
+        Thread.MemoryBarrier();
+        view.Write(8, Environment.TickCount64);
+        view.Write(16, temperature);
+        view.Write(20, power);
+        Thread.MemoryBarrier();
+        view.Write(0, ++sequence);
+    } while (!parent.WaitForExit(1000));
+    return 0;
 }
 
 static int Emit(string status, bool? elevated, string? driverVersion, IReadOnlyList<Reading> readings)
