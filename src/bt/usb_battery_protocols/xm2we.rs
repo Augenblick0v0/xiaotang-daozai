@@ -44,7 +44,7 @@ pub(super) fn read(instance: &str) -> Option<(u8, Option<bool>)> {
         return None;
     }
     // 先打开同一个 USB 实例的应答集合，确保两端可用后才发请求。
-    let mut receiver = reply.open()?;
+    let mut receiver = reply.open_read_only()?;
     let mut sender = request.open()?;
     battery_status(|status| {
         query(

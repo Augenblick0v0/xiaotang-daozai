@@ -224,7 +224,7 @@ class InphicProvider(Provider):
                 models: Tuple[int, ...], pid: int) -> Optional[Tuple[Optional[int], bool]]:
         dev = hid.device()
         try:
-            dev.open_path(d["path"])
+            dev.open_path(d["path"], read_only=True)
         except (OSError, IOError) as e:
             self._diag.append(f"    open: {e}")
             return None

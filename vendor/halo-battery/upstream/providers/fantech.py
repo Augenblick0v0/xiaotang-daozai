@@ -113,7 +113,7 @@ class FantechProvider(Provider):
                     continue
                 try:
                     dev = hid.device()  # type: ignore[union-attr]
-                    dev.open_path(d["path"])
+                    dev.open_path(d["path"], read_only=True)
                     readers.append(dev)
                 except (OSError, IOError):
                     pass

@@ -10,7 +10,7 @@ from worker import Engine, Gateway, Receiver, ScopedProvider
 
 with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
     import mouse_receivers
-    from providers import moondrop, rapoo
+    from providers import hyperx_cloud3s, moondrop, rapoo
 
 
 RAPOO_REPLY = bytes.fromhex("01 01 5E") + bytes(28)
@@ -133,6 +133,23 @@ class MouseReceiversTests(unittest.TestCase):
         self.assertEqual(result.level, 94)
         self.assertEqual(len(device.writes), 6)
 
+    def test_cloud_iii_s_only_writes_to_query_collections(self):
+        command = metadata(0x03F0, 0x02CC, 0xFF13, 1, "command", 3)
+        notice = metadata(0x03F0, 0x02CC, 0x01C0, 1, "notice", 3)
+        sender = FakeDevice(64, 64, [])
+        listener = FakeDevice(0, 64, [])
+        devices = iter([sender, listener])
+        with patch.object(hyperx_cloud3s, "hid", SimpleNamespace(device=lambda: next(devices))):
+            provider = hyperx_cloud3s.HyperXCloud3SProvider()
+            handles = provider._open([notice, command])
+            provider._path[0x02CC] = notice["path"]
+            self.assertEqual(provider._send(0x02CC, handles, 0x06), command["path"])
+            provider._close(handles)
+        self.assertEqual(sender.open_read_only, [False])
+        self.assertEqual(listener.open_read_only, [True])
+        self.assertEqual(sender.writes, [bytes(hyperx_cloud3s.make_request(0x06))])
+        self.assertEqual(listener.writes, [])
+
     def test_rapoo_vt3s_listens_passively_only_on_verified_report_07(self):
         row = metadata(0x24AE, 0x1411, 0xFF00, 2)
         valid = dict(row, rapoo_passive_vt_report_verified=True)
@@ -150,7 +167,7 @@ class MouseReceiversTests(unittest.TestCase):
         self.assertEqual(device.writes, [])
         self.assertEqual(device.closed, 1)
 
-    def test_rapoo_other_passive_models_keep_existing_access_mode(self):
+    def test_rapoo_other_passive_models_open_read_only(self):
         for pid in (0x1417, 0x1466):
             with self.subTest(pid=pid):
                 row = dict(metadata(0x24AE, pid, 0xFF00, 2),
@@ -161,7 +178,7 @@ class MouseReceiversTests(unittest.TestCase):
                       patch.object(rapoo.hidlist, "enumerate", return_value=[row])):
                     status, = rapoo.RapooProvider().poll()
                 self.assertEqual((status.level, status.charging), (94, False))
-                self.assertEqual(device.open_read_only, [False])
+                self.assertEqual(device.open_read_only, [True])
                 self.assertEqual(device.writes, [])
                 self.assertEqual(device.closed, 1)
 

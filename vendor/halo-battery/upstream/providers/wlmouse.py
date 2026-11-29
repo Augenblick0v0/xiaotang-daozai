@@ -134,7 +134,7 @@ class WLmouseProvider(Provider):
     def _read_passive(self, path: bytes, seconds: float) -> Tuple[Optional[int], Optional[bool]]:
         dev = hid.device()
         try:
-            dev.open_path(path)
+            dev.open_path(path, read_only=True)
             metadata = getattr(dev, "get_report_lengths", None)
             caps = metadata() if callable(metadata) else None
             if isinstance(caps, dict) and caps.get("input") == 0:

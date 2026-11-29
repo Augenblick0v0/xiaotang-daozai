@@ -23,7 +23,7 @@ pub(super) fn read_in10(instance: &str) -> Option<(u8, Option<bool>)> {
     if matches.next().is_some() {
         return None;
     }
-    let mut handle = collection.open()?;
+    let mut handle = collection.open_read_only()?;
     let deadline = Instant::now() + PASSIVE_TIMEOUT;
     while Instant::now() < deadline {
         let reply = handle.read(deadline)?;

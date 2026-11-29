@@ -143,7 +143,7 @@ class ZowieProvider(Provider):
         in_dev = hid.device()  # type: ignore[union-attr]
         out_dev = hid.device()  # type: ignore[union-attr]
         try:
-            in_dev.open_path(rep["path"])
+            in_dev.open_path(rep["path"], read_only=True)
             out_dev.open_path(cmd["path"])
             out_dev.write(bytes([0x08, 0xB4, 0x15]) + bytes(13))
             end = time.time() + LISTEN_MS / 1000.0
