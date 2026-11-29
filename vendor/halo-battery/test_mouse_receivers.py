@@ -23,12 +23,14 @@ class FakeDevice:
         self.caps = {"input": input_size, "output": output_size}
         self.replies = deque(replies)
         self.opened = []
+        self.open_read_only = []
         self.writes = []
         self.reads = []
         self.closed = 0
 
-    def open_path(self, path):
+    def open_path(self, path, *, read_only=False):
         self.opened.append(path)
+        self.open_read_only.append(read_only)
 
     def close(self):
         self.closed += 1
@@ -144,8 +146,41 @@ class MouseReceiversTests(unittest.TestCase):
             status, = rapoo.RapooProvider().poll()
         self.assertEqual((status.level, status.charging), (94, True))
         self.assertEqual(device.opened, [b"control"])
+        self.assertEqual(device.open_read_only, [True])
         self.assertEqual(device.writes, [])
         self.assertEqual(device.closed, 1)
+
+    def test_rapoo_other_passive_models_keep_existing_access_mode(self):
+        for pid in (0x1417, 0x1466):
+            with self.subTest(pid=pid):
+                row = dict(metadata(0x24AE, pid, 0xFF00, 2),
+                           rapoo_passive_vt_report_verified=True)
+                device = FakeDevice(0, 19, [])
+                device.read = lambda *_: bytes.fromhex("07 10 00 00 00 00 00 01 5E") + bytes(10)
+                with (patch.object(rapoo, "hid", SimpleNamespace(device=lambda: device)),
+                      patch.object(rapoo.hidlist, "enumerate", return_value=[row])):
+                    status, = rapoo.RapooProvider().poll()
+                self.assertEqual((status.level, status.charging), (94, False))
+                self.assertEqual(device.open_read_only, [False])
+                self.assertEqual(device.writes, [])
+                self.assertEqual(device.closed, 1)
+
+    def test_rapoo_vt3s_does_not_fallback_to_write_access(self):
+        class ReadDenied(FakeDevice):
+            def open_path(self, path, *, read_only=False):
+                super().open_path(path, read_only=read_only)
+                if read_only:
+                    raise OSError("read access denied")
+
+        row = dict(metadata(0x24AE, 0x1411, 0xFF00, 2),
+                   rapoo_passive_vt_report_verified=True)
+        device = ReadDenied(0, 19, [])
+        with (patch.object(rapoo, "hid", SimpleNamespace(device=lambda: device)),
+              patch.object(rapoo.hidlist, "enumerate", return_value=[row])):
+            self.assertEqual(rapoo.RapooProvider().poll(), [])
+        self.assertEqual(device.open_read_only, [True])
+        self.assertEqual(device.writes, [])
+        self.assertEqual(device.reads, [])
 
     def test_atk_nano_only_reads_a_verified_report_08_collection(self):
         for page in (0xFF02, 0xFF04):
