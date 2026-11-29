@@ -485,9 +485,14 @@ fn mirror_redirect(first: &url::Url, from: &url::Url, next: &str, name: Option<&
         Some(name) => {
             let attachment = |u: &url::Url| https_host(u, "gitee.com")
                 && numbered_path(u.path(), "/xiaotangtoken/xiaotang-daozai/attach_files/", &format!("/download/{name}"));
-            if from == first { attachment(&target) }
-            else { attachment(from) && https_host(&target, "foruda.gitee.com")
-                && numbered_path(target.path(), "/attach_file/", &format!("/{name}")) }
+            if from == first {
+                attachment(&target)
+            } else {
+                attachment(from) && https_host(&target, "foruda.gitee.com")
+                    && target.path().rsplit_once('/').is_some_and(|(directory, filename)| {
+                        numbered_path(directory, "/attach_file/", "") && filename.eq_ignore_ascii_case(name)
+                    })
+            }
         }
     };
     allowed.then_some(target)
@@ -759,6 +764,8 @@ mod tests {
         let attachment = mirror_redirect(&first, &first, &link, Some(&name)).unwrap();
         let object = format!("https://foruda.gitee.com/attach_file/456/{name}?token=test");
         assert!(mirror_redirect(&first, &attachment, &object, Some(&name)).is_some());
+        let lowercase_object = object.replace(&name, &name.to_ascii_lowercase());
+        assert!(mirror_redirect(&first, &attachment, &lowercase_object, Some(&name)).is_some());
         for other in [object.replace("foruda.gitee.com", "foruda.gitee.com.evil.invalid"), object.replace(&name, "other.zip")] {
             assert!(mirror_redirect(&first, &attachment, &other, Some(&name)).is_none());
         }
