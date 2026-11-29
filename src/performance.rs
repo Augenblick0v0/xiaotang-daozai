@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::start_cpu_probe;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Metric {
@@ -211,6 +213,7 @@ pub(crate) struct Volume {
 pub(crate) struct Reading {
     pub cpu: Option<f32>,
     pub cpu_temp: Option<f32>,
+    pub cpu_package_temp: bool,
     pub cpu_watts: Option<f32>,
     pub gpu: Option<f32>,
     pub memory: Option<(u64, u64)>,
@@ -252,6 +255,7 @@ impl Reading {
     #[cfg(windows)]
     fn clear_temperatures(&mut self) {
         self.cpu_temp = None;
+        self.cpu_package_temp = false;
         self.gpu_temp = None;
     }
 

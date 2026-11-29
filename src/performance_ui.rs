@@ -1242,8 +1242,14 @@ impl App {
     fn performance_cpu(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
         self.hero(c, "cpu", r.cpu, &percent(r.cpu), crate::tr!("占用", "Usage"), color);
         let user = r.cpu.zip(r.cpu_kernel).map(|(all, kernel)| (all - kernel).max(0.));
-        let temperature_row = self.settings.performance_temperature
-            .then(|| (crate::tr!("温度", "Temperature"), temperature(r.cpu_temp), temperature_color(r.cpu_temp)));
+        let temperature_row = self.settings.performance_temperature.then(|| {
+            let label = if r.cpu_package_temp {
+                crate::tr!("封装温度", "Package temperature")
+            } else {
+                crate::tr!("温度", "Temperature")
+            };
+            (label, temperature(r.cpu_temp), temperature_color(r.cpu_temp))
+        });
         let power_row = r.cpu_watts.map(|w| (crate::tr!("封装功耗", "Package power"), format!("{w:.1} W"), INK));
         self.hero_rows(c, temperature_row.into_iter().chain(power_row).chain([
             (crate::tr!("频率", "Clock"), r.cpu_mhz.map_or_else(|| "—".into(), |m| format!("{:.2} GHz", m / 1000.)), INK),
@@ -1588,7 +1594,23 @@ impl App {
         let ctx = ui.ctx().clone();
         settings_card(ui, |ui| {
             let before = self.settings.performance_temperature;
-            setting_row(ui, crate::tr!("温度监测", "Temperature monitoring"), crate::tr!("CPU 温度需要 Core Temp 在后台运行并能显示温度。若这里显示「—」，请先在 Core Temp 里确认能读到温度，单独以管理员身份运行岛仔不会提供读数。显卡温度取决于驱动支持。", "CPU temperature requires Core Temp to be running and showing a reading. If you see a dash, first check the reading in Core Temp. Running Daozai as administrator alone does not provide a reading. GPU temperature depends on driver support."), &mut self.settings.performance_temperature);
+            let native_preview = cfg!(windows) && option_env!("DAOZAI_TEST_BUILD").is_some();
+            let hint = if native_preview {
+                crate::tr!("CPU 封装温度可通过 PawnIO 采集，也可读取已运行的 Core Temp。显卡温度取决于驱动支持。", "CPU package temperature is available through PawnIO or a running Core Temp instance. GPU temperature depends on driver support.")
+            } else {
+                crate::tr!("CPU 温度需要 Core Temp 在后台运行并能显示温度。若这里显示「—」，请先在 Core Temp 里确认能读到温度，单独以管理员身份运行岛仔不会提供读数。显卡温度取决于驱动支持。", "CPU temperature requires Core Temp to be running and showing a reading. If you see a dash, first check the reading in Core Temp. Running Daozai as administrator alone does not provide a reading. GPU temperature depends on driver support.")
+            };
+            setting_row(ui, crate::tr!("温度监测", "Temperature monitoring"), hint, &mut self.settings.performance_temperature);
+            #[cfg(windows)]
+            if native_preview && self.settings.performance_temperature {
+                if self.performance.latest.cpu_package_temp {
+                    crate::extras::settings_hint(ui, crate::tr!("正在读取 PawnIO 封装温度", "Reading package temperature through PawnIO"));
+                } else if ui.button(crate::tr!("启动 CPU 自采集", "Start native CPU monitoring")).clicked()
+                    && !crate::performance::start_cpu_probe()
+                {
+                    self.say(crate::tr!("无法启动 CPU 采集器", "Could not start the CPU sensor reader"));
+                }
+            }
             if before != self.settings.performance_temperature {
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
