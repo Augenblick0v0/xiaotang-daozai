@@ -981,7 +981,7 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     use std::{io::Write, net::TcpListener, sync::mpsc, thread};
 
     const ID: &str = "example.payday";
-    const CONTENTS: &str = "/contents/preview/";
+    const CONTENTS: &str = "/contents/stable/";
     const ZIP: &str = "plugin-example.payday-1.0.0.zip";
     let dir = std::env::temp_dir().join(format!(
         "daozai-refresh-{}-{}",
@@ -1003,10 +1003,8 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
             "size": bytes.len(), "content": STANDARD.encode(&bytes)
         }))?)
     };
-    let index_body = contents("preview", "catalog.json")?;
-    let zip_body = contents("preview", ZIP)?;
-    let stable_index = contents("stable", "catalog.json")?;
-    let stable_zip = contents("stable", ZIP)?;
+    let index_body = contents("stable", "catalog.json")?;
+    let zip_body = contents("stable", ZIP)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     listener.set_nonblocking(true)?;
@@ -1034,26 +1032,17 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
                 .unwrap()
             };
             let (kind, body) = match line {
-                "GET /contents/preview/catalog.json?ref=master HTTP/1.1" => {
+                "GET /contents/stable/catalog.json?ref=master HTTP/1.1" => {
                     ("目录 GET", index_body.clone())
                 }
-                "GET /contents/preview/plugin-example.payday-1.0.0.zip?ref=master HTTP/1.1" => {
+                "GET /contents/stable/plugin-example.payday-1.0.0.zip?ref=master HTTP/1.1" => {
                     ("ZIP GET", zip_body.clone())
                 }
-                "GET /v1/stats?channel=preview HTTP/1.1" => {
+                "GET /v1/stats?channel=stable HTTP/1.1" => {
                     ("统计 GET", snapshot(downloads, favorites))
                 }
-                "GET /contents/stable/catalog.json?ref=master HTTP/1.1" => {
-                    ("正式目录 GET", stable_index.clone())
-                }
-                "GET /contents/stable/plugin-example.payday-1.0.0.zip?ref=master HTTP/1.1" => {
-                    ("正式 ZIP GET", stable_zip.clone())
-                }
-                "GET /v1/stats?channel=stable HTTP/1.1" => {
-                    ("正式统计 GET", snapshot(14, 3))
-                }
                 "POST /v1/events HTTP/1.1" => {
-                    assert_eq!(data["channel"], "preview");
+                    assert_eq!(data["channel"], "stable");
                     let events = data["events"].as_array().unwrap();
                     assert_eq!(events.len(), 1);
                     let event = &events[0];
@@ -1163,7 +1152,7 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     click_button(&mut host, "已安装");
     click_button(&mut host, "去插件集市");
     click_button(&mut host, "本地测试");
-    click_button(&mut host, if market::IS_PREVIEW_BUILD { "预览集市" } else { "官方" });
+    click_button(&mut host, "正式集市");
     click_button(&mut host, "发薪倒计时");
     let detail = egui::Id::new("plugin-market-details");
     assert_eq!(
@@ -1208,34 +1197,6 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     assert!(!host.market_pending());
     assert_requests("重启后恢复目录和统计", &[]);
 
-    host.set_stable_test_index(url::Url::parse(&format!(
-        "http://{addr}/contents/stable/catalog.json?ref=master"
-    ))?);
-    host.stable_market_metrics = Some(market_metrics::MarketMetrics::for_stable_view_test(
-        &storage,
-        url::Url::parse(&format!("http://{addr}"))?,
-    ));
-    click_button(&mut host, "正式集市");
-    finish(&mut host);
-    assert_requests("打开正式集市", &["正式目录 GET", "正式统计 GET", "正式 ZIP GET"]);
-    let stable = host.market_view_catalog(MarketView::Stable).unwrap();
-    assert_ne!(stable.path, host.market_catalog(true).unwrap().path);
-    assert_eq!(host.market_view_counts(MarketView::Stable, ID).unwrap().downloads, 14);
-    assert_eq!(host.market_view_counts(MarketView::Online, ID).unwrap().downloads, 1);
-    let out = frame(&ctx, vec![], |ui| draw(&mut host, ui));
-    assert!(has_text(&out, "14"));
-    assert!(has_text(&out, "仅浏览"));
-    assert!(!has_text(&out, "安装"));
-    click_button(&mut host, "发薪倒计时");
-    let out = frame(&ctx, vec![], |ui| draw(&mut host, ui));
-    assert!(out.shapes.iter().any(|shape| matches!(
-        &shape.shape, egui::Shape::Text(text) if text.galley.text().contains("下载 14 · 收藏 3")
-    )));
-    assert!(!has_text(&out, "安装"));
-    close_drawer(&mut host);
-    click_button(&mut host, "预览集市");
-    finish(&mut host);
-    assert_requests("切回预览集市", &["ZIP GET"]);
     stop.send(())?;
     server.join().unwrap();
     fs::remove_dir_all(dir)?;
@@ -1371,13 +1332,48 @@ fn header_tabs_keep_market_on_the_left_in_a_right_aligned_title_row() {
 
 #[cfg(windows)]
 #[test]
-fn market_names_the_preview_channel_with_or_without_a_local_catalog() -> Result<()> {
+fn legacy_preview_install_can_upgrade_from_stable_without_replacing_local_plugins() -> Result<()> {
+    use market_state::MarketStatus;
+    const ID: &str = "example.payday";
+    let dir = std::env::temp_dir().join(format!("daozai-market-migration-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json");
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&sample)?;
+    let stable_url = market::official_index_url()?;
+    let preview_url = url::Url::parse(&stable_url.as_str().replace("/stable/", "/preview/"))?;
+    let stable = market::official_cache_path(&dir, &stable_url);
+    let preview = market::official_cache_path(&dir, &preview_url);
+    let manifest_version = host.records[ID].package.as_ref().unwrap().manifest.version.clone();
+    assert_eq!(manifest_version, "1.0.0");
+    let package = dir.join("fixture.zip");
+    market::pack(&sample, &package)?;
+    market::submit(&package, &stable)?;
+    let mut catalog = market::Catalog::restore_official(stable, stable_url)?;
+    catalog.entries[0].version = "1.0.1".into();
+
+    assert_eq!(host.market_status(&catalog, &catalog.entries[0]), MarketStatus::OtherSource);
+    {
+        let record = host.records.get_mut(ID).unwrap();
+        record.from_market = true;
+        record.official_market = true;
+        record.origin = preview;
+    }
+    assert_eq!(host.market_status(&catalog, &catalog.entries[0]), MarketStatus::Update);
+    catalog.entries[0].version = "0.9.9".into();
+    assert_eq!(host.market_status(&catalog, &catalog.entries[0]), MarketStatus::Unavailable);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn market_shows_one_installable_online_channel_and_optional_local_catalog() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("daozai-market-channel-{}", std::process::id()));
     fs::create_dir_all(&dir)?;
     let mut host = LocalPlugins::open(dir.join("installed"));
     let ctx = egui::Context::default();
     crate::theme::load_fonts(&ctx);
-    let preview = option_env!("DAOZAI_TEST_BUILD").is_some();
     let draw = |host: &mut LocalPlugins, ui: &mut egui::Ui| {
         host.manage(
             ui,
@@ -1389,15 +1385,17 @@ fn market_names_the_preview_channel_with_or_without_a_local_catalog() -> Result<
         );
     };
     let online = frame(&ctx, vec![], |ui| draw(&mut host, ui));
-    assert_eq!(has_text(&online, "预览集市"), preview);
+    assert!(!has_text(&online, "预览集市"));
+    assert!(!has_text(&online, "仅浏览"));
     assert!(!has_text(&online, "本地测试"));
 
     let catalog = dir.join("catalog.json");
     fs::write(&catalog, r#"{"format":1,"plugins":[]}"#)?;
     host.set_market_catalog(&catalog)?;
     let online = frame(&ctx, vec![], |ui| draw(&mut host, ui));
-    assert_eq!(has_text(&online, "预览集市"), preview);
-    assert_eq!(has_text(&online, "官方"), !preview);
+    assert!(!has_text(&online, "预览集市"));
+    assert!(!has_text(&online, "仅浏览"));
+    assert!(has_text(&online, "正式集市"));
     assert!(has_text(&online, "本地测试"));
     click(&ctx, "本地测试", |ui| draw(&mut host, ui));
     assert!(has_text(
@@ -1480,7 +1478,7 @@ fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result
             panic!("找不到 {label}，实际文字 {actual:?}")
         })
     };
-    let online = if option_env!("DAOZAI_TEST_BUILD").is_some() { "预览集市" } else { "官方" };
+    let online = "正式集市";
     let channel_bottom = bounds(&output, online).bottom().max(bounds(&output, "本地测试").bottom());
     for label in ["全部 7", "日常工具 3", "行情资讯 0", "AI 额度 1", "外观与交互 2", "设备适配 1"] {
         assert!(bounds(&output, label).top() > channel_bottom, "{label} 与频道工具行重叠");

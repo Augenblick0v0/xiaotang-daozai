@@ -1380,8 +1380,6 @@ pub struct LocalPlugins {
     #[cfg(windows)]
     official_market: market_state::OfficialMarket,
     #[cfg(windows)]
-    stable_market: market_state::OfficialMarket,
-    #[cfg(windows)]
     market_job: Option<market_state::MarketJob>,
     #[cfg(windows)]
     market_favorites: BTreeMap<String, String>,
@@ -1389,8 +1387,6 @@ pub struct LocalPlugins {
     market_browse_preferences: MarketBrowsePreferences,
     #[cfg(windows)]
     market_metrics: market_metrics::MarketMetrics,
-    #[cfg(windows)]
-    stable_market_metrics: Option<market_metrics::MarketMetrics>,
     invalid: std::collections::BTreeSet<String>,
     dir: PathBuf,
     records: BTreeMap<String, Record>,
@@ -1438,8 +1434,6 @@ impl LocalPlugins {
             #[cfg(windows)]
             official_market: Default::default(),
             #[cfg(windows)]
-            stable_market: Default::default(),
-            #[cfg(windows)]
             market_job: None,
             #[cfg(windows)]
             market_favorites: Default::default(),
@@ -1447,9 +1441,6 @@ impl LocalPlugins {
             market_browse_preferences: MarketBrowsePreferences::read(&dir),
             #[cfg(windows)]
             market_metrics: market_metrics::MarketMetrics::open(&dir),
-            #[cfg(windows)]
-            stable_market_metrics: market::IS_PREVIEW_BUILD
-                .then(|| market_metrics::MarketMetrics::open_stable_view(&dir)),
             invalid: Default::default(),
             #[cfg(feature = "sdk-material")]
             selected_material: Self::read_material_id(&dir),

@@ -76,47 +76,17 @@ pub(super) struct MarketMetrics {
 impl MarketMetrics {
     #[cfg(test)]
     pub(super) fn for_test(dir: &Path, endpoint: Url) -> Self {
-        Self::with_endpoint(dir, Some(endpoint), "preview", "preview-test", true)
-    }
-
-    #[cfg(test)]
-    pub(super) fn for_stable_view_test(dir: &Path, endpoint: Url) -> Self {
-        Self::with_endpoint(dir, Some(endpoint), "stable", "stable-browse", false)
+        Self::with_endpoint(dir, Some(endpoint), "stable", "stable", true)
     }
 
     pub(super) fn open(dir: &Path) -> Self {
-        let channel = if option_env!("DAOZAI_TEST_BUILD").is_some() {
-            "preview"
-        } else {
-            "stable"
-        };
         #[cfg(not(test))]
-        if channel == "preview" {
-            if let Some(endpoint) = std::env::var("DAOZAI_MARKET_METRICS_TEST_ENDPOINT")
-                .ok()
-                .and_then(|address| Url::parse(&address).ok())
-                .filter(|url| {
-                    matches!(url.scheme(), "http" | "https")
-                        && (matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
-                            || matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback()))
-                })
-            {
-                return Self::with_endpoint(dir, Some(endpoint), channel, "preview-test", true);
-            }
-        }
-        #[cfg(not(test))]
-        let endpoint = Some(Url::parse(METRICS_URL).expect("集市统计地址有效"));
+        let endpoint = Some(Url::parse(METRICS_URL).expect("valid market metrics URL"));
         #[cfg(test)]
         let endpoint = None;
-        Self::with_endpoint(dir, endpoint, channel, channel, true)
-    }
-
-    pub(super) fn open_stable_view(dir: &Path) -> Self {
-        #[cfg(not(test))]
-        let endpoint = Some(Url::parse(METRICS_URL).expect("集市统计地址有效"));
-        #[cfg(test)]
-        let endpoint = None;
-        Self::with_endpoint(dir, endpoint, "stable", "stable-browse", false)
+        let test_build = option_env!("DAOZAI_TEST_BUILD").is_some();
+        let cache = if test_build { "stable-test" } else { "stable" };
+        Self::with_endpoint(dir, endpoint, "stable", cache, !test_build)
     }
 
     fn with_endpoint(
@@ -536,7 +506,7 @@ pub(super) mod tests {
 
         assert_eq!(browse.counts(ID).unwrap().downloads, 14);
         assert_eq!(
-            MarketMetrics::open_stable_view(&dir.0).counts(ID),
+            MarketMetrics::with_endpoint(&dir.0, None, "stable", "stable-browse", false).counts(ID),
             browse.counts(ID)
         );
         assert_eq!(fs::read(journal_path).unwrap(), journal);

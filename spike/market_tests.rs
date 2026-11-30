@@ -784,28 +784,30 @@ fn wait_for_catalog_action(host: &mut LocalPlugins) {
 }
 
 #[test]
-fn online_market_material_requires_the_matching_official_channel() -> Result<()> {
-    let preview = Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path("preview")))?;
-    let stable = Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path("stable")))?;
-    assert!(allows_market_material(None, false));
-    assert!(allows_market_material(None, true));
-    assert!(allows_market_material(Some(&preview), true));
-    assert!(!allows_market_material(Some(&preview), false));
-    assert!(allows_market_material(Some(&stable), false));
-    assert!(allows_market_material(Some(&stable), true));
-
-    for (trusted, preview_build) in [(&preview, true), (&stable, false), (&stable, true)] {
-        for untrusted in [
-            trusted.as_str().replace("ref=master", "ref=main"),
-            trusted.as_str().replace("https://", "http://"),
-            trusted.as_str().replace("gitee.com/", "example.com/"),
-            trusted.as_str().replace("gitee.com/", "gitee.com:8443/"),
-            trusted.as_str().replace(GITEE_REPOSITORY, "another/daozai-plugins"),
-            trusted.as_str().replace("catalog.json", "alternate.json"),
-        ] {
-            let index = Url::parse(&untrusted)?;
-            assert!(!allows_market_material(Some(&index), preview_build), "{untrusted}");
-        }
+fn online_market_uses_one_stable_catalog_and_only_trusts_that_route() -> Result<()> {
+    let stable = official_index_url()?;
+    assert_eq!(stable.path(), official_index_path("stable"));
+    assert_eq!(stable.query(), Some("ref=master"));
+    let preview = Url::parse(&stable.as_str().replace("/stable/", "/preview/"))?;
+    let dir = Path::new("cache");
+    let stable_cache = official_cache_path(dir, &stable);
+    let preview_cache = official_cache_path(dir, &preview);
+    assert_ne!(stable_cache, preview_cache);
+    assert!(is_legacy_preview_origin(dir, &preview_cache, &stable_cache));
+    assert!(!is_legacy_preview_origin(dir, &stable_cache, &preview_cache));
+    assert!(!is_legacy_preview_origin(dir, Path::new("local/catalog.json"), &stable_cache));
+    assert!(allows_market_material(None));
+    assert!(allows_market_material(Some(&stable)));
+    assert!(!allows_market_material(Some(&preview)));
+    for candidate in [
+        stable.as_str().replace("ref=master", "ref=main"),
+        stable.as_str().replace("https://", "http://"),
+        stable.as_str().replace("gitee.com/", "example.com/"),
+        stable.as_str().replace("gitee.com/", "gitee.com:8443/"),
+        stable.as_str().replace(GITEE_REPOSITORY, "another/daozai-plugins"),
+        stable.as_str().replace("catalog.json", "alternate.json"),
+    ] {
+        assert!(!allows_market_material(Some(&Url::parse(&candidate)?)), "{candidate}");
     }
     Ok(())
 }
@@ -830,7 +832,7 @@ fn stable_market_accepts_another_wgsl_material() -> Result<()> {
     let raw = fs::read(&bundle)?;
 
     let stable = Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path("stable")))?;
-    let material = decode_zip(&raw, allows_market_material(Some(&stable), false))?;
+    let material = decode_zip(&raw, allows_market_material(Some(&stable)))?;
     assert!(material.manifest.is_material());
     assert_eq!(material.manifest.id, "example.other-material");
     assert_eq!(material.manifest.version, "2.1.0");
@@ -847,16 +849,12 @@ fn market_material_packs_and_installs_liquid_glass_locally() -> Result<()> {
     pack(&project, &bundle)?;
     let raw = fs::read(&bundle)?;
     assert!(decode_zip(&raw, false).is_err());
-    let preview = Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path("preview")))?;
     submit(&bundle, &catalog_path)?;
 
     let catalog = Catalog::open(&catalog_path)?;
     let entry = &catalog.entries[0];
     let stable = Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path("stable")))?;
-    let preview_package = decode_zip(&raw, allows_market_material(Some(&preview), true))?;
-    assert!(preview_package.manifest.is_material());
-    assert_eq!(preview_package.cover_png().as_deref(), Some(include_bytes!("examples/liquid-glass/cover.png").as_slice()));
-    assert!(decode_zip(&raw, allows_market_material(Some(&stable), false))?.manifest.is_material());
+    assert!(decode_zip(&raw, allows_market_material(Some(&stable)))?.manifest.is_material());
     let id = "cayww.liquid-glass";
     assert_eq!(entry.id, id);
     assert_eq!(entry.author, "轻九九九（@cayww）");
