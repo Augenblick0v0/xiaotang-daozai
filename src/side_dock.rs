@@ -19,7 +19,7 @@ pub const SIDE_H: f32 = 600.0;
 /// 收起时竖向胶囊的厚度。
 pub const SIDE_BAR_W: f32 = 36.0;
 #[cfg(feature="sdk-js")]
-const PINNED_HEIGHT: f32 = 42.0;
+pub(crate) const PINNED_HEIGHT: f32 = 42.0;
 /// 岛体中心能离开屏幕竖直中线的预留：展开面板（最高约 236）与肩部、阴影留在屏幕内。
 pub const SIDE_HALF_EXTENT: f32 = 150.0;
 
@@ -193,7 +193,9 @@ impl App {
                         self.visible_plugin_pins.push(index);
                     }
                     let (click, repaint_after, animating) =
-                        display.draw(c, cx, mid, width, true, self.pinned_canvas_theme());
+                        display.draw_side(c, cx, mid, width, self.pinned_canvas_theme(),
+                            self.plugins.pinned_name(&display.plugin),
+                            self.plugins.navigation_icon(&display.plugin));
                     self.pinned_frame.include(repaint_after, animating);
                     if click {
                         let id=display.plugin.clone();

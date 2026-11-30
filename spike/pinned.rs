@@ -17,6 +17,8 @@ mod payroll;
 const ORDER_LIMIT: u64 = 64 * 1024;
 const ROTATION: Duration = Duration::from_secs(8);
 const MASKED_VALUE: &str = "••••";
+// Avoid reducing an ordinary 12–14 point label below about 8–9 points.
+const MIN_LEGACY_SIDE_SCALE: f32 = 2.0 / 3.0;
 const ORDER_FILE: &str = "island-pinned.json";
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -36,6 +38,12 @@ struct Slide {
     width: f32,
     canvas: Arc<Canvas>,
     fit_width: bool,
+}
+
+impl Slide {
+    fn scrolls_on_pin(&self) -> bool {
+        self.fit_width && plugin_canvas_ui::has_pinned_text_flow(&self.canvas.nodes)
+    }
 }
 
 impl<'de> Deserialize<'de> for Slide {
@@ -295,6 +303,59 @@ impl PinnedDisplay {
         self.draw_at(card, x, y, width, vertical, theme, chrono::Utc::now())
     }
 
+    fn needs_side_fallback(&self, width: f32, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if self.side_slide.is_some() || self.payroll_counter(now).is_some() {
+            return false;
+        }
+        self.slide.as_ref().is_some_and(|slide| {
+            let natural = if slide.fit_width { self.slide_width.unwrap_or(slide.width) } else { slide.width };
+            !slide.scrolls_on_pin() && width < natural * MIN_LEGACY_SIDE_SCALE
+        })
+    }
+
+    pub(crate) fn draw_side(
+        &self,
+        card: &crate::paint::Card,
+        x: f32,
+        y: f32,
+        width: f32,
+        theme: CanvasTheme,
+        name: Option<&str>,
+        icon: Option<&super::NavigationIcon>,
+    ) -> (bool, Option<Duration>, bool) {
+        let now = chrono::Utc::now();
+        // Keep the chosen representation as the side pill widens and fades on expansion.
+        let collapsed_width = self.side_width(crate::side_dock::SIDE_BAR_W);
+        let Some(name) = name.filter(|_| width > 0.0 && self.needs_side_fallback(collapsed_width, now)) else {
+            return self.draw_at(card, x, y, width, true, theme, now);
+        };
+        let width = width.min(collapsed_width);
+
+        // Canvas outputs do not have a safe structured value to re-use here.
+        // Only draw package metadata; the real contents remain in the plugin page.
+        use crate::{paint::H, theme::{self, W}};
+        let height = crate::side_dock::PINNED_HEIGHT;
+        let hit = card.live && card.hit(x - width / 2.0, y - height / 2.0, width, height,
+            ("plugin-pinned", self.plugin.as_str())).clicked();
+        let card = card.clipped(x - width / 2.0, y - height / 2.0, width, height);
+        let ink = theme::WHITE;
+        let icon_y = y - 7.0;
+        if let Some(icon) = icon {
+            plugin_canvas_ui::draw_navigation_icon(
+                &card.painter, card.rect(x - 8.0, icon_y - 8.0, 16.0, 16.0),
+                icon.commands(), ink,
+            );
+        } else {
+            card.seg((x - 5.0, icon_y + 4.0), (x - 5.0, icon_y + 1.0), 1.7, ink);
+            card.seg((x, icon_y + 4.0), (x, icon_y - 4.0), 1.7, ink);
+            card.seg((x + 5.0, icon_y + 4.0), (x + 5.0, icon_y - 1.0), 1.7, ink);
+        }
+        let size = 10.5;
+        let label = card.fit(name, size, W::Semibold, (width - 4.0).max(0.0));
+        card.centered_text(x, y + 10.0, &label, size, W::Semibold, ink, H::Center);
+        (hit, None, false)
+    }
+
     fn draw_at(
         &self,
         card: &crate::paint::Card,
@@ -313,7 +374,7 @@ impl PinnedDisplay {
         if width <= 0.0 { return (false, None, false); }
         let dedicated_side = vertical && self.side_slide.is_some();
         let payroll = if dedicated_side { None } else { self.payroll_counter(now) };
-        let height = if vertical && payroll.is_some() { 42.0 } else { 22.0 };
+        let height = if vertical && payroll.is_some() { crate::side_dock::PINNED_HEIGHT } else { 22.0 };
         let click = card.live && card.hit(x - width / 2.0, y - height / 2.0, width, height,
             ("plugin-pinned", self.plugin.as_str())).clicked();
         if let Some(counter) = payroll {
@@ -326,7 +387,7 @@ impl PinnedDisplay {
             } else {
                 slide.width
             };
-            let scrolling = slide.fit_width && plugin_canvas_ui::has_pinned_text_flow(&slide.canvas.nodes);
+            let scrolling = slide.scrolls_on_pin();
             let canvas_width = if !vertical || scrolling { natural.min(width) } else { natural };
             let card = if vertical { card.scaled(x, y, (width / canvas_width).min(1.0)) } else { card.clone() };
             let area = card.rect(x - canvas_width / 2.0, y - 11.0, canvas_width, 22.0);
@@ -550,7 +611,7 @@ impl LocalPlugins {
         self.pinned.order.iter().filter_map(|id| self.pinned_name(id).map(|name| (id.as_str(), name)))
     }
 
-    pub(super) fn pinned_name(&self, id: &str) -> Option<&str> {
+    pub(crate) fn pinned_name(&self, id: &str) -> Option<&str> {
         let package = self.records.get(id)?.package.as_ref()?;
         package
             .manifest
@@ -619,6 +680,131 @@ mod tests {
         assert_eq!(original.display(chrono::Utc::now()).0.canvas_for_dock(true).unwrap().width, 32.0);
     }
 
+    #[test]
+    fn side_pinned_legacy_canvas_fallback_keeps_other_rendering_paths() {
+        let canvas = |text, width| json!({"width":width,"nodes":[{"text":text,"at":[1,15],"size":12}]});
+        let display = |value| serde_json::from_value::<Pinned>(value).unwrap().display(chrono::Utc::now()).0;
+        let wide = display(json!({"canvas":canvas("Legacy",120)}));
+        let dedicated = display(json!({"canvas":canvas("Legacy",120),"side_canvas":canvas("Side",32)}));
+        let narrow = display(json!({"canvas":canvas("Fit",32)}));
+        let private = display(json!({"canvas":canvas("Secret",120),"sensitive":true}));
+        let text = display(json!({"text":"Only"}));
+        let flowing = display(json!({"canvas":{
+            "width":120,"fit_width":true,"nodes":[{"text":"Scrolling","at":[1,15],"size":11,"max_width":100,
+                "loop":{"kind":"flow","period_ms":60000}}]
+        }}));
+        let now = chrono::Utc::now();
+        assert!(wide.needs_side_fallback(36.0, now));
+        assert!(!wide.needs_side_fallback(80.0, now));
+        for unchanged in [&dedicated,&narrow,&private,&text,&flowing] {
+            assert!(!unchanged.needs_side_fallback(36.0, now));
+        }
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(180.0, 52.0));
+        for scale in [1.0, 1.5] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            crate::theme::load_fonts(&ctx);
+            let labels = |display: &PinnedDisplay, side, available| {
+                let mut labels = Vec::new();
+                for _ in 0..3 {
+                    let out = ctx.run(egui::RawInput { screen_rect: Some(bounds), ..Default::default() }, |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                            let card = crate::paint::Card::new(ui, egui::Pos2::ZERO, bounds);
+                            let theme = CanvasTheme { palette: None, accent: None, background: egui::Color32::BLACK };
+                            if side {
+                                display.draw_side(&card, 90.0, 26.0, display.side_width(available), theme, Some("Demo"), None);
+                            } else {
+                                display.draw(&card, 90.0, 26.0, 130.0, false, theme);
+                            }
+                        });
+                    });
+                    labels = out.shapes.into_iter().filter_map(|s| match s.shape {
+                        egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.galley.job.sections[0].format.font_id.size)),
+                        _ => None,
+                    }).collect();
+                    if !labels.is_empty() { break; }
+                }
+                labels
+            };
+            let fallback = labels(&wide, true, 36.0);
+            assert!(fallback.contains(&("Demo".to_owned(), 10.5)), "{scale}: {fallback:?}");
+            assert!(!fallback.iter().any(|(label, _)| label == "Legacy"));
+            assert_eq!(labels(&wide, true, 120.0), fallback, "keep the fallback as the side pill widens");
+            for (display, side, expected) in [
+                (&wide,false,"Legacy"),(&dedicated,true,"Side"),(&narrow,true,"Fit"),(&text,true,"Only")
+            ] {
+                let rendered = labels(display, side, 36.0);
+                assert!(rendered.iter().any(|(label, _)| label == expected), "{scale}: {rendered:?}");
+                assert!(!rendered.iter().any(|(label, _)| label == "Demo"));
+            }
+            let masked = labels(&private, true, 36.0);
+            assert!(!masked.iter().any(|(label, _)| label == "Secret" || label == "Demo"));
+            assert!(masked.iter().any(|(label, _)| label.starts_with('•')), "{scale}: {masked:?}");
+        }
+    }
+
+    #[test]
+    fn side_pinned_fallback_click_opens_the_correct_page_on_both_edges() -> Result<()> {
+        use crate::model::Dock;
+        let _lock = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let fixture = Fixture::new()?;
+        let _config = TestConfig::use_dir(&fixture.0.join("config"));
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Options { fetch_lyrics: false, ..Default::default() });
+        app.plugins = LocalPlugins::open(fixture.0.join("installed"));
+        for (id, name) in [("test.legacy-first","First"),("test.legacy-second","Next")] {
+            let package = fixture.0.join(id);
+            fs::create_dir(&package)?;
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/cover.png");
+            fs::copy(source, package.join("cover.png"))?;
+            let manifest = package.join("plugin.json");
+            fs::write(&manifest, json!({
+                "id":id,"name":name,"author":"test","version":"1.0.0","api":1,"runtime":"js",
+                "entry":"main.js","cover":"cover.png","owner":"status","capabilities":["status.page","status.canvas","island.pinned"],
+                "dataVersion":1,"settings":[],"permissions":{}
+            }).to_string())?;
+            fs::write(package.join("main.js"), "function refresh() { return {}; }")?;
+            app.plugins.install(&manifest)?;
+            app.plugins.enable(id, true)?;
+            let pin: Pinned = serde_json::from_value(json!({"canvas":{"width":140,"nodes":[{"text":"Legacy","at":[2,15],"size":12}]}}))?;
+            let mut display = pin.display(chrono::Utc::now()).0;
+            display.plugin = id.to_owned();
+            app.pinned_displays.push(display);
+        }
+        let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 370.0));
+        let hit_id = egui::Id::new(("card", true, ("plugin-pinned","test.legacy-second")));
+        for dock in [Dock::Left, Dock::Right] {
+            // Each placement starts with an independent window / previous-frame widget map.
+            let ctx = egui::Context::default();
+            crate::theme::load_fonts(&ctx);
+            app.settings.dock = dock;
+            app.page = TODO_PAGE;
+            let (width, height) = app.side_base_size(false);
+            let bar = app.island_rect(win, width, height);
+            let frame = |app: &mut App, events| {
+                ctx.run(egui::RawInput { screen_rect: Some(win), events, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        let card = crate::paint::Card::new(ui, bar.min, win);
+                        app.side_bar(&card, width, height, &Env::default(), None);
+                    });
+                })
+            };
+            frame(&mut app, vec![]);
+            let hit = ctx.read_response(hit_id).expect("fallback pin is clickable");
+            assert_eq!(hit.rect.height(), 42.0);
+            let pos = hit.rect.center();
+            assert!(bar.contains(pos), "{dock:?}: hit {:?}, bar {:?}", hit.rect, bar);
+            frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(&mut app, vec![egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            assert_eq!(app.navigation_page_name(app.page), "Next", "{dock:?}");
+        }
+        Ok(())
+    }
     #[test]
     fn pinned_canvas_limits_size_and_rotates_its_slides() {
         let canvas = |width, height, count| json!({
