@@ -454,7 +454,7 @@ impl LocalPlugins {
             ui.ctx().request_repaint_after(delay);
         }
         let online = view.is_online();
-        let show_favorites = online && !view.is_read_only();
+        let show_favorites = online;
         let busy = self.market_busy();
         let syncing = self.market_view_syncing(view);
         let catalog = self.market_view_catalog(view);
@@ -513,25 +513,11 @@ impl LocalPlugins {
                     self.notice = error.to_string();
                 }
             }
-            let preview_build = self.has_stable_market_view();
-            if preview_build || has_test {
-                let primary = if preview_build { crate::tr!("预览集市", "Preview market") } else { crate::tr!("官方", "Official") };
-                let (views, labels): (Vec<_>, Vec<_>) = [
-                    (MarketView::Online, primary),
-                    (MarketView::Stable, crate::tr!("正式集市", "Stable market")),
-                    (MarketView::Local, crate::tr!("本地测试", "Local testing")),
-                ]
-                .into_iter()
-                .filter(|(source, _)| match source {
-                    MarketView::Online => true,
-                    MarketView::Stable => preview_build,
-                    MarketView::Local => has_test,
-                })
-                .map(|(source, label)| (source, label.to_owned()))
-                .unzip();
-                let selected = views.iter().position(|source| *source == view).unwrap_or_default();
-                if let Some(index) = segmented(ui, "plugin-market-source", &labels, selected, &[], 12.0) {
-                    nav = MarketNav::Source(views[index]);
+            let primary = crate::tr!("正式集市", "Official market");
+            if has_test {
+                let labels = [primary.to_owned(), crate::tr!("本地测试", "Local testing").to_owned()];
+                if let Some(index) = segmented(ui, "plugin-market-source", &labels, usize::from(!online), &[], 12.0) {
+                    nav = MarketNav::Source([MarketView::Online, MarketView::Local][index]);
                 }
             }
             if !online {
@@ -698,9 +684,6 @@ impl LocalPlugins {
             controls::view_choices(ui, &mut preferences.list, &mut preferences.paged, crate::locale::is_english());
         };
         ui.horizontal_wrapped(|ui| {
-            if view.is_read_only() {
-                settings_hint(ui, crate::tr!("仅浏览", "Browse only"));
-            }
             if catalog.is_some() || total > 0 {
                 settings_hint(ui, &crate::tr!("共 {total} 款插件", "{total} plugins";));
             }
@@ -778,7 +761,7 @@ impl LocalPlugins {
             if preferences.list {
                 for &entry in shown {
                     let downloads = self.market_view_counts(view, &entry.id).map(|counts| counts.downloads);
-                    if ui.push_id((view, &entry.id), |ui| self.market_list_row(ui, catalog, entry, downloads, view.is_read_only())).inner {
+                    if ui.push_id((view, &entry.id), |ui| self.market_list_row(ui, catalog, entry, downloads)).inner {
                         nav = MarketNav::Mine;
                     }
                     ui.add_space(5.0);
@@ -1052,9 +1035,6 @@ impl LocalPlugins {
                                         |count| crate::tr!("{count} 次下载", "{count} downloads";),
                                     ));
                             }
-                            if view.is_read_only() {
-                                return false;
-                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let manage = self.market_action_button(ui, catalog, entry, cover.inner);
                                 if catalog.is_official() {
@@ -1080,7 +1060,6 @@ impl LocalPlugins {
         };
         let fallback = match view {
             MarketView::Online => Some(MarketView::Local),
-            MarketView::Stable => None,
             MarketView::Local => Some(MarketView::Online),
         };
         let found = std::iter::once(view).chain(fallback).find_map(|view| {
@@ -1088,7 +1067,7 @@ impl LocalPlugins {
             let entry = catalog.entries.iter().find(|entry| entry.id == id)?.clone();
             Some((catalog, entry, view))
         });
-        let go = self.market_drawer(ui, &id, found, view);
+        let go = self.market_drawer(ui, &id, found);
         if go {
             close_detail(ui);
         }
@@ -1101,7 +1080,6 @@ impl LocalPlugins {
         ui: &mut egui::Ui,
         id: &str,
         found: Option<(Arc<market::Catalog>, market::Entry, MarketView)>,
-        view: MarketView,
     ) -> bool {
         let opened = ui
             .data(|data| data.get_temp::<f64>(detail_id().with("opened")))
@@ -1120,15 +1098,12 @@ impl LocalPlugins {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    if let Some(error) = self.errors.get(id).filter(|_| !view.is_read_only()) {
+                    if let Some(error) = self.errors.get(id) {
                         settings_hint(ui, &crate::tr!("刷新失败 · {error}", "Refresh failed · {error}";));
                     }
                     match &found {
                         Some((catalog, entry, view)) => {
                             manage = self.market_details(ui, catalog, entry, *view);
-                        }
-                        None if view.is_read_only() => {
-                            ui.strong(crate::tr!("暂时无法查看详情", "Plugin details unavailable"));
                         }
                         None => {
                             if let Some(package) =
@@ -1176,7 +1151,7 @@ impl LocalPlugins {
         {
             Some(false)
         } else if catalog.is_official() {
-            self.official_cover_is_material(catalog, entry)
+            self.official_cover_is_material(entry)
         } else {
             let key = egui::Id::new(("local-market-material", &catalog.path, &entry.sha256));
             Some(has_cover && ui.data_mut(|data| {
@@ -1259,21 +1234,16 @@ impl LocalPlugins {
                     });
                 }
             });
-        if !view.is_read_only() && self.market_status(catalog, entry) == MarketStatus::Update {
+        if self.market_status(catalog, entry) == MarketStatus::Update {
             let package = self.records[&entry.id].package.as_ref().unwrap();
             settings_hint(ui, &crate::tr!("已安装 v{}", "Installed v{}"; package.manifest.version));
         }
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            let manage = if view.is_read_only() {
-                false
-            } else {
-                let manage = self.market_action_button(ui, catalog, entry, has_cover);
-                if catalog.is_official() {
-                    self.market_favorite_button(ui, entry);
-                }
-                manage
-            };
+            let manage = self.market_action_button(ui, catalog, entry, has_cover);
+            if catalog.is_official() {
+                self.market_favorite_button(ui, entry);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if entry.id == WIRELESS_PLUGIN_ID {
                     ui.hyperlink_to(crate::tr!("反馈设备适配", "Request device support"), WIRELESS_FEEDBACK_URL);

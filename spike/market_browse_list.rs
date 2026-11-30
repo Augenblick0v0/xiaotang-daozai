@@ -10,7 +10,6 @@ impl LocalPlugins {
         catalog: &Arc<market::Catalog>,
         entry: &market::Entry,
         downloads: Option<u64>,
-        read_only: bool,
     ) -> bool {
         let official = catalog.is_official();
         market_frame(ui)
@@ -101,7 +100,7 @@ impl LocalPlugins {
                             },
                         );
 
-                        let action_height = if official && !read_only { 54.0 } else { 28.0 };
+                        let action_height = if official { 54.0 } else { 28.0 };
                         ui.allocate_ui_with_layout(
                             egui::vec2(action_width, action_height),
                             egui::Layout::top_down(egui::Align::Max),
@@ -112,9 +111,7 @@ impl LocalPlugins {
                                         egui::vec2(action_width, 24.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if !read_only {
-                                                self.market_favorite_button(ui, entry);
-                                            }
+                                            self.market_favorite_button(ui, entry);
                                             download_count(ui, &compact(downloads)).on_hover_text(
                                                 downloads.map_or_else(
                                                     || crate::tr!("暂无统计数据", "No statistics").to_owned(),
@@ -124,8 +121,7 @@ impl LocalPlugins {
                                         },
                                     );
                                 }
-                                !read_only
-                                    && self.market_action_button(ui, catalog, entry, cover.inner)
+                                self.market_action_button(ui, catalog, entry, cover.inner)
                             },
                         )
                         .inner

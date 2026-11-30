@@ -30,40 +30,21 @@ const CATALOG_LIMIT: u64 = 64 * 1024;
 const AVATAR_LIMIT: u64 = 64 * 1024;
 const CATALOG_FORMAT: u32 = 1;
 const GITEE_REPOSITORY: &str = "xiaotangtoken/xiaotang-daozai-plugins";
-pub(super) const IS_PREVIEW_BUILD: bool = option_env!("DAOZAI_TEST_BUILD").is_some();
 
 fn official_index_path(channel: &str) -> String {
     format!("/api/v5/repos/{GITEE_REPOSITORY}/contents/{channel}/catalog.json")
 }
 
-#[cfg(not(test))]
 pub(super) fn official_index_url() -> Result<Url> {
-    if IS_PREVIEW_BUILD {
-        index_url("preview")
-    } else {
-        stable_index_url()
-    }
+    let path = official_index_path("stable");
+    Ok(Url::parse(&format!("https://gitee.com{path}?ref=master"))?)
 }
 
-#[cfg(not(test))]
-pub(super) fn stable_index_url() -> Result<Url> {
-    index_url("stable")
-}
-
-#[cfg(not(test))]
-fn index_url(channel: &str) -> Result<Url> {
-    Ok(Url::parse(&format!(
-        "https://gitee.com{}?ref=master",
-        official_index_path(channel)
-    ))?)
-}
-
-fn allows_market_material(index: Option<&Url>, preview_build: bool) -> bool {
+fn allows_market_material(index: Option<&Url>) -> bool {
     index.is_none_or(|index| {
         is_https_host(index, "gitee.com")
             && index.query() == Some("ref=master")
-            && (index.path() == official_index_path("stable")
-                || (preview_build && index.path() == official_index_path("preview")))
+            && index.path() == official_index_path("stable")
     })
 }
 
@@ -72,6 +53,14 @@ pub(super) fn official_cache_path(dir: &Path, index: &Url) -> PathBuf {
         "official-market-{}.json",
         sha256(index.as_str().as_bytes())
     ))
+}
+
+/// A preview install may move only to the exact official stable catalog.
+pub(super) fn is_legacy_preview_origin(dir: &Path, previous: &Path, current: &Path) -> bool {
+    let Ok(stable) = official_index_url() else { return false };
+    let mut old = stable.clone();
+    old.set_path(&official_index_path("preview"));
+    current == official_cache_path(dir, &stable) && previous == official_cache_path(dir, &old)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -213,7 +202,7 @@ impl Catalog {
     }
 
     pub(super) fn allows_material(&self) -> bool {
-        allows_market_material(self.official_index.as_ref(), IS_PREVIEW_BUILD)
+        allows_market_material(self.official_index.as_ref())
     }
 
     fn parse(path: PathBuf, official_index: Option<Url>, bytes: &[u8]) -> Result<Self> {

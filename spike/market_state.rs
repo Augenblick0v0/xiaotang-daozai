@@ -7,17 +7,12 @@ const FAVORITES_LIMIT: u64 = 256 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum MarketView {
     Online,
-    Stable,
     Local,
 }
 
 impl MarketView {
     pub(super) fn is_online(self) -> bool {
         self != Self::Local
-    }
-
-    pub(super) fn is_read_only(self) -> bool {
-        self == Self::Stable
     }
 }
 
@@ -94,12 +89,19 @@ impl LocalPlugins {
         }
     }
 
+    fn record_matches_market(&self, record: &Record, catalog: &market::Catalog) -> bool {
+        record.from_market
+            && record.official_market == catalog.is_official()
+            && (record.origin == catalog.path
+                || (record.official_market && market::is_legacy_preview_origin(
+                    &self.dir, &record.origin, &catalog.path,
+                )))
+    }
+
     fn apply_market_revocations(&mut self, catalog: &market::Catalog) {
         for entry in &catalog.entries {
             let Some(mut record) = self.records.get(&entry.id).filter(|record| {
-                record.from_market
-                    && record.origin == catalog.path
-                    && record.official_market == catalog.is_official()
+                self.record_matches_market(record, catalog)
                     && !record.market_revoked
                     && record.package.as_ref().is_some_and(|package| entry.revokes(&package.manifest.version))
             }).cloned() else {
@@ -186,7 +188,6 @@ impl LocalPlugins {
     fn view_metrics(&self, view: MarketView) -> Option<&market_metrics::MarketMetrics> {
         match view {
             MarketView::Online => Some(&self.market_metrics),
-            MarketView::Stable => self.stable_market_metrics.as_ref(),
             MarketView::Local => None,
         }
     }
@@ -247,20 +248,6 @@ impl LocalPlugins {
     pub(super) fn load_market_view(&mut self, view: MarketView, refresh: bool) -> Result<()> {
         match view {
             MarketView::Online => self.load_official_catalog(refresh),
-            MarketView::Stable => {
-                let stable = &mut self.stable_market;
-                let Some(metrics) = &mut self.stable_market_metrics else {
-                    return Ok(());
-                };
-                if stable.can_load(refresh) {
-                    metrics.request_refresh(true);
-                    #[cfg(not(test))]
-                    let index = market::stable_index_url().map(Some);
-                    #[cfg(test)]
-                    let index = Ok(stable.test_index.clone());
-                    stable.load(&self.dir, index, true);
-                }
-            }
             MarketView::Local if refresh => self.refresh_market_catalog()?,
             MarketView::Local => {}
         }
@@ -272,18 +259,9 @@ impl LocalPlugins {
             .is_some_and(|market| market.sync_job.is_some())
     }
 
-    pub(super) fn has_stable_market_view(&self) -> bool {
-        self.stable_market_metrics.is_some()
-    }
-
     #[cfg(test)]
     pub(super) fn set_official_test_index(&mut self, index: url::Url) {
         self.official_market.test_index = Some(index);
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_stable_test_index(&mut self, index: url::Url) {
-        self.stable_market.test_index = Some(index);
     }
 
     pub(super) fn market_view_error(&self, view: MarketView) -> Option<&str> {
@@ -293,7 +271,6 @@ impl LocalPlugins {
     fn view_market(&self, view: MarketView) -> Option<&OfficialMarket> {
         match view {
             MarketView::Online => Some(&self.official_market),
-            MarketView::Stable => Some(&self.stable_market),
             MarketView::Local => None,
         }
     }
@@ -324,23 +301,10 @@ impl LocalPlugins {
 
     pub(super) fn official_cover_is_material(
         &self,
-        catalog: &market::Catalog,
         entry: &market::Entry,
     ) -> Option<bool> {
-        let market = if self.is_stable_view_catalog(catalog) {
-            &self.stable_market
-        } else {
-            &self.official_market
-        };
-        let image = market.images.get(&entry.sha256)?.as_ref()?;
+        let image = self.official_market.images.get(&entry.sha256)?.as_ref()?;
         Some(image.is_material)
-    }
-
-    fn is_stable_view_catalog(&self, catalog: &market::Catalog) -> bool {
-        self.stable_market
-            .catalog
-            .as_ref()
-            .is_some_and(|stable| stable.path == catalog.path)
     }
 
     pub(super) fn official_avatar(
@@ -365,11 +329,7 @@ impl LocalPlugins {
         entry: &market::Entry,
         load: fn(&market::Catalog, &market::Entry) -> Option<OfficialImage>,
     ) -> Option<std::result::Result<OfficialImage, ()>> {
-        let official = if self.is_stable_view_catalog(catalog) {
-            &mut self.stable_market
-        } else {
-            &mut self.official_market
-        };
+        let official = &mut self.official_market;
         if let Some(image) = official.images.get(key) {
             return Some(image.clone().ok_or(()));
         }
@@ -394,9 +354,7 @@ impl LocalPlugins {
         let Some(record) = self.records.get(&entry.id) else {
             return MarketStatus::Install;
         };
-        if !record.from_market
-            || record.official_market != catalog.is_official()
-            || record.origin != catalog.path
+        if !self.record_matches_market(record, catalog)
         {
             return MarketStatus::OtherSource;
         }
@@ -419,14 +377,7 @@ impl LocalPlugins {
     }
 
     pub(super) fn market_pending(&self) -> bool {
-        self.market_busy()
-            || self.official_market.busy()
-            || self.stable_market.busy()
-            || self.market_metrics.busy()
-            || self
-                .stable_market_metrics
-                .as_ref()
-                .is_some_and(market_metrics::MarketMetrics::busy)
+        self.market_busy() || self.official_market.busy() || self.market_metrics.busy()
     }
 
     pub(super) fn cancel_market(&mut self, id: &str) {
@@ -508,10 +459,6 @@ impl LocalPlugins {
                 self.apply_market_revocations(&catalog);
             }
             self.sync_market_favorites();
-        }
-        self.stable_market.poll();
-        if let Some(metrics) = &mut self.stable_market_metrics {
-            metrics.poll();
         }
         if self.market_metrics.poll() {
             self.sync_market_favorites();
