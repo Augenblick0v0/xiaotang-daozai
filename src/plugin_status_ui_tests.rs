@@ -588,6 +588,69 @@ fn settled(h: &mut H, id: &str, expected: StatusHealth) {
 }
 
 #[test]
+fn plugin_status_pure_canvas_follows_height_and_keeps_bottom_action_clickable() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    install_page_shortcuts_fixture(&mut h);
+    h.app.plugins.enable(SHORTCUT_FIXTURE_ID, true).unwrap();
+    for (id, height, shortcuts) in [
+        ("test.canvas-short-bottom", 48.0, false),
+        ("test.canvas-tall-bottom", 300.0, true),
+    ] {
+        let dir = crate::model::config_dir().join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
+        let manifest = dir.join("plugin.json");
+        fs::write(&manifest, json!({
+            "id":id, "name":"画布底边验收", "author":"验收", "version":"1.0.0", "api":1,
+            "runtime":"js", "entry":"main.js", "cover":"cover.png", "owner":"status",
+            "capabilities":["status.page", "status.canvas", "action"], "dataVersion":1,
+            "permissions":{}, "settings":[],
+            "statusLayout":{"components":[{"type":"canvas"}]}
+        }).to_string()).unwrap();
+        let canvas = json!({
+            "height":height,
+            "nodes":[
+                {"rect":[150.0,height-18.0,85.0,18.0],"fill":"#EAC0FF","hit":{"action":"bottom"}},
+                {"text":"底边按钮","at":[158.0,height-5.0],"size":11,"fill":"$text"}
+            ]
+        });
+        fs::write(dir.join("main.js"), format!(r#"
+function refresh() {{ return {{status:{{state:"idle", label:"就绪"}},canvas:{canvas}}}; }}
+function action({{action}}) {{ const result=refresh(); result.status.label=action.id; return result; }}
+"#)).unwrap();
+        h.app.plugins.install(&manifest).unwrap();
+        h.app.plugins.enable(id, true).unwrap();
+        settled(&mut h, id, StatusHealth::Ready);
+        h.app.settings.show_page_shortcuts = shortcuts;
+        h.app.show_status_page(id);
+
+        let scale = crate::plugin_status_ui::STATUS_CANVAS_SCALE;
+        let content_bottom = 42.0 + height * scale;
+        let margin = if shortcuts {6.0} else {16.0};
+        assert!((h.app.plugins.status_height(id, !shortcuts) - (content_bottom + margin)).abs() < 0.01);
+        let expected = content_bottom + margin + if shortcuts {24.0} else {0.0};
+        assert!((h.app.expanded_height() - expected).abs() < 0.01);
+
+        let button = H::local(crate::app::PW / 2.0, content_bottom - 3.0 * scale);
+        h.hover(button, 0.8);
+        assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "底边按钮"
+                && shape.clip_rect.contains_rect(text.visual_bounding_rect())
+        )), "高度 {height} 的画布底边按钮应完整显示");
+        h.click(button);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !h.app.plugins.status_page(id).and_then(|(_, status, _)| status)
+            .is_some_and(|status| status.label == "bottom")
+        {
+            assert!(Instant::now() < deadline, "高度 {height} 的画布底边按钮未收到点击");
+            h.frame(vec![]);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+}
+
+#[test]
 fn plugin_canvas_demo_renders_with_mixed_layout() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut h = H::new();
@@ -598,7 +661,7 @@ fn plugin_canvas_demo_renders_with_mixed_layout() {
     settled(&mut h, id, StatusHealth::Ready);
     let expected_height = 42.0 + 172.0 * crate::plugin_status_ui::STATUS_CANVAS_SCALE
         + 26.0 + 16.0 + 6.0 + 16.0;
-    assert!((h.app.plugins.status_height(id) - expected_height).abs() < 0.01);
+    assert!((h.app.plugins.status_height(id, false) - expected_height).abs() < 0.01);
     h.app.show_status_page(id);
     let cursor = H::local(225.0, 85.0);
     if let Some(dir) = std::env::var_os("DAOZAI_CANVAS_SCREENSHOT_DIR") {
