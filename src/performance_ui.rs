@@ -201,6 +201,8 @@ fn sum2(values: [Option<f32>; 2]) -> Option<f32> {
 fn resident_value(m: Metric, r: &Reading) -> String {
     match m {
         Metric::Cpu => percent(r.cpu),
+        Metric::CpuPower => r.cpu_watts.map_or_else(|| "—".into(), |w| format!("{w:.1} W")),
+        Metric::GpuPower => r.gpu_watts.map_or_else(|| "—".into(), |w| format!("{w:.1} W")),
         Metric::CpuTemp => r.cpu_temp.map_or_else(|| "—".into(), |t| format!("{t:.0}°C")),
         Metric::Gpu => percent(r.gpu),
         Metric::Ram => percent(r.ram()),
@@ -212,10 +214,23 @@ fn resident_value(m: Metric, r: &Reading) -> String {
         Metric::Write => speed(r.disk[1]),
     }
 }
+fn resident_metric_label(m: Metric, r: &Reading) -> &'static str {
+    use crate::performance::GpuPowerKind::*;
+    if m == Metric::GpuPower {
+        return match r.gpu_power_kind {
+            Some(Board) => crate::tr!("GPU 整卡", "GPU board"),
+            Some(Package) => crate::tr!("GPU 封装", "GPU pkg"),
+            Some(Core) => crate::tr!("GPU 核心", "GPU core"),
+            None => m.label(),
+        };
+    }
+    m.label()
+}
+
 fn metric_color(m: Metric) -> Color32 {
     match m {
-        Metric::Cpu | Metric::CpuTemp => CPU_COLOR,
-        Metric::Gpu | Metric::Vram | Metric::GpuTemp => GPU,
+        Metric::Cpu | Metric::CpuTemp | Metric::CpuPower => CPU_COLOR,
+        Metric::Gpu | Metric::Vram | Metric::GpuTemp | Metric::GpuPower => GPU,
         Metric::Ram => RAM,
         Metric::Download => NET,
         Metric::Upload => secondary(NET),
@@ -535,9 +550,15 @@ fn neon(c: &Card, pts: &[(f32, f32)], width: f32, color: Color32) {
 }
 
 impl App {
-    pub(crate) fn performance_on_bar(&self) -> bool {
+    pub(crate) fn performance_bar_enabled(&self) -> bool {
         self.module_on(PERFORMANCE_PAGE) && self.settings.show_performance && !self.effective_minimal()
-            && (self.settings.performance_bar != BarStyle::Custom || self.settings.performance_visible_metrics() != 0)
+    }
+    pub(crate) fn live_performance_metrics(&self) -> u16 {
+        self.performance.latest.available_resident_metrics(self.settings.performance_visible_metrics())
+    }
+    pub(crate) fn performance_on_bar(&self) -> bool {
+        self.performance_bar_enabled()
+            && (self.settings.performance_bar != BarStyle::Custom || self.live_performance_metrics() != 0)
     }
     /// 岛内当前显示的页面：先看岛内的临时选择，没有就用设置里的。
     fn performance_view(&self) -> View {
@@ -719,14 +740,14 @@ impl App {
         let r = &self.performance.latest;
         match style {
             BarStyle::Custom => {
-                let mask = self.settings.performance_visible_metrics();
+                let mask = if c.live { self.live_performance_metrics() } else { self.settings.performance_visible_metrics() };
                 let mut left = x - style.width(mask, order) / 2.;
                 for column in BarStyle::custom_columns(mask, order) {
                     let width = column.width();
                     let CustomColumn(first, second) = column;
                     if let Some(second) = second {
                         for (m, y) in [(first, 9.5), (second, 21.)] {
-                            let label = m.rate_label().unwrap_or_else(|| m.label());
+                            let label = m.rate_label().unwrap_or_else(|| resident_metric_label(m, r));
                             let value = resident_value(m, r);
                             let value_width = width - 9. - c.text_w(label, 8., W::Semibold);
                             let size = 9. * (value_width / c.text_w(&value, 9., W::Bold)).min(1.);
@@ -737,7 +758,7 @@ impl App {
                         let cx = left + width / 2.;
                         let value = resident_value(first, r);
                         let size = 12. * ((width - 8.) / c.text_w(&value, 12., W::Bold)).min(1.);
-                        c.centered_text(cx, 8.5, first.label(), 8., W::Semibold, metric_color(first), H::Center);
+                        c.centered_text(cx, 8.5, resident_metric_label(first, r), 8., W::Semibold, metric_color(first), H::Center);
                         c.centered_text(cx, 20.5, &value, size, W::Bold, INK, H::Center);
                     }
                     left += width;
@@ -786,7 +807,7 @@ impl App {
     }
     pub(crate) fn performance_bar(&mut self, c: &Card, x: f32) {
         self.paint_performance_bar(c, x);
-        let width = self.settings.performance_bar.width(self.settings.performance_visible_metrics(), &self.settings.performance_metric_order);
+        let width = self.settings.performance_bar.width(self.live_performance_metrics(), &self.settings.performance_metric_order);
         if crate::quota_ui::bar_tooltip(c.hit(x - width / 2., 0., width, 30., "performance-open"), crate::tr!("打开系统性能", "Open Performance").into())
             .clicked()
         {
@@ -825,7 +846,7 @@ impl App {
         };
         match self.settings.performance_bar {
             BarStyle::Custom => {
-                let mask = self.settings.performance_visible_metrics();
+                let mask = self.live_performance_metrics();
                 let mut top = top;
                 for CustomColumn(first, second) in BarStyle::custom_side_rows(mask, &self.settings.performance_metric_order) {
                     if let Some(second) = second {
@@ -833,7 +854,7 @@ impl App {
                     } else {
                         let value = resident_value(first, &r).replace(' ', "");
                         let size = 10. * (30. / c.text_w(&value, 10., W::Bold)).min(1.);
-                        c.centered_text(x, top + 6., first.label(), 7.5, W::Semibold, metric_color(first), H::Center);
+                        c.centered_text(x, top + 6., resident_metric_label(first, &r), 7.5, W::Semibold, metric_color(first), H::Center);
                         c.centered_text(x, top + 16., &value, size, W::Bold, INK, H::Center);
                     }
                     top += 23.;
@@ -1276,7 +1297,16 @@ impl App {
         self.hero(c, "gpu", r.gpu, &percent(r.gpu), crate::tr!("占用", "Usage"), color);
         let temperature_row = self.settings.performance_temperature
             .then(|| (crate::tr!("温度", "Temperature"), temperature(r.gpu_temp), temperature_color(r.gpu_temp)));
-        let power_row = r.gpu_watts.map(|w| (crate::tr!("显卡功耗", "GPU power"), format!("{w:.1} W"), INK));
+        let power_row = r.gpu_watts.map(|w| {
+            use crate::performance::GpuPowerKind::*;
+            let label = match r.gpu_power_kind {
+                Some(Board) => crate::tr!("整卡功耗", "Board power"),
+                Some(Package) => crate::tr!("显卡封装功耗", "GPU package power"),
+                Some(Core) => crate::tr!("图形核心功耗", "Graphics core power"),
+                None => crate::tr!("显卡功耗", "GPU power"),
+            };
+            (label, format!("{w:.1} W"), INK)
+        });
         self.hero_rows(c, temperature_row.into_iter().chain(power_row).chain([
             (crate::tr!("专用显存", "Dedicated GPU memory"), r.video_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
             (crate::tr!("共享显存", "Shared GPU memory"), r.shared_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
@@ -1603,13 +1633,17 @@ impl App {
             setting_row(ui, crate::tr!("温度监测", "Temperature monitoring"), hint, &mut self.settings.performance_temperature);
             #[cfg(windows)]
             if native_preview {
-                let sampling = self.performance.latest.cpu_package_temp;
-                let label = if sampling {
+                let sampling = self.performance.latest.native_sensor_active || self.performance.latest.cpu_package_temp;
+                let power_requested = self.settings.performance_metrics & Metric::POWER_MASK != 0;
+                let label = if power_requested {
+                    if sampling { crate::tr!("硬件采集已启动", "Hardware monitor running") }
+                    else { crate::tr!("启动硬件采集", "Start hardware monitoring") }
+                } else if sampling {
                     crate::tr!("正在读取 PawnIO 封装温度", "Reading package temperature through PawnIO")
                 } else {
                     crate::tr!("启动 CPU 自采集", "Start native CPU monitoring")
                 };
-                let can_start = self.settings.performance_temperature && !sampling;
+                let can_start = (self.settings.performance_temperature || power_requested) && !sampling;
                 if ui.add_enabled(can_start, egui::Button::new(label)).clicked() && !crate::performance::start_cpu_probe() {
                     self.say(crate::tr!("无法启动 CPU 采集器", "Could not start the CPU sensor reader"));
                 }

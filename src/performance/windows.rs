@@ -1,4 +1,4 @@
-use super::{Process, Reading, Volume, LIST_LEN};
+use super::{Metric, Process, Reading, Volume, LIST_LEN};
 use ::windows::core::{w, PCWSTR};
 use ::windows::Wdk::Graphics::Direct3D::*;
 use ::windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
@@ -37,6 +37,7 @@ pub(super) struct Sampler {
     disk: Option<Counters>,
     gpu: Option<Gpu>,
     gpu_retry: Option<Instant>,
+    native_gpu_demand: cpu_native::GpuDemand,
     /// 上一次的程序处理器时间（按进程号和创建时间区分），只在展开页打开时保留。
     processes: Option<(Instant, HashMap<(usize, i64), (i64, u64)>)>,
     process_buffer: Vec<u64>,
@@ -46,18 +47,26 @@ pub(super) struct Sampler {
 }
 
 impl Sampler {
+    #[cfg(test)]
     pub fn read(&mut self, now: Instant, detail: bool, temperature: bool) -> Reading {
+        self.read_requested(now, detail, temperature, 0)
+    }
+
+    pub fn read_requested(&mut self, now: Instant, detail: bool, temperature: bool, power: u16) -> Reading {
+        let cpu_power = detail || power & Metric::CpuPower.bit() != 0;
+        let gpu_power = detail || power & Metric::GpuPower.bit() != 0;
         let mut r = Reading::default();
         let times = cpu_times();
         // 按时间统计，与任务管理器「进程」页的 CPU 总值一致。「% Processor Utility」按频率折算，
         // 在大小核处理器上实测约高一倍（任务管理器 12.5%、按时间 13.7%、Utility 27.7%），不采用。
         r.cpu = self.cpu.zip(times).and_then(|(prev, cur)| cpu_load(prev, cur));
-        let native = if temperature || detail { cpu_native::read() } else { (None, None) };
+        let native = cpu_native::read();
+        r.native_sensor_active = native.2;
         if temperature {
             r.cpu_package_temp = native.0.is_some();
             r.cpu_temp = native.0.or_else(cpu_temperature::read);
         }
-        if detail { r.cpu_watts = native.1.or_else(cpu_temperature::read_power); }
+        if cpu_power { r.cpu_watts = native.1.or_else(cpu_temperature::read_power); }
         self.cpu = times;
         // 逐核读数很便宜，常驻的「核心点阵」也要用，所以一直采。
         let cores = core_times();
@@ -78,8 +87,9 @@ impl Sampler {
             self.gpu = Gpu::open();
             self.gpu_retry = Some(now + Duration::from_secs(30));
         }
+        self.native_gpu_demand.set(gpu_power && self.gpu.as_ref().is_some_and(|gpu| gpu.native_vendor.is_some()));
         if let Some(gpu) = &mut self.gpu {
-            if !gpu.read(now, &mut r, temperature, detail) {
+            if !gpu.read(now, &mut r, temperature, gpu_power) {
                 self.gpu = None;
             }
         }
@@ -571,6 +581,7 @@ struct Gpu {
     name: String,
     previous: Option<(Instant, Vec<i64>)>,
     power: Option<gpu_power::NvidiaPower>,
+    native_vendor: Option<(u32, u32)>,
 }
 
 impl Gpu {
@@ -613,6 +624,9 @@ impl Gpu {
             name,
             previous: None,
             power: None,
+            native_vendor: (matches!(desc.VendorId, 0x1002 | 0x8086)
+                && adapters.iter().filter(|(d, _)| d.VendorId == desc.VendorId).count() == 1)
+                .then_some((desc.VendorId, desc.DeviceId)),
         };
         let info = unsafe { gpu.stat(D3DKMT_QUERYSTATISTICS_ADAPTER, 0)?.AdapterInformation };
         gpu.nodes = info.NodeCount;
@@ -658,7 +672,7 @@ impl Gpu {
     fn stat(&self, kind: D3DKMT_QUERYSTATISTICS_TYPE, index: u32) -> Option<D3DKMT_QUERYSTATISTICS_RESULT> {
         query_stat(self.luid, kind, index)
     }
-    fn read(&mut self, now: Instant, r: &mut Reading, temperature: bool, detail: bool) -> bool {
+    fn read(&mut self, now: Instant, r: &mut Reading, temperature: bool, gpu_power: bool) -> bool {
         let times: Option<Vec<_>> = (0..self.nodes)
             .map(|i| {
                 Some(unsafe {
@@ -692,7 +706,12 @@ impl Gpu {
             }
         }
         if let Some(power) = &mut self.power {
-            r.gpu_watts = power.poll(now, detail && r.gpu.is_some_and(|load| load >= 1.));
+            r.gpu_watts = power.poll(now, gpu_power && r.gpu.is_some_and(|load| load >= 1.));
+        } else if gpu_power {
+            if let Some((watts, kind)) = self.native_vendor.and_then(|(vendor, device)| cpu_native::read_gpu(vendor, device)) {
+                r.gpu_watts = Some(watts);
+                r.gpu_power_kind = Some(kind);
+            }
         }
         self.previous = Some((now, times));
         r.gpu_name = self.name.clone();

@@ -3,6 +3,8 @@ using System.IO.MemoryMappedFiles;
 using System.Security.Principal;
 using System.Text.Json;
 using LibreHardwareMonitor.Hardware;
+using LibreHardwareMonitor.Hardware.Gpu;
+using System.Globalization;
 using LibreHardwareMonitor.PawnIo;
 
 if (args is ["--self-test"])
@@ -31,7 +33,7 @@ try
         computer.Open();
         var cpus = computer.Hardware.Where(h => h.HardwareType == HardwareType.Cpu).ToArray();
         if (parentPid != 0)
-            return Serve(parentPid, cpus);
+            return Serve(parentPid, computer, cpus);
         for (int i = 0; i < 3; i++)
         {
             var readings = ReadPackages(cpus);
@@ -73,7 +75,7 @@ static List<Reading> ReadPackages(IHardware[] cpus)
     return readings;
 }
 
-static int Serve(int parentPid, IHardware[] cpus)
+static int Serve(int parentPid, Computer computer, IHardware[] cpus)
 {
     using var parent = Process.GetProcessById(parentPid);
     if (!parent.ProcessName.Equals("daozai", StringComparison.OrdinalIgnoreCase))
@@ -83,7 +85,14 @@ static int Serve(int parentPid, IHardware[] cpus)
     using var mapping = MemoryMappedFile.CreateNew(
         $@"Local\Daozai.CpuSensor.{parentPid}", 24, MemoryMappedFileAccess.ReadWrite);
     using var view = mapping.CreateViewAccessor(0, 24);
+    using var gpuMapping = MemoryMappedFile.CreateNew(
+        $@"Local\Daozai.GpuSensor.{parentPid}", 40, MemoryMappedFileAccess.ReadWrite);
+    using var gpuView = gpuMapping.CreateViewAccessor(0, 40);
     uint sequence = 0;
+    uint gpuSequence = 0;
+    gpuView.Write(4, 1u);
+    int gpuInterval = 0;
+    bool gpuFailureLogged = false;
     view.Write(4, 1u);
     do
     {
@@ -99,8 +108,96 @@ static int Serve(int parentPid, IHardware[] cpus)
         view.Write(20, power);
         Thread.MemoryBarrier();
         view.Write(0, ++sequence);
+        if (gpuInterval++ % 2 == 0)
+        {
+            GpuReading amd = default, intel = default;
+            try
+            {
+                bool requested = GpuPowerRequested(parentPid);
+                if (computer.IsGpuEnabled != requested)
+                    computer.IsGpuEnabled = requested;
+                if (requested)
+                {
+                    amd = ReadGpuPower(computer.Hardware, HardwareType.GpuAmd);
+                    intel = ReadGpuPower(computer.Hardware, HardwareType.GpuIntel);
+                }
+            }
+            catch (Exception ex)
+            {
+                // GPU telemetry is optional. Never stop publishing CPU samples if a provider fails.
+                if (!gpuFailureLogged)
+                    Console.Error.WriteLine("GPU telemetry: " + ex.GetType().Name);
+                gpuFailureLogged = true;
+            }
+            gpuView.Write(0, ++gpuSequence);
+            Thread.MemoryBarrier();
+            gpuView.Write(8, Environment.TickCount64);
+            gpuView.Write(16, amd.Kind);
+            gpuView.Write(20, amd.Watts);
+            gpuView.Write(24, amd.Device);
+            gpuView.Write(28, intel.Kind);
+            gpuView.Write(32, intel.Watts);
+            gpuView.Write(36, intel.Device);
+            Thread.MemoryBarrier();
+            gpuView.Write(0, ++gpuSequence);
+        }
     } while (!parent.WaitForExit(1000));
     return 0;
+}
+
+static bool GpuPowerRequested(int parentPid)
+{
+    if (!EventWaitHandle.TryOpenExisting($@"Local\Daozai.GpuDemand.{parentPid}", out var requested))
+        return false;
+    using (requested)
+        return requested.WaitOne(0);
+}
+
+static GpuReading ReadGpuPower(IEnumerable<IHardware> hardware, HardwareType type)
+{
+    var candidates = hardware.Where(gpu => gpu.HardwareType == type).Take(2).ToArray();
+    if (candidates.Length != 1)
+        return default;
+    if (candidates[0] is not GenericGpu adapter ||
+        PciDevice(adapter.DeviceId, type == HardwareType.GpuAmd ? "1002" : "8086") is not uint device)
+        return default;
+    adapter.Update();
+    // LHM distinguishes Intel iGPU from Arc through the adapter identifier.
+    bool integratedIntel = type == HardwareType.GpuIntel &&
+        adapter.Identifier.ToString().StartsWith("/gpu-intel-integrated/", StringComparison.Ordinal);
+    return SelectGpuPower(type, integratedIntel, adapter.Sensors
+        .Where(s => s.SensorType == SensorType.Power).Select(s => (s.Name, s.Value))) with { Device = device };
+}
+
+static uint? PciDevice(string id, string vendor)
+{
+    // ADL and IGCL supply a Windows PCI PnP ID; backend reports using
+    // generic/virtual IDs cannot be associated with a DXGI adapter.
+    string prefix = "VEN_" + vendor + "&DEV_";
+    int at = id.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+    int start = at + prefix.Length;
+    return at >= 0 && id.Length >= start + 4 &&
+        uint.TryParse(id.AsSpan(start, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint device) &&
+        device > 0 ? device : null;
+}
+
+static GpuReading SelectGpuPower(HardwareType type, bool integratedIntel, IEnumerable<(string Name, float? Value)> sensors)
+{
+    // Names follow the pinned LibreHardwareMonitor 0.9.6. Do not add these
+    // readings together or substitute a power limit for measured watts.
+    (string Name, uint Kind)[] priorities = type switch
+    {
+        HardwareType.GpuAmd => [("GPU Package", 2), ("GPU Core", 3)],
+        HardwareType.GpuIntel when integratedIntel => [("GPU Power", 3)],
+        HardwareType.GpuIntel => [("GPU Total", 1), ("GPU Package", 2)],
+        _ => []
+    };
+    var values = sensors.ToArray();
+    foreach (var key in priorities)
+        foreach (var (name, value) in values)
+            if (name == key.Name && value is float w && float.IsFinite(w) && w is > 0f and <= 2000f)
+                return new(key.Kind, w);
+    return default;
 }
 
 static int Emit(string status, bool? elevated, string? driverVersion, IReadOnlyList<Reading> readings)
@@ -156,7 +253,18 @@ static int SelfTest()
         SelectPackagePower([("Package", 15), ("SoC", 9)]) != 15f ||
         SelectPackagePower([("Package", float.NaN), ("CPU Cores", 11)]) is not null)
         throw new InvalidOperationException("Unexpected package power selection");
-    Console.WriteLine("5 sensor selection checks passed. 3 package power checks passed.");
+    if (SelectGpuPower(HardwareType.GpuAmd, false, [("GPU Core", 30), ("GPU Package", 75)]) != new GpuReading(2, 75) ||
+        SelectGpuPower(HardwareType.GpuAmd, false, [("GPU PPT", 150), ("GPU Core", 15)]) != new GpuReading(3, 15) ||
+        SelectGpuPower(HardwareType.GpuIntel, false, [("GPU Package", 40), ("GPU Total", 60)]) != new GpuReading(1, 60) ||
+        SelectGpuPower(HardwareType.GpuIntel, false, [("GPU Total", float.NaN), ("GPU Package", 41)]) != new GpuReading(2, 41) ||
+        SelectGpuPower(HardwareType.GpuIntel, true, [("GPU Power", 4)]) != new GpuReading(3, 4) ||
+        SelectGpuPower(HardwareType.GpuIntel, true, [("GPU Power", 0)]).Kind != 0)
+        throw new InvalidOperationException("Unexpected GPU power selection");
+    if (PciDevice(@"PCI\VEN_1002&DEV_73DF&SUBSYS_12345678", "1002") != 0x73df ||
+        PciDevice(@"PCI\VEN_1002&DEV_73DF", "8086") is not null ||
+        PciDevice("PCI adapter without usable ID", "1002") is not null)
+        throw new InvalidOperationException("Unexpected GPU device identification");
+    Console.WriteLine("5 temperature, 3 CPU power, 6 GPU power and 3 device ID checks passed.");
     return 0;
 
     static void Check(string cpu, (string Name, float? Value)[] input, Reading? expected)
@@ -167,3 +275,5 @@ static int SelfTest()
 }
 
 internal sealed record Reading(string Cpu, string? Sensor, float? Celsius, float? PackageWatts = null);
+
+internal readonly record struct GpuReading(uint Kind, float Watts, uint Device = 0);
