@@ -6,17 +6,19 @@ use super::{
     devtools, fail, valid_id, CoverPng, Manifest, Package, Result, SourceInput, Values, COVER_FILE,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use chrono::{DateTime, Utc};
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     cmp::Ordering,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Cursor, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 use url::Url;
@@ -28,6 +30,7 @@ const CANVAS_ZIP_LIMIT: u64 = ZIP_LIMIT + super::canvas_images::IMAGE_LIMIT + 32
 const FONT_ZIP_LIMIT: u64 = super::font_assets::PACKAGE_LIMIT + 32 * 1024;
 const CATALOG_LIMIT: u64 = 64 * 1024;
 const AVATAR_LIMIT: u64 = 64 * 1024;
+const PUBLICATIONS_FILE: &str = "catalog.json.published.json";
 const CATALOG_FORMAT: u32 = 1;
 const GITEE_REPOSITORY: &str = "xiaotangtoken/xiaotang-daozai-plugins";
 pub(super) const IS_PREVIEW_BUILD: bool = option_env!("DAOZAI_TEST_BUILD").is_some();
@@ -182,11 +185,34 @@ struct CatalogFile {
     plugins: Vec<Entry>,
 }
 
+type Publications = BTreeMap<String, String>;
+
+// 旧索引未记录发布时间，按各频道索引中首次出现的提交时间补齐。
+static MARKET_PUBLICATIONS: LazyLock<BTreeMap<String, Publications>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("market_publications.json")).expect("内置集市发布时间有效")
+});
+
+fn official_channel(index: &Url) -> Option<&'static str> {
+    if !is_https_host(index, "gitee.com") || index.query() != Some("ref=master") {
+        return None;
+    }
+    ["stable", "preview"]
+        .into_iter()
+        .find(|channel| index.path() == official_index_path(channel))
+}
+
+fn publications_path(catalog: &Path) -> PathBuf {
+    let mut name = catalog.as_os_str().to_owned();
+    name.push(".published.json");
+    PathBuf::from(name)
+}
+
 #[derive(Clone)]
 pub(super) struct Catalog {
     pub(super) path: PathBuf,
     pub(super) entries: Vec<Entry>,
     official_index: Option<Url>,
+    publications: Publications,
 }
 
 impl Catalog {
@@ -203,9 +229,30 @@ impl Catalog {
 
     pub(super) fn sync_official(path: PathBuf, index: Url) -> Result<Self> {
         let bytes = download(&index, CATALOG_LIMIT)?;
-        let catalog = Self::parse(path, Some(index), &bytes)?;
+        let mut catalog = Self::parse(path, Some(index.clone()), &bytes)?;
         crate::model::atomic_write(&catalog.path, &bytes)?;
+        if official_channel(&index).is_some()
+            && catalog.entries.iter().any(|entry| catalog.published_at(&entry.id).is_none())
+        {
+            let downloaded = download_catalog_asset(&index, PUBLICATIONS_FILE, CATALOG_LIMIT)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Publications>(&bytes).ok());
+            if let Some(publications) = downloaded {
+                for (id, date) in publications {
+                    if catalog.published_at(&id).is_none() && date.parse::<DateTime<Utc>>().is_ok() {
+                        catalog.publications.insert(id, date);
+                    }
+                }
+                if let Ok(bytes) = serde_json::to_vec(&catalog.publications) {
+                    let _ = crate::model::atomic_write(&publications_path(&catalog.path), &bytes);
+                }
+            }
+        }
         Ok(catalog)
+    }
+
+    pub(super) fn published_at(&self, id: &str) -> Option<DateTime<Utc>> {
+        self.publications.get(id)?.parse().ok()
     }
 
     pub(super) fn is_official(&self) -> bool {
@@ -246,10 +293,20 @@ impl Catalog {
                 return Err(fail("集市目录包含无效或重复的插件条目"));
             }
         }
+        let mut publications: Publications = bounded(&publications_path(&path), CATALOG_LIMIT)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        if let Some(channel) = official_index.as_ref().and_then(official_channel) {
+            for (id, date) in &MARKET_PUBLICATIONS[channel] {
+                publications.insert(id.clone(), date.clone());
+            }
+        }
         Ok(Self {
             path,
             entries: file.plugins,
             official_index,
+            publications,
         })
     }
 
@@ -481,7 +538,7 @@ fn gitee_raw_url(source: &Url) -> Option<Url> {
         .and_then(|name| name.rsplit_once('-'))
         .is_some_and(|(id, version_name)| valid_id(id) && version(version_name).is_some());
     if !matches!(channel, "preview" | "stable")
-        || !(name == "catalog.json" || valid_avatar_name(name) || plugin_zip)
+        || !(matches!(name, "catalog.json" | PUBLICATIONS_FILE) || valid_avatar_name(name) || plugin_zip)
     {
         return None;
     }
@@ -1019,14 +1076,17 @@ pub(super) fn submit(input: &Path, path: &Path) -> Result<()> {
     let path = target_path(path)?;
     // 操作系统在作者进程退出时释放锁，目录里的版本更新串行提交。
     let _lock = lock_catalog(&path)?;
-    let mut plugins = match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_file() => Catalog::open(&path)?.entries,
+    let (mut plugins, mut publications) = match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {
+            let catalog = Catalog::open(&path)?;
+            (catalog.entries, catalog.publications)
+        }
         Ok(_) => return Err(fail("测试集市目录必须是普通文件")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (Vec::new(), Publications::new()),
         Err(error) => return Err(error.into()),
     };
     let zip_path = entry.path_in(&path);
-    if let Some(old) = plugins.iter_mut().find(|old| old.id == entry.id) {
+    let first_publication = if let Some(old) = plugins.iter_mut().find(|old| old.id == entry.id) {
         if compare_versions(&entry.version, &old.version) != Some(Ordering::Greater) {
             return Err(fail("提交版本必须高于测试集市已有版本"));
         }
@@ -1039,9 +1099,12 @@ pub(super) fn submit(input: &Path, path: &Path) -> Result<()> {
         }
         entry.revoked = std::mem::take(&mut old.revoked);
         *old = entry;
+        None
     } else {
+        let id = entry.id.clone();
         plugins.push(entry);
-    }
+        Some(id)
+    };
     plugins.sort_by(|left, right| left.id.cmp(&right.id));
     let catalog = serde_json::to_vec_pretty(&CatalogFile {
         format: CATALOG_FORMAT,
@@ -1061,7 +1124,16 @@ pub(super) fn submit(input: &Path, path: &Path) -> Result<()> {
         }
         Err(error) => return Err(fail(&format!("无法保存不可覆盖的版本 ZIP：{error}"))),
     };
-    if let Err(error) = crate::model::atomic_write(&path, &catalog) {
+    let save = || -> Result<()> {
+        if let Some(id) = first_publication {
+            publications.insert(id, Utc::now().to_rfc3339());
+            let data = serde_json::to_vec_pretty(&publications)?;
+            crate::model::atomic_write(&publications_path(&path), &data)?;
+        }
+        crate::model::atomic_write(&path, &catalog)?;
+        Ok(())
+    };
+    if let Err(error) = save() {
         if created {
             let _ = fs::remove_file(&zip_path);
         }
