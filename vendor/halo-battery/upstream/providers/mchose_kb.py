@@ -1,13 +1,12 @@
-"""MCHOSE K87, G98 Pro and G98 V2 keyboards on their 2.4 GHz receivers.
+"""迈从 K87、G98 Pro 和 G98 V2 的 2.4G 电量读取。
 
 K87 is 41E4:2001; the G98 Pro reports 41E4:2004 but exposes the same
 ff02:0002 command collection and the same getBattery exchange, so it is
 read with the identical query. Confirmed on the reporter's hardware in #378:
 94 % on battery, 50 % with the charging ring on the cable.
 
-G98 V2 also reports 41E4:2004. Its 57 % response on FF02:0002 was
-captured in #267 (issuecomment-7254413886); Windows verifies report 0x13
-and the 20-byte input/output lengths instead of assuming the interface number.
+G98 V2 也使用 41E4:2004。岛仔 #267 的实测回包来自 FF02:0002，电量为 57%。
+Windows 按 0x13 报告和 20 字节输入输出长度定位该集合。
 
 Protocol taken from MCHOSE's own web driver (M HUB):
 https://www.mchose.com.cn/assets/main-DQZs6ZzX.js
