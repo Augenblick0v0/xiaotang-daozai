@@ -295,9 +295,26 @@ pub(crate) enum GpuPowerKind { Board, Package, Core }
 
 impl Reading {
     pub(crate) fn available_resident_metrics(&self, mut mask: u16) -> u16 {
-        if self.cpu_watts.is_none() { mask &= !Metric::CpuPower.bit(); }
         if self.gpu_watts.is_none() { mask &= !Metric::GpuPower.bit(); }
         mask
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct CpuPowerHold(Option<(Instant, f32)>);
+
+#[cfg(any(windows, test))]
+impl CpuPowerHold {
+    fn observe(&mut self, at: Instant, watts: Option<f32>) {
+        if let Some(watts) = watts.filter(|w| w.is_finite() && *w > 0.) {
+            self.0 = Some((at, watts));
+        }
+    }
+
+    fn value(&self, now: Instant) -> Option<f32> {
+        let (at, watts) = self.0?;
+        (now.saturating_duration_since(at) < Duration::from_secs(3)).then_some(watts)
     }
 }
 
@@ -316,6 +333,8 @@ pub(crate) struct Monitor {
     worker: Option<Worker>,
     #[cfg(windows)]
     temperature_since: Option<Instant>,
+    #[cfg(windows)]
+    cpu_power_hold: CpuPowerHold,
 }
 
 #[cfg(windows)]
@@ -392,6 +411,8 @@ impl Monitor {
                     self.history.clear();
                 }
                 self.temperature_since = None;
+                self.cpu_power_hold = CpuPowerHold::default();
+                self.latest.cpu_watts = None;
                 return;
             }
             if temperature {
@@ -410,16 +431,21 @@ impl Monitor {
             let mut queue = worker.samples.lock().unwrap();
             // 开关切换时，已经启动的采样可能仍带着上一次开启时的温度。
             for (at, reading) in queue.iter_mut() {
+                self.cpu_power_hold.observe(*at, reading.cpu_watts);
                 if self.temperature_since.is_none_or(|since| *at < since) {
                     reading.clear_temperatures();
                 }
             }
+            let now = Instant::now();
+            let held_watts = self.cpu_power_hold.value(now);
             let Some((_, last)) = queue.back() else {
+                self.latest.cpu_watts = held_watts;
                 return;
             };
             let previous = std::mem::replace(&mut self.latest, last.clone());
             self.latest.keep_lists(previous);
-            let now = Instant::now();
+            // Keep only raw readings in history; hold is for the current UI, not the samples.
+            self.latest.cpu_watts = held_watts;
             self.history.extend(queue.drain(..));
             while self
                 .history
@@ -530,14 +556,28 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-fn resident_power_metrics_keep_order_and_hide_absent_samples() {
+fn resident_power_metrics_keep_cpu_slot_and_hide_absent_gpu() {
     let mask = Metric::Cpu.bit() | Metric::CpuPower.bit() | Metric::GpuPower.bit();
     let order = [Metric::GpuPower, Metric::CpuPower, Metric::Cpu];
-    assert_eq!(Reading::default().available_resident_metrics(mask), Metric::Cpu.bit());
+    assert_eq!(Reading::default().available_resident_metrics(mask), Metric::Cpu.bit() | Metric::CpuPower.bit());
     let reading = Reading { gpu_watts: Some(60.), ..Default::default() };
     let shown = reading.available_resident_metrics(mask);
-    assert_eq!(shown, Metric::GpuPower.bit() | Metric::Cpu.bit());
+    assert_eq!(shown, mask);
     assert_eq!(BarStyle::custom_columns(shown, &order).map(|c| c.0).collect::<Vec<_>>(),
-        [Metric::GpuPower, Metric::Cpu]);
-    assert_eq!(BarStyle::Custom.side_height(shown, &order), 46.);
+        [Metric::GpuPower, Metric::CpuPower, Metric::Cpu]);
+    assert_eq!(BarStyle::Custom.side_height(shown, &order), 69.);
+}
+
+#[test]
+fn cpu_power_holds_through_a_gap_without_refreshing_its_expiry() {
+    let mut last = CpuPowerHold::default();
+    let t = Instant::now();
+    assert_eq!(last.value(t), None);
+    last.observe(t, Some(13.2));
+    last.observe(t + Duration::from_secs(1), None);
+    last.observe(t + Duration::from_secs(2), Some(f32::NAN));
+    assert_eq!(last.value(t + Duration::from_secs(2)), Some(13.2));
+    assert_eq!(last.value(t + Duration::from_secs(3)), None);
+    last.observe(t + Duration::from_secs(4), Some(16.5));
+    assert_eq!(last.value(t + Duration::from_secs(4)), Some(16.5));
 }
