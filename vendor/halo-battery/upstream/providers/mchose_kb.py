@@ -1,9 +1,13 @@
-"""MCHOSE K87 and G98 Pro keyboards on their 2.4 GHz receivers.
+"""MCHOSE K87, G98 Pro and G98 V2 keyboards on their 2.4 GHz receivers.
 
 K87 is 41E4:2001; the G98 Pro reports 41E4:2004 but exposes the same
 ff02:0002 command collection and the same getBattery exchange, so it is
 read with the identical query. Confirmed on the reporter's hardware in #378:
 94 % on battery, 50 % with the charging ring on the cable.
+
+G98 V2 also reports 41E4:2004. Its 57 % response on FF02:0002 was
+captured in #267 (issuecomment-7254413886); Windows verifies report 0x13
+and the 20-byte input/output lengths instead of assuming the interface number.
 
 Protocol taken from MCHOSE's own web driver (M HUB):
 https://www.mchose.com.cn/assets/main-DQZs6ZzX.js
@@ -39,7 +43,8 @@ from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
 VENDOR = 0x41E4
-PRODUCTS = {0x2001: "MCHOSE K87", 0x2004: "MCHOSE G98 Pro"}
+G98_RECEIVER = 0x2004
+PRODUCTS = {0x2001: "MCHOSE K87", G98_RECEIVER: "MCHOSE G98 Pro / G98 V2"}
 USAGE_PAGE = 0xFF02
 USAGE = 0x0002
 INTERFACE = 1
@@ -73,7 +78,7 @@ def parse_reply(resp) -> Optional[Tuple[int, int]]:
         r = bytes(resp)
     except (TypeError, ValueError):
         return None
-    if (len(r) != REPORT_SIZE or r[:4] != bytes([REPORT_ID, CMD, 1, 0])
+    if (len(r) != REPORT_SIZE or r[:5] != bytes([REPORT_ID, CMD, 1, 0, 2])
             or r[-1] != (sum(r[:-1]) & 0xFF)):
         return None
     level = r[5]
@@ -152,8 +157,12 @@ class MchoseKbProvider(Provider):
             pid = d.get("product_id")
             if d.get("vendor_id") != VENDOR or pid not in PRODUCTS:
                 continue
-            if ((d.get("usage_page"), d.get("usage")) != (USAGE_PAGE, USAGE)
-                    or d.get("interface_number") != INTERFACE):
+            if (d.get("usage_page"), d.get("usage")) != (USAGE_PAGE, USAGE):
+                continue
+            if pid == G98_RECEIVER:
+                if not d.get("mchose_g98_report_verified"):
+                    continue
+            elif d.get("interface_number") != INTERFACE:
                 continue
             key = f"mchose_kb:{pid:04x}"
             if key in seen:

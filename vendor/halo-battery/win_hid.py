@@ -230,6 +230,10 @@ class WindowsHid:
                     vid_pid == (0x373B, 0x12E9) and usage in ((0xFF02, 2), (0xFF04, 2))
                     and io_lengths == (17, 17) and _report_pair_verified(dll, preparsed, 0x08, 17)
                 )
+                mchose_g98_report_verified = (
+                    vid_pid == (0x41E4, 0x2004) and usage == (0xFF02, 2)
+                    and io_lengths == (20, 20) and _report_pair_verified(dll, preparsed, 0x13, 20)
+                )
             finally:
                 dll.HidD_FreePreparsedData(preparsed)
             return {
@@ -242,6 +246,7 @@ class WindowsHid:
                 "usage": caps.Usage,
                 "bus_type": 1,
                 "mc_report_verified": mc_report_verified,
+                "mchose_g98_report_verified": mchose_g98_report_verified,
                 "gm01_report_verified": gm01_report_verified,
                 "vt9_air_report_verified": vt9_air_report_verified,
                 "atk_nano_report_verified": atk_nano_report_verified,
