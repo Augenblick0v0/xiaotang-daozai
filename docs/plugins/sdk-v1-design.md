@@ -547,6 +547,24 @@ function refresh({settings}) {
 
 列表最多 8 项，每项可写 `{label, detail?, state?, action?, open?, copy?}`。`action` 是脚本动作 ID。按钮与列表项都可加 `open` 或 `copy`，二者只能选一个。`open` 打开清单 `network.hosts` 声明的 HTTPS 域名下的链接。`copy` 将最多 2000 字写入剪贴板。当行既有脚本动作又有复制内容时，点正文由脚本处理，点行尾「复制」由宿主处理。
 
+#### 岛内交互卡片
+
+声明 action 的状态页插件可在 actions 的一枚按钮上选择性添加 interaction，不与 open / copy 同时使用。只有用户亲自点击该按钮才打开卡片；定时刷新、脚本事件和卡片结果都不能自行打开它。宿主固定「插件交互 · 不授予权限」及插件 ID，插件只提供纯文本标题（32 字）、正文（200 字）和 1–2 个普通选项（各 8 字）。它没有 HTML、网页、系统窗口、权限确认或浏览器代开能力。
+
+~~~js
+// refresh() 返回值中的 actions 项：
+{ id: "pick_view", label: "选视图", interaction: {
+  title: "切换到紧凑视图？", body: "只调整此插件的显示。",
+  buttons: [{ id: "compact", label: "紧凑" }, { id: "detail", label: "详细" }]
+} }
+// action(input) 收到 input.action.interaction：
+// { outcome: "confirm", button: "compact" } / { outcome: "cancel" } / { outcome: "timeout" }
+~~~
+
+卡片最多等待 30 秒；取消按钮和 Esc 返回 cancel，超时返回 timeout。锁屏、隐私遮挡、插件不可用或旧输出失效时宿主直接丢弃请求，不运行插件回调。已有无 interaction 的动作保持原行为。面向旧版宿主的插件应使用原有动作或声明最低岛仔版本。相关 Schema 类型为 $defs.statusIslandInteraction 和 $defs.statusIslandInteractionOutcome。
+
+#### 浏览器打开授权
+
 在 Windows 上，声明 `browser.open`（同时声明 `action`）后，状态页按钮、列表项和画布仍使用原有 `open` 字段，可指向用户保存的 HTTPS 网址。对于不在 `network.hosts` 内的链接，用户点击后岛仔会显示插件名称和实际目的地址；确认后才交给默认浏览器。限制为 HTTPS 域名、默认端口，不接受带账号密码、IP 字面量或本机地址的链接。已在清单白名单内的链接保持原行为。插件刷新和事件不会打开浏览器；此能力不增加联网取数权限。旧版本未支持时请继续提供复制网址，或为新版插件标明最低岛仔版本。
 
 点击脚本动作时，岛仔在后台调用 `action({settings, storage, today, source?, action:{id, form}})`。`form` 是字段键到文字的映射，未填的字段为 `""`。按钮和列表项只在生成它们的状态结果仍有效时接受点击。状态刷新、停用插件、修改设置或关闭所属模块都会使对应的旧结果失效。

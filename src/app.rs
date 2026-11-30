@@ -2119,7 +2119,7 @@ impl App {
     pub(crate) fn go(&mut self, page: usize, dir: f32) {
         if page == self.page || !self.module_on(page) { return; }
         #[cfg(feature="sdk-js")]
-        self.plugins.cancel_browser_link();
+        self.plugins.clear_island_prompts();
         if self.drag_departing {
             self.drag_departing=false;
             self.drag_saved=None;
@@ -2675,7 +2675,11 @@ impl App {
                 self.cancel_edit();
             }
         }
-        if !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
+        #[cfg(feature="sdk-js")]
+        let island_prompt_pending = self.plugins.island_prompt_pending();
+        #[cfg(not(feature="sdk-js"))]
+        let island_prompt_pending = false;
+        if !island_prompt_pending && !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
             let (scroll, left, right, esc) = ctx.input(|i| (i.raw_scroll_delta.y, i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
             if esc { self.hover_lock = true; }
             if (left || right) && !self.todo_choosing {
@@ -2750,7 +2754,14 @@ impl App {
             && (self.compact_notices() || self.notice.is_none() || self.open);
         let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || volume_dragging || (self.is_editing() && self.open);
         #[cfg(feature="sdk-js")]
-        let want = want || self.plugin_keyboard.is_some() && self.open;
+        let want = {
+            if env.screen_locked || env.fullscreen_hidden || self.status_values_blocked(env) || plugin_notice_detail {
+                self.plugins.clear_island_prompts();
+            } else {
+                self.plugins.expire_island_prompts();
+            }
+            want || self.open && (self.plugin_keyboard.is_some() || self.plugins.island_prompt_pending())
+        };
         let was_open = self.open;
         self.morph(want, inside, env.t, dt);
         // 长条收窄后仍认原来的悬停位置，实际点击和滚轮继续按展开面板命中。
@@ -4576,14 +4587,19 @@ impl App {
             let privacy_blocked=!self.open
                 || self.status_values_blocked(env);
             let visible=self.open && !env.fullscreen_hidden && !env.screen_locked;
-            if !visible && c.live {self.plugins.cancel_browser_link();}
+            if !visible && c.live {self.plugins.clear_island_prompts();}
             let mut page_card=if visible {c.clone()} else {c.ghost()};
             // 标题卡停在原地，切页内容平移时也不能侵入两侧的翻页热区。
             let mut clip = page_card.painter.clip_rect();
             clip.min.x = clip.min.x.max(header.pos(STATUS_BODY_MARGIN, 0.0).x);
             clip.max.x = clip.max.x.min(header.pos(PW - STATUS_BODY_MARGIN, 0.0).x);
             page_card.painter.set_clip_rect(clip);
+            let prompt_pending=self.plugins.island_prompt_pending();
             let interaction=self.plugins.draw_status_controls(&page_card,id,backdrop,privacy_blocked);
+            if prompt_pending {
+                if c.live { self.plugin_form_focused=false; }
+                return;
+            }
             #[cfg(windows)]
             if let Some((label,url,time))=self.plugins.source_attribution(id) {
                 let top=self.plugins.status_height(id);

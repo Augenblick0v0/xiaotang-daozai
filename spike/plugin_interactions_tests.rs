@@ -631,7 +631,8 @@ fn saved_browser_links_require_an_explicit_confirmation() -> Result<()> {
         use super::super::management_test::{click, frame, has_text};
         crate::theme::load_fonts(&ctx);
         let mut draw = |ui: &mut egui::Ui| {
-            host.draw_browser_link_confirmation(ui.ctx(), ID, current, false);
+            let clip = egui::Rect::from_min_size(egui::pos2(68., 18.), egui::vec2(350., 182.));
+            host.draw_browser_link_confirmation(&Card::new(ui, clip.min, clip), ID, false);
         };
         frame(&ctx, vec![], &mut draw);
         let dialog = frame(&ctx, vec![], &mut draw);
@@ -641,10 +642,111 @@ fn saved_browser_links_require_an_explicit_confirmation() -> Result<()> {
         click(&ctx, crate::tr!("取消", "Cancel"), draw);
     }
     assert!(host.interactions.browser_link.is_none());
+    for min in [egui::pos2(68., 8.), egui::pos2(70., 350.), egui::pos2(3., 145.)] {
+        use super::super::management_test::frame;
+        assert!(host.submit_action(&ctx, ID, current, ClickTarget::Item(0)));
+        let bounds = egui::Rect::from_min_size(min, egui::vec2(350., 192.));
+        let mut draw = |ui: &mut egui::Ui| {
+            host.draw_browser_link_confirmation(&Card::new(ui, bounds.min, bounds), ID, false);
+        };
+        frame(&ctx, vec![], &mut draw);
+        let out = frame(&ctx, vec![], &mut draw);
+        assert!(opened(&out).is_empty());
+        let position = out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == crate::tr!("打开链接", "Open link") => {
+                let center = text.visual_bounding_rect().center();
+                assert!(bounds.contains(center) && shape.clip_rect.contains(center));
+                Some(center)
+            }
+            _ => None,
+        }).expect("the real confirm button must be inside the island clip");
+        let moved = frame(&ctx, vec![egui::Event::PointerMoved(position)], &mut draw);
+        assert!(opened(&moved).is_empty());
+        let button = |pressed| egui::Event::PointerButton { pos: position,
+            button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        assert!(opened(&frame(&ctx, vec![button(true)], &mut draw)).is_empty());
+        assert_eq!(opened(&frame(&ctx, vec![button(false)], &mut draw)),
+                   ["https://example.org/a?x=1#section"]);
+    }
     assert!(host.submit_action(&ctx, ID, current, ClickTarget::Item(0)));
     host.interactions.browser_link.as_mut().unwrap().created =
         std::time::Instant::now() - std::time::Duration::from_secs(31);
     assert!(!host.confirm_browser_link(&ctx, ID, current));
+    Ok(())
+}
+
+#[test]
+fn declarative_island_interactions_are_bounded_and_return_typed_results() -> Result<()> {
+    let mut status = json!({"state":"idle","label":"Workflow","actions":[{"id":"choose","label":"Choose",
+        "interaction":{"title":"Which view?","body":"Pick the compact view.","buttons":[{"id":"compact","label":"Compact"}]}}]});
+    assert!(serde_json::from_value::<PluginStatus>(status.clone())?.valid());
+    status["actions"][0]["open"] = json!("https://example.org/");
+    assert!(!serde_json::from_value::<PluginStatus>(status.clone())?.valid());
+    status["actions"][0].as_object_mut().unwrap().remove("open");
+    status["actions"][0]["interaction"]["buttons"][0]["open"] = json!("https://example.org/");
+    assert!(serde_json::from_value::<PluginStatus>(status).is_err());
+    for (outcome, expected) in [
+        (InteractionOutcome::Confirm { button: "compact".into() }, json!({"outcome":"confirm","button":"compact"})),
+        (InteractionOutcome::Cancel, json!({"outcome":"cancel"})),
+        (InteractionOutcome::Timeout, json!({"outcome":"timeout"})),
+    ] {
+        let mut input = json!({});
+        let call = Call::Interaction { id:"choose".into(), form: Values::new(), outcome };
+        #[cfg(windows)]
+        assert!(!call.can_request_host_launch());
+        let entry = call.prepare(&mut input);
+        assert_eq!(entry, "JSON.stringify(action(__input))");
+        assert_eq!(input["action"], json!({"id":"choose","form":{},"interaction":expected}));
+    }
+    #[cfg(windows)]
+    assert!(Call::Action { id: "launch".into(), form: Values::new() }.can_request_host_launch());
+    Ok(())
+}
+
+#[test]
+fn status_click_opens_only_declarative_prompt_and_finishes_once() -> Result<()> {
+    use super::super::management_test::{click, frame};
+    let fixture = Fixture::new()?;
+    let mut host = fixture.host()?;
+    let current = revision(&host);
+    let status: PluginStatus = serde_json::from_value(json!({
+        "state":"idle", "label":"Workflow", "actions":[{
+            "id":"pick", "label":"Choose",
+            "interaction":{"title":"Pick a view","body":"Change only this plugin.",
+                "buttons":[{"id":"compact","label":"Compact"}]}
+        }]
+    }))?;
+    host.status.insert(ID.into(), Ok((current, status)));
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    assert!(host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+    assert!(host.island_prompt_pending() && !host.interactions.has_call(ID));
+    {
+        let bounds = egui::Rect::from_min_size(egui::pos2(70.,22.), egui::vec2(345.,184.));
+        let mut draw = |ui: &mut egui::Ui| host.draw_plugin_prompt(&Card::new(ui,bounds.min,bounds),ID,false);
+        let initial = frame(&ctx, vec![], &mut draw);
+        assert!(initial.platform_output.commands.iter().all(|cmd| !matches!(cmd, egui::OutputCommand::OpenUrl(_))));
+        click(&ctx, "Compact", draw);
+    }
+    assert!(!host.island_prompt_pending());
+    let call = host.interactions.pop_call(ID);
+    let mut input = json!({});
+    call.prepare(&mut input);
+    assert_eq!(input["action"]["interaction"], json!({"outcome":"confirm","button":"compact"}));
+    assert!(!host.interactions.has_call(ID));
+
+    assert!(host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+    host.interactions.prompt.as_mut().unwrap().created =
+        std::time::Instant::now() - std::time::Duration::from_secs(31);
+    host.expire_island_prompts();
+    host.expire_island_prompts();
+    host.interactions.pop_call(ID).prepare(&mut input);
+    assert_eq!(input["action"]["interaction"], json!({"outcome":"timeout"}));
+    assert!(!host.interactions.has_call(ID));
+
+    assert!(host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+    host.clear_island_prompts();
+    assert!(!host.interactions.has_call(ID), "privacy cancellation never runs plugin code");
     Ok(())
 }
 
