@@ -13,7 +13,7 @@ fn detail_id() -> egui::Id {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MarketSort {
     Downloads,
-    Latest,
+    Published,
     Name,
 }
 
@@ -21,7 +21,7 @@ impl MarketSort {
     fn label(self) -> &'static str {
         match self {
             Self::Downloads => crate::tr!("下载量", "Downloads"),
-            Self::Latest => crate::tr!("最近更新", "Recently updated"),
+            Self::Published => crate::tr!("发布时间", "Release date"),
             Self::Name => crate::tr!("插件名称", "Plugin name"),
         }
     }
@@ -31,26 +31,22 @@ fn sort_entries(
     entries: &mut [&market::Entry],
     order: MarketSort,
     downloads: impl Fn(&str) -> Option<u64>,
+    published_at: impl Fn(&str) -> Option<chrono::DateTime<chrono::Utc>>,
 ) {
     use std::cmp::Reverse;
 
-    if order == MarketSort::Name {
-        entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
-        return;
+    match order {
+        MarketSort::Downloads => entries.sort_by_cached_key(|entry| {
+            let date = entry
+                .presentation
+                .as_ref()
+                .and_then(|details| details.updated_on.as_deref())
+                .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
+            (Reverse(downloads(&entry.id)), Reverse(date))
+        }),
+        MarketSort::Published => entries.sort_by_cached_key(|entry| Reverse(published_at(&entry.id))),
+        MarketSort::Name => entries.sort_by_cached_key(|entry| entry.name.to_lowercase()),
     }
-    entries.sort_by_cached_key(|entry| {
-        let count = if order == MarketSort::Downloads {
-            downloads(&entry.id)
-        } else {
-            None
-        };
-        let date = entry
-            .presentation
-            .as_ref()
-            .and_then(|details| details.updated_on.as_deref())
-            .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
-        (Reverse(count), Reverse(date))
-    });
 }
 
 #[derive(Clone)]
@@ -72,7 +68,7 @@ impl MarketBrowse {
             order: if official {
                 MarketSort::Downloads
             } else {
-                MarketSort::Latest
+                MarketSort::Published
             },
             page: 1,
             scroll_to_cards: false,
@@ -497,7 +493,7 @@ impl LocalPlugins {
                     if online {
                         ui.selectable_value(&mut state.order, MarketSort::Downloads, crate::tr!("按下载量", "By downloads"));
                     }
-                    ui.selectable_value(&mut state.order, MarketSort::Latest, crate::tr!("最近更新", "Recently updated"));
+                    ui.selectable_value(&mut state.order, MarketSort::Published, MarketSort::Published.label());
                     ui.selectable_value(&mut state.order, MarketSort::Name, crate::tr!("插件名称", "Plugin name"));
                 })
                 .response
@@ -683,9 +679,12 @@ impl LocalPlugins {
             })
             .map(|(entry, _, _)| entry)
             .collect();
-        sort_entries(&mut entries, state.order, |id| {
-            self.market_view_counts(view, id).map(|counts| counts.downloads)
-        });
+        sort_entries(
+            &mut entries,
+            state.order,
+            |id| self.market_view_counts(view, id).map(|counts| counts.downloads),
+            |id| catalog.as_ref()?.published_at(id),
+        );
         let unavailable = if state.favorites && state.category.is_none() {
             unavailable.as_slice()
         } else {
@@ -1419,8 +1418,8 @@ mod tests {
             revoked: Default::default(),
         };
         let popular = entry("popular", None);
-        let old = entry("old", Some("2026-11-20"));
-        let unknown = entry("unknown", Some("2026-11-25"));
+        let old = entry("old", Some("2026-11-30"));
+        let unknown = entry("unknown", Some("2026-11-29"));
         let first = entry("first", Some("2026-11-24"));
         let second = entry("second", Some("2026-11-24"));
         let original = [&unknown, &popular, &old, &first, &second];
@@ -1429,17 +1428,22 @@ mod tests {
             "unknown" => None,
             _ => Some(0),
         };
+        let published_at = |id: &str| match id {
+            "old" => "2026-11-20T08:00:00Z".parse().ok(),
+            "first" | "second" => "2026-11-24T08:00:00Z".parse().ok(),
+            _ => None,
+        };
         let mut entries = original;
-        sort_entries(&mut entries, MarketSort::Downloads, counts);
+        sort_entries(&mut entries, MarketSort::Downloads, counts, published_at);
         assert_eq!(
             entries.map(|entry| entry.id.as_str()),
-            ["popular", "first", "second", "old", "unknown"]
+            ["popular", "old", "first", "second", "unknown"]
         );
         entries = original;
-        sort_entries(&mut entries, MarketSort::Latest, counts);
+        sort_entries(&mut entries, MarketSort::Published, counts, published_at);
         assert_eq!(
             entries.map(|entry| entry.id.as_str()),
-            ["unknown", "first", "second", "old", "popular"]
+            ["first", "second", "old", "unknown", "popular"]
         );
     }
 }
