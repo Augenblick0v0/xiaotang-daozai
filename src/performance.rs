@@ -10,13 +10,13 @@ pub(crate) use windows::start_cpu_probe;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Metric {
-    Cpu, Gpu, Ram, Vram, GpuTemp, Download, Upload, Read, Write, CpuTemp,
+    Cpu, Gpu, Ram, Vram, GpuTemp, Download, Upload, Read, Write, CpuTemp, CpuPower, GpuPower,
 }
 
 impl Metric {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Cpu, Self::Gpu, Self::Ram, Self::Vram, Self::GpuTemp, Self::CpuTemp,
-        Self::Upload, Self::Download, Self::Read, Self::Write,
+        Self::Upload, Self::Download, Self::Read, Self::Write, Self::CpuPower, Self::GpuPower,
     ];
     pub(crate) const RATE_PAIRS: [[Self; 2]; 2] = [
         [Self::Upload, Self::Download],
@@ -27,8 +27,10 @@ impl Metric {
             Self::Cpu => "CPU", Self::Gpu => "GPU", Self::Ram => crate::tr!("内存", "RAM"), Self::Vram => crate::tr!("显存", "VRAM"),
             Self::GpuTemp => crate::tr!("显卡温度", "GPU temp"), Self::Download => crate::tr!("下载", "Download"), Self::Upload => crate::tr!("上传", "Upload"),
             Self::Read => crate::tr!("磁盘读", "Disk read"), Self::Write => crate::tr!("磁盘写", "Disk write"), Self::CpuTemp => crate::tr!("CPU 温度", "CPU temp"),
+            Self::CpuPower => crate::tr!("CPU 功耗", "CPU power"), Self::GpuPower => crate::tr!("显卡功耗", "GPU power"),
         }
     }
+    pub(crate) const POWER_MASK: u16 = Self::CpuPower.bit() | Self::GpuPower.bit();
     pub(crate) const TEMPERATURE_MASK: u16 = Self::CpuTemp.bit() | Self::GpuTemp.bit();
     pub(crate) const fn bit(self) -> u16 { 1 << self as u16 }
     pub(crate) fn ordered(order: &[Self]) -> impl Iterator<Item = Self> + '_ {
@@ -46,6 +48,7 @@ impl Metric {
     fn width(self) -> f32 {
         match self {
             Self::Cpu | Self::Gpu | Self::Ram => 52.,
+            Self::CpuPower | Self::GpuPower => 84.,
             Self::Vram | Self::GpuTemp | Self::CpuTemp => 68.,
             _ => BarStyle::RATE_WIDTH,
         }
@@ -215,11 +218,13 @@ pub(crate) struct Reading {
     pub cpu_temp: Option<f32>,
     pub cpu_package_temp: bool,
     pub cpu_watts: Option<f32>,
+    pub native_sensor_active: bool,
     pub gpu: Option<f32>,
     pub memory: Option<(u64, u64)>,
     pub gpu_name: String,
     pub gpu_temp: Option<f32>,
     pub gpu_watts: Option<f32>,
+    pub gpu_power_kind: Option<GpuPowerKind>,
     pub video_memory: Option<(u64, u64)>,
     /// 共享显存（显卡借用的系统内存）的已用和上限；核显主要用它。
     pub shared_memory: Option<(u64, u64)>,
@@ -285,6 +290,17 @@ impl Reading {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GpuPowerKind { Board, Package, Core }
+
+impl Reading {
+    pub(crate) fn available_resident_metrics(&self, mut mask: u16) -> u16 {
+        if self.cpu_watts.is_none() { mask &= !Metric::CpuPower.bit(); }
+        if self.gpu_watts.is_none() { mask &= !Metric::GpuPower.bit(); }
+        mask
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Monitor {
     pub latest: Reading,
@@ -308,13 +324,14 @@ struct Worker {
     visible: std::sync::Arc<std::sync::atomic::AtomicBool>,
     detail: std::sync::Arc<std::sync::atomic::AtomicBool>,
     temperature: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    power: std::sync::Arc<std::sync::atomic::AtomicU16>,
     samples: std::sync::Arc<std::sync::Mutex<VecDeque<(Instant, Reading)>>>,
 }
 #[cfg(windows)]
 impl Worker {
     fn start(ctx: egui::Context, visible: bool, read_temperature: bool) -> Self {
         use std::sync::{
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicU16, Ordering},
             mpsc, Arc, Mutex,
         };
         let (stop, stopped) = mpsc::channel();
@@ -326,11 +343,13 @@ impl Worker {
         let wants_detail = Arc::clone(&detail);
         let temperature = Arc::new(AtomicBool::new(read_temperature));
         let wants_temperature = Arc::clone(&temperature);
+        let power = Arc::new(AtomicU16::new(0));
+        let wants_power = Arc::clone(&power);
         std::thread::spawn(move || {
             let mut sampler = windows::Sampler::default();
             loop {
                 let at = Instant::now();
-                let reading = sampler.read(at, wants_detail.load(Ordering::Relaxed), wants_temperature.load(Ordering::Relaxed));
+                let reading = sampler.read_requested(at, wants_detail.load(Ordering::Relaxed), wants_temperature.load(Ordering::Relaxed), wants_power.load(Ordering::Relaxed));
                 {
                     let mut queue = output.lock().unwrap();
                     if queue.len() == 60 {
@@ -347,7 +366,7 @@ impl Worker {
                 }
             }
         });
-        Self { stop, visible, detail, temperature, samples }
+        Self { stop, visible, detail, temperature, power, samples }
     }
 }
 #[cfg(windows)]
@@ -359,7 +378,12 @@ impl Drop for Worker {
 
 impl Monitor {
     /// `detail`：展开页正在显示，需要逐核、程序排行等较重的统计。
+    #[cfg(test)]
     pub fn tick(&mut self, enabled: bool, visible: bool, detail: bool, temperature: bool, ctx: &egui::Context) {
+        self.tick_requested(enabled, visible, detail, temperature, 0, ctx);
+    }
+
+    pub fn tick_requested(&mut self, enabled: bool, visible: bool, detail: bool, temperature: bool, power: u16, ctx: &egui::Context) {
         #[cfg(windows)]
         {
             if !enabled {
@@ -382,6 +406,7 @@ impl Monitor {
             worker.visible.store(visible, std::sync::atomic::Ordering::Relaxed);
             worker.detail.store(detail, std::sync::atomic::Ordering::Relaxed);
             worker.temperature.store(temperature, std::sync::atomic::Ordering::Relaxed);
+            worker.power.store(power, std::sync::atomic::Ordering::Relaxed);
             let mut queue = worker.samples.lock().unwrap();
             // 开关切换时，已经启动的采样可能仍带着上一次开启时的温度。
             for (at, reading) in queue.iter_mut() {
@@ -405,7 +430,7 @@ impl Monitor {
             }
         }
         #[cfg(not(windows))]
-        let _ = (enabled, visible, detail, temperature, ctx);
+        let _ = (enabled, visible, detail, temperature, power, ctx);
     }
 }
 
@@ -441,7 +466,7 @@ mod tests {
 
     #[test]
     fn performance_temperature_switch_clears_cached_and_pending_values() {
-        use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
+        use std::sync::{atomic::{AtomicBool, AtomicU16, Ordering}, mpsc, Arc, Mutex};
         let (stop, _stopped) = mpsc::channel();
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let temperature = Arc::new(AtomicBool::new(false));
@@ -451,6 +476,7 @@ mod tests {
                 visible: Arc::new(AtomicBool::new(false)),
                 detail: Arc::new(AtomicBool::new(false)),
                 temperature: Arc::clone(&temperature),
+                power: Arc::new(AtomicU16::new(0)),
                 samples: Arc::clone(&queue),
             }),
             ..Default::default()
@@ -500,4 +526,18 @@ mod tests {
         assert!((43..=46).contains(&count));
         assert!(monitor.latest.cpu.is_some() && monitor.latest.memory.is_some());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn resident_power_metrics_keep_order_and_hide_absent_samples() {
+    let mask = Metric::Cpu.bit() | Metric::CpuPower.bit() | Metric::GpuPower.bit();
+    let order = [Metric::GpuPower, Metric::CpuPower, Metric::Cpu];
+    assert_eq!(Reading::default().available_resident_metrics(mask), Metric::Cpu.bit());
+    let reading = Reading { gpu_watts: Some(60.), ..Default::default() };
+    let shown = reading.available_resident_metrics(mask);
+    assert_eq!(shown, Metric::GpuPower.bit() | Metric::Cpu.bit());
+    assert_eq!(BarStyle::custom_columns(shown, &order).map(|c| c.0).collect::<Vec<_>>(),
+        [Metric::GpuPower, Metric::Cpu]);
+    assert_eq!(BarStyle::Custom.side_height(shown, &order), 46.);
 }

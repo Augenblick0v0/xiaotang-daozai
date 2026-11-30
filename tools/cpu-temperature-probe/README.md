@@ -1,7 +1,7 @@
 # CPU package temperature and power feasibility probe (Windows x64)
 
-采集助手只启用 LibreHardwareMonitor 的 CPU 传感器。PawnIO 驱动需单独安装。
-除 CPU 封装温度和功耗外，其余传感器读数仅留在库内部。
+采集助手默认只启用 LibreHardwareMonitor 的 CPU 传感器。PawnIO 驱动需单独安装。
+验收版请求显卡功耗时，助手以两秒为间隔读取受支持的 AMD / Intel 显卡功耗。只发布整卡、封装或核心中可信的读数；同品牌多卡无法安全区分时留空。不发送其他 GPU 传感器。
 
 With .NET 10 SDK, in this directory:
 
