@@ -132,7 +132,23 @@ fn parse_time(tag: &str) -> Option<f32> {
 }
 
 pub fn parse_lrc(raw: &str) -> Lyrics {
+    parse_lrc_with_file_offset(raw, true)
+}
+
+fn lrc_file_offset_ms(raw: &str) -> i32 {
+    // LRC 的正值表示提前显示。仅接受独立元数据行，忽略异常大的偏移。
+    raw.lines().find_map(|line| {
+        let tag = line.trim().strip_prefix('[')?.strip_suffix(']')?;
+        let (key, value) = tag.split_once(':')?;
+        if !key.eq_ignore_ascii_case("offset") { return None; }
+        let ms = value.trim().parse::<i32>().ok()?;
+        (ms.unsigned_abs() <= 60_000).then_some(ms)
+    }).unwrap_or_default()
+}
+
+fn parse_lrc_with_file_offset(raw: &str, apply_offset: bool) -> Lyrics {
     if raw.len()>MAX_TEXT{return rejected_lyrics();}
+    let raw = raw.trim_start_matches('\u{feff}');
     let mut lines = Vec::new();
     let mut copied=0usize;
     for line in raw.lines() {
@@ -159,6 +175,12 @@ pub fn parse_lrc(raw: &str) -> Lyrics {
         }
     }
     lines.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+    if apply_offset {
+        let offset = lrc_file_offset_ms(raw) as f32 / 1000.0;
+        if offset != 0.0 {
+            for line in &mut lines { line.t = (line.t - offset).max(0.0); }
+        }
+    }
     let synced = !lines.is_empty();
     Lyrics { lines, synced }
 }
@@ -168,6 +190,67 @@ fn quality_lyrics_keep_brackets_in_the_actual_text() {
     let parsed=parse_lrc("[00:01.00]唱到[副歌]这里\n[00:02.00][00:03.00]下一句");
     assert_eq!(parsed.lines[0].text,"唱到[副歌]这里");
     assert_eq!(parsed.lines.len(),3);
+}
+
+#[cfg(test)]
+mod lrc_offset_regression {
+    use super::*;
+
+    #[test]
+    fn file_offset_applies_once_to_every_timestamp_in_the_expected_direction() {
+        for (offset, first, second) in [("+350", 9.65, 19.65), ("-350", 10.35, 20.35), ("0", 10.0, 20.0)] {
+            let raw = format!("\u{feff}[00:20.00]second\n[00:10.00]first\n[OFFSET: {offset}]\n");
+            let lyrics = parse_lrc(&raw);
+            assert!(lyrics.synced);
+            assert_eq!(lyrics.lines.len(), 2);
+            assert!((lyrics.lines[0].t - first).abs() < 0.0001);
+            assert!((lyrics.lines[1].t - second).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn invalid_offset_and_inline_brackets_keep_existing_behavior() {
+        for header in ["", "[offset:bad]\n", "[offset:-2147483648]\n", "[offset:+60001]\n"] {
+            let lyrics = parse_lrc(&format!("{header}[00:01.00]歌词[offset:350]\n[00:02.00]"));
+            assert_eq!(lyrics.lines.len(), 2);
+            assert_eq!((lyrics.lines[0].t, lyrics.lines[1].t), (1.0, 2.0));
+            assert_eq!(lyrics.lines[0].text, "歌词[offset:350]");
+            assert!(lyrics.lines[1].text.is_empty());
+        }
+    }
+
+    #[test]
+    fn clamped_early_lines_keep_playback_order_and_blank_markers() {
+        let lyrics = parse_lrc("[offset:+500]\n[00:00.20]later\n[00:00.10]earlier\n[00:01.00]");
+        assert_eq!((lyrics.lines[0].t, lyrics.lines[1].t, lyrics.lines[2].t), (0.0, 0.0, 0.5));
+        assert_eq!(lyrics.lines[lyrics.index_at(0.0).unwrap()].text, "later");
+        assert!(lyrics.lines[2].text.is_empty());
+    }
+
+    #[test]
+    fn krc_keeps_native_timeline_even_when_using_lrc_compatible_lines() {
+        let krc = parse_krc("[offset:350]\n[1000,1000]<0,500,0>原生");
+        let fallback = parse_krc("[offset:350]\n[00:01.00]回退");
+        assert_eq!(krc.lines[0].t, 1.0);
+        assert_eq!(fallback.lines[0].t, 1.0);
+        assert!((parse_lrc("[offset:350]\n[00:01.00]LRC").lines[0].t - 0.65).abs() < 0.0001);
+    }
+
+    #[test]
+    fn cache_roundtrips_without_reapplying_offset_or_losing_minute_boundary() {
+        let fixture = std::env::temp_dir().join(format!("daozai-lyrics-offset-{}", std::process::id()));
+        let path = fixture.join("calibrated.lrc");
+        let lyrics = parse_lrc("[offset:350]\n[00:10.00]calibrated\n[01:00.3499]boundary");
+        write_cache(&path, &lyrics);
+        let cached = read_cache(&path);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&fixture);
+        let cached = cached.expect("cached lyrics");
+        assert_eq!(cached.lines.len(), 2);
+        assert!((cached.lines[0].t - 9.65).abs() < 0.0001);
+        assert_eq!(cached.lines[1].t, 60.0);
+        assert_eq!(cached.lines[1].text, "boundary");
+    }
 }
 
 /// 纯文本没有同步时间，保留正文但不伪造逐行时间戳。
@@ -355,7 +438,8 @@ fn parse_krc(raw:&str)->Lyrics {
         if !valid_spans(&text,&spans) { spans.clear(); }
         timed.push((start,end,text,spans));
     }
-    if timed.is_empty(){return parse_lrc(raw);}
+    // KRC 的原生偏移由来源自行处理（如酷狗），不能在 LRC 回退中再按 LRC 方向应用。
+    if timed.is_empty(){return parse_lrc_with_file_offset(raw, false);}
     timed.sort_by_key(|line|line.0);
     let mut lines=Vec::new();
     for (i,(start,end,text,spans)) in timed.iter().enumerate() {
@@ -445,7 +529,11 @@ fn write_cache(path:&std::path::Path,lyrics:&Lyrics) {
             }
         }
     }
-    let raw=lyrics.lines.iter().map(|line|format!("[{:02}:{:06.3}]{}\n",(line.t/60.0) as u32,line.t%60.0,line.text)).collect::<String>();
+    // 缓存写入校准后的时间，不再携带 offset。先取整毫秒，避免写出非法的 00:60.000。
+    let raw = lyrics.lines.iter().map(|line| {
+        let ms = (f64::from(line.t) * 1000.0).round() as u64;
+        format!("[{:02}:{:02}.{:03}]{}\n", ms / 60_000, ms / 1000 % 60, ms % 1000, line.text)
+    }).collect::<String>();
     let _=crate::model::atomic_write(path,raw.as_bytes());
 }
 
