@@ -1343,8 +1343,8 @@ fn messenger_foreground_sources(pending:&[app::Unread],changed:bool,poll_due:boo
     let mut sources=Vec::new();
     if changed || poll_due{
         for unread in pending{
-            // 办公窗口的前台事件可能早于最小化状态的恢复，同一窗口恢复后无需再次换前台。
-            if !changed && (unread.pid==0 || !app::Messenger::OFFICE.contains(&unread.source)){continue;}
+            // 任务栏窗口切到前台时可能仍在最小化，定期复查已知账号，覆盖同一窗口恢复的情况。
+            if !changed && (unread.pid==0 || unread.source.adapter().capture!=messenger::Capture::Taskbar){continue;}
             if !sources.contains(&unread.source){sources.push(unread.source);}
         }
     }
@@ -1357,15 +1357,16 @@ mod messenger_foreground_tests {
     use app::{Messenger,Unread};
 
     #[test]
-    fn a_restored_office_window_gets_rechecked_without_another_foreground_event(){
+    fn restored_taskbar_clients_get_rechecked_without_another_foreground_event(){
         let pending=[
             Unread{source:Messenger::Feishu,pid:21,window:42},
             Unread::of(Messenger::DingTalk),
             Unread{source:Messenger::Wechat,pid:22,window:43},
+            Unread{source:Messenger::Qq,pid:23,window:44},
         ];
-        assert_eq!(messenger_foreground_sources(&pending,true,false),[Messenger::Feishu,Messenger::DingTalk,Messenger::Wechat]);
+        assert_eq!(messenger_foreground_sources(&pending,true,false),[Messenger::Feishu,Messenger::DingTalk,Messenger::Wechat,Messenger::Qq]);
         assert!(messenger_foreground_sources(&pending,false,false).is_empty());
-        assert_eq!(messenger_foreground_sources(&pending,false,true),[Messenger::Feishu]);
+        assert_eq!(messenger_foreground_sources(&pending,false,true),[Messenger::Feishu,Messenger::Wechat]);
     }
 }
 
