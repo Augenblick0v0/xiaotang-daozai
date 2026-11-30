@@ -12314,6 +12314,7 @@ fn resident_power_is_optional_sorted_and_persisted() {
     use crate::performance::{BarStyle, GpuPowerKind, Metric};
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = H::new();
+    h.app.set_page_visible(crate::app::PERFORMANCE_PAGE, true);
     h.app.settings.show_performance = true;
     h.app.settings.performance_bar = BarStyle::Custom;
     let mask = Metric::CpuPower.bit() | Metric::GpuPower.bit();
