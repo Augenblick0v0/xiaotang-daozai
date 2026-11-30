@@ -50,6 +50,7 @@ impl WechatWakeShortcut {
         let key = parts.next_back()?.to_ascii_uppercase();
         let key = match key.as_bytes() {
             [key @ (b'A'..=b'Z' | b'0'..=b'9')] => u16::from(*key),
+            _ if matches!(key.as_str(), "SPACE" | "空格") => 0x20,
             _ => 0x6f + key.strip_prefix('F')?.parse::<u16>().ok().filter(|key| (1..=12).contains(key))?,
         };
         let mut modifiers = 0;
@@ -1152,6 +1153,11 @@ mod tests {
         assert_eq!(shortcut.modifiers, WechatWakeShortcut::CTRL | WechatWakeShortcut::ALT);
         assert_eq!(shortcut.key, u16::from(b'W'));
         assert_eq!(WechatWakeShortcut::parse("Shift+F1").unwrap().key, 0x70);
+        for spelling in ["Alt+Space", "alt + 空格"] {
+            assert_eq!(WechatWakeShortcut::parse(spelling), Some(WechatWakeShortcut {
+                modifiers: WechatWakeShortcut::ALT, key: 0x20,
+            }));
+        }
         for invalid in ["", "W", "Ctrl+Ctrl+W", "Ctrl++W", "Alt+F4", "Win+W", "Alt+F13"] {
             assert!(WechatWakeShortcut::parse(invalid).is_none(), "{invalid}");
         }

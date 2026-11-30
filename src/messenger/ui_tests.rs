@@ -101,12 +101,40 @@ fn wechat_wake_settings_switch_modes_and_validate_the_shortcut() {
     toggle_tray(&mut h);
     assert!(h.app.settings.wechat_tray_open);
     assert!(text_position(&h, "系统托盘").is_some());
-    assert!(text_position(&h, "例如 Ctrl+Alt+W").is_none());
+    assert!(text_position(&h, "点击设置").is_none());
     click(&mut h, "快捷键优先");
     assert_eq!(h.app.settings.wechat_wake_method, WechatWakeMethod::Shortcut);
     assert!(text_position(&h, "适合微信单开且缩进托盘。点击提醒时模拟一次按键，未能唤起时改用系统托盘。").is_some());
-    click(&mut h, "例如 Ctrl+Alt+W");
-    let invalid_hint = "当前使用系统托盘。组合键需用 Ctrl、Alt 或 Shift 搭配字母、数字或 F1–F12。";
+    let press = |h: &mut H, key, modifiers| {
+        draw(h, vec![egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }]);
+        draw(h, vec![egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers }]);
+    };
+    let alt = egui::Modifiers { alt: true, ..Default::default() };
+    click(&mut h, "点击设置");
+    assert!(text_position(&h, "请按下组合键").is_some());
+    press(&mut h, egui::Key::W, egui::Modifiers::NONE);
+    assert!(h.app.settings.wechat_wake_shortcut.is_empty());
+    press(&mut h, egui::Key::Space, alt);
+    assert!(text_position(&h, "Alt+Space").is_some());
+    assert_eq!(Settings::load().wechat_wake_shortcut, "Alt+Space");
+
+    click(&mut h, "Alt+Space");
+    assert!(text_position(&h, "请按下组合键").is_some());
+    press(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(Settings::load().wechat_wake_shortcut, "Alt+Space");
+    assert!(text_position(&h, "请按下组合键").is_none());
+
+    click(&mut h, "Alt+Space");
+    click_at(&mut h, egui::pos2(4.0, 1100.0));
+    assert!(text_position(&h, "请按下组合键").is_none());
+    assert_eq!(Settings::load().wechat_wake_shortcut, "Alt+Space");
+
+    click(&mut h, "×");
+    assert!(h.app.settings.wechat_wake_shortcut.is_empty());
+    click(&mut h, "手动输入");
+    assert!(text_position(&h, "收起手动输入").is_some());
+    click(&mut h, "Ctrl+Alt+W");
+    let invalid_hint = "当前使用系统托盘。组合键需用 Ctrl、Alt 或 Shift 搭配字母、数字、空格或 F1–F12。";
     draw(&mut h, vec![egui::Event::Text("Ctrl+".into())]);
     assert!(text_position(&h, invalid_hint).is_some());
     draw(&mut h, vec![egui::Event::Text("Alt+W".into())]);
@@ -115,6 +143,7 @@ fn wechat_wake_settings_switch_modes_and_validate_the_shortcut() {
     assert!(saved.wechat_tray_open);
     assert_eq!(saved.wechat_wake_method, WechatWakeMethod::Shortcut);
     assert_eq!(saved.wechat_wake_shortcut, "Ctrl+Alt+W");
+    click(&mut h, "收起手动输入");
     click(&mut h, "系统托盘");
     assert_eq!(h.app.settings.wechat_wake_method, WechatWakeMethod::Tray);
     click(&mut h, "快捷键优先");
