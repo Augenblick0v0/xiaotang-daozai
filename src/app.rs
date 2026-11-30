@@ -2382,6 +2382,11 @@ impl App {
         self.page_content_height() + if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H } else { 0.0 }
     }
 
+    #[cfg(feature="sdk-js")]
+    fn plugin_page_has_native_dots(&self) -> bool {
+        !self.page_shortcuts_enabled() && self.navigation_pages().nth(1).is_some()
+    }
+
     fn page_content_height(&self)->f32 {
         #[cfg(feature="sdk-js")]
         {
@@ -2392,7 +2397,7 @@ impl App {
                     return crate::codex_live_ui::PAGE_HEIGHT;
                 }
                 let height=page.map_or(
-                    crate::plugin_status_ui::STATUS_PAGE_H, |(id,_)|self.plugins.status_height(id),
+                    crate::plugin_status_ui::STATUS_PAGE_H, |(id,_)|self.plugins.status_height(id, self.plugin_page_has_native_dots()),
                 );
                 #[cfg(windows)]
                 let height = height + page.map_or(0.0, |(id, _)| {
@@ -4602,12 +4607,12 @@ impl App {
             }
             #[cfg(windows)]
             if let Some((label,url,time))=self.plugins.source_attribution(id) {
-                let top=self.plugins.status_height(id);
+                let top=self.plugins.status_height(id, self.plugin_page_has_native_dots());
                 crate::plugin_status_ui::draw_attribution(&page_card,id,top,label,url,time);
             }
             #[cfg(windows)]
             if self.plugins.file_drop_spec(id).is_some() {
-                let mut top = self.plugins.status_height(id);
+                let mut top = self.plugins.status_height(id, self.plugin_page_has_native_dots());
                 if self.plugins.source_attribution(id).is_some() { top += crate::plugin_status_ui::ATTRIBUTION_HEIGHT; }
                 let hovering = self.active_file_drop(env) == Some(id.as_str())
                     && env.cursor.is_some_and(|cursor| c.painter.clip_rect().contains(cursor))

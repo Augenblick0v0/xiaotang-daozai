@@ -46,6 +46,8 @@ const WIDTH: f32 = 335.0;
 const TEXT_RIGHT: f32 = 363.0;
 const CONTENT_TOP: f32 = 42.0;
 const PAGE_BOTTOM_SPACE: f32 = 16.0;
+// 整页画布已声明内容高度，仅为岛体圆角和紧邻的宿主控件保留安全间距。
+const PURE_CANVAS_BOTTOM_SPACE: f32 = 6.0;
 const MIN_LAYOUT_HEIGHT: f32 = 156.0;
 const MAX_METRICS: usize = 6;
 const MAX_PAGE_HEIGHT: f32 = 348.0;
@@ -158,10 +160,11 @@ pub(crate) fn draw_title(
     c.text(15.0, 25.0, &title, size::TITLE, W::Bold, theme::WHITE, H::Left);
 }
 
-pub(crate) fn status_page_height(layout: Option<&StatusLayout>, status: Option<&PluginStatus>) -> f32 {
+pub(crate) fn status_page_height(layout: Option<&StatusLayout>, status: Option<&PluginStatus>, native_page_dots: bool) -> f32 {
     let canvas = status.and_then(|status| status.canvas.as_ref());
     if let Some(canvas) = canvas.filter(|_| layout.is_none_or(canvas_only)) {
-        return CONTENT_TOP + canvas.height * STATUS_CANVAS_SCALE + PAGE_BOTTOM_SPACE;
+        return CONTENT_TOP + canvas.height * STATUS_CANVAS_SCALE
+            + if native_page_dots { PAGE_BOTTOM_SPACE } else { PURE_CANVAS_BOTTOM_SPACE };
     }
     let Some(layout) = layout else {
         return STATUS_PAGE_H;
