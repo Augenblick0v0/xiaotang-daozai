@@ -4,7 +4,7 @@ import time
 
 import hid
 
-from providers import compx, mchose
+from providers import attackshark_x66, compx, mchose
 from providers.base import DeviceStatus, Provider
 
 
@@ -612,6 +612,168 @@ class AulaF87ProV2DProvider(_VerifiedReceiverProvider):
         if len(reply) == 32 and reply.startswith(b"\x55\x10\x18\x00") and 1 <= reply[25] <= 100:
             return reply[25], None
         return None
+
+
+class NuphyWh80Provider(_VerifiedReceiverProvider):
+    # FerrisPulse 的 WH80 路径先读当前配置，再从该配置的偏移读取电量。
+    # https://github.com/Ferris-echo/FerrisPulse/blob/main/src/Hardware/NuphyDeviceHelper.cs
+    name = "nuphy_wh80"
+    device_name = "NuPhy WH80"
+    kind = "keyboard"
+    receiver = 0x19F5, 0x8F01
+    interfaces = (1,)
+    report_lengths = 65, 65, None
+    report_proof = "nuphy_wh80_verified"
+
+    @staticmethod
+    def read_battery(device):
+        def read_value(command, offset, size):
+            low, high = offset & 0xFF, offset >> 8
+            request = bytes((0, 0x55, command, 0, (size + low + high) & 0xFF,
+                             size, low, high, 0)).ljust(65, b"\0")
+
+            def decode(reply):
+                if len(reply) == 65 and reply[0] == 0:
+                    reply = reply[1:]
+                if (len(reply) == 64 and reply[0] in (0xAA, 0x55)
+                        and reply[1] == command and reply != request[1:]):
+                    return reply[8]
+                return None
+
+            return _read_interrupt_battery(device, request, decode)
+
+        mode = read_value(0x04, 0, 16)
+        if mode is None or not 0 <= mode <= 3:
+            return None
+        value = read_value(0x05, mode * 64 + 32, 1)
+        if value is None or (value & 0x7F) > 100:
+            return None
+        return value & 0x7F, None
+
+
+class MchoseK7V2UltraPlusProvider(_VerifiedReceiverProvider):
+    # 岛仔 #267 实测 1014 的 0x0900 协议和既有 1018 路线相同。
+    # https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-7238521196
+    name = "mchose_k7_v2_ultra_plus"
+    device_name = "迈从 K7 V2 Ultra+"
+    kind = "keyboard"
+    receiver = 0x3837, 0x1014
+    usage = 0xFF01, 1
+    interfaces = (2,)
+    report_lengths = 64, 64, None
+    report_proof = "mchose_k7_1014_verified"
+
+    @staticmethod
+    def read_battery(device):
+        return _read_interrupt_battery(device, mchose.make_mc_request(), mchose.parse_mc_info)
+
+
+class _SonixKeyboardStatusProvider(_VerifiedReceiverProvider):
+    kind = "keyboard"
+    usage = 0xFF60, 0x0061
+    report_lengths = 33, 33, None
+    report_proof = "sonix_keyboard_status_verified"
+
+    @staticmethod
+    def read_battery(device):
+        def decode(reply):
+            if len(reply) == 33 and reply[0] == 0:
+                reply = reply[1:]
+            if len(reply) == 32:
+                level = attackshark_x66.parse_reply(reply)
+                if level is not None:
+                    return level, None
+            return None
+
+        return _read_interrupt_battery(device, bytes(attackshark_x66.make_request()), decode, timeout=0.5)
+
+
+class AjazzAk980V2Provider(_SonixKeyboardStatusProvider):
+    # AK980 V2 的实测回包为 20 01 00 64；FEFE 由多款键盘共用，先核对产品名。
+    # https://github.com/YellowHearth1/ajazz-ak980-v2-linux/blob/main/docs/PROTOCOL.md
+    name = "ajazz_ak980_v2"
+    device_name = "黑爵 AK980"
+    receiver = 0x0C45, 0xFEFE
+    interfaces = (3,)
+
+    def matches(self, row):
+        if not super().matches(row):
+            return False
+        product = (row.get("product_string") or "").casefold().split()
+        if product[:1] in (["ajazz"], ["黑爵"]):
+            product = product[1:]
+        return product[:1] in (["ak980"], ["ak980v2"])
+
+
+class GanssGs3104tProProvider(_SonixKeyboardStatusProvider):
+    # 采用 #267 的无线产品串与 FF60:0061，按 GANSS 同系列公开读法查询电量。
+    # https://github.com/Ferris-echo/FerrisPulse/blob/main/src/Hardware/GanssDeviceHelper.cs
+    name = "ganss_gs3104t_pro"
+    device_name = "GANSS GS3104T Pro"
+    receiver = 0x05AC, 0x024F
+    identity_string = "product_string", "gs3104t-pro 2.4g"
+
+
+class VgnDragonfly3TurboPlusProvider(_VerifiedReceiverProvider):
+    # V HUB 的 KC2 设备表与实测 #856 使用相同的 B3/B4 状态报告。
+    # https://github.com/wushuai0802/myfinder-device-battery/issues/856
+    name = "vgn_dragonfly3_turbo_plus"
+    device_name = "VGN 蜻蜓 3 Turbo+"
+    kind = "mouse"
+    receiver = 0x391D, 0x1A21
+    usage = 0xFFC1, 1
+    interfaces = (1,)
+    report_lengths = 64, 64, None
+    report_proof = "vgn_turbo_plus_kc2_verified"
+
+    @staticmethod
+    def read_battery(device):
+        def decode(reply):
+            if len(reply) == 64 and reply[:2] == b"\xB4\x06" and 0 < (reply[20] & 0x7F) <= 100:
+                return reply[20] & 0x7F, None
+            return None
+
+        return _read_interrupt_battery(device, b"\xB3\x06".ljust(64, b"\0"), decode)
+
+
+class VgnF1V5TurboPlusProvider(VgnDragonfly3TurboPlusProvider):
+    name = "vgn_f1_v5_turbo_plus"
+    device_name = "VGN 蜻蜓 F1 V5 Turbo+"
+    receiver = 0x391D, 0x1A23
+
+
+class VgnF2TurboPlusProvider(_VerifiedReceiverProvider):
+    # V HUB 的 Y2 通道先查询 03 在线标记，再读 04 电量。两条指令均不修改设备设置。
+    # https://drive.vgnlab.com.cn/assets/index-zyg6Py1A.js
+    name = "vgn_f2_turbo_plus"
+    device_name = "VGN 蜻蜓 F2 Turbo+"
+    kind = "mouse"
+    receiver = 0x391D, 0x1A31
+    usage = 0xFF02, 2
+    interfaces = (1,)
+    report_lengths = 17, 17, None
+    report_proof = "vgn_f2_turbo_plus_verified"
+
+    @staticmethod
+    def read_battery(device):
+        def status(command):
+            body = bytes((8, command)).ljust(16, b"\0")
+            request = body + bytes((0x55 - sum(body),))
+
+            def decode(reply):
+                if len(reply) == 17 and reply[:4] == bytes((8, command, 0, 0)) and reply != request:
+                    return reply[6], reply[7]
+                return None
+
+            return _read_interrupt_battery(device, request, decode)
+
+        online = status(3)
+        if online is None or online[0] != 1:
+            return None
+        battery = status(4)
+        if battery is None or battery[0] > 100:
+            return None
+        return battery[0], {0: False, 1: True}.get(battery[1])
 
 
 class VgnV87ProV2Provider(_VerifiedReceiverProvider):

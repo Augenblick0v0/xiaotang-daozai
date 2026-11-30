@@ -16,7 +16,10 @@ use windows::{
     core::{w, GUID, PCWSTR},
     Win32::Devices::{
         DeviceAndDriverInstallation::*,
-        Properties::{DEVPKEY_Device_LastArrivalDate, DEVPROPTYPE, DEVPROP_TYPE_FILETIME},
+        Properties::{
+            DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_LastArrivalDate, DEVPROPTYPE,
+            DEVPROP_TYPE_FILETIME, DEVPROP_TYPE_STRING,
+        },
     },
 };
 
@@ -25,6 +28,14 @@ const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID::from_u128(0xa5dcbf10_6530_11d2_
 fn receiver_snapshot(
     pack: Option<&Package>,
     instances: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Vec<Device> {
+    receiver_snapshot_with_product(pack, instances, usb_product_name)
+}
+
+fn receiver_snapshot_with_product(
+    pack: Option<&Package>,
+    instances: impl IntoIterator<Item = impl AsRef<str>>,
+    product_name: impl Fn(&str) -> Option<String>,
 ) -> Vec<Device> {
     let builtin = builtin_receivers();
     let mut devices: Vec<_> = instances
@@ -36,9 +47,22 @@ fn receiver_snapshot(
                 return None;
             }
             // 只匹配完整 USB 设备的硬件 ID，复合设备的 MI_* 子接口不会单独出现。
-            let name = builtin
-                .receiver_name(hardware)
-                .or_else(|| pack?.receiver_name(hardware))?;
+            let name = if hardware == "VID_05AC&PID_024F" {
+                // 苹果有线键盘也使用这个 ID，只接纳已核对的无线产品名。
+                let product = product_name(&instance)?;
+                let product = product.trim();
+                if product.eq_ignore_ascii_case("GS3104T-PRO 2.4G") {
+                    "GANSS GS3104T Pro 2.4G 接收器"
+                } else if product.eq_ignore_ascii_case("2.4G Wireless Receiver") {
+                    "2.4G 键盘接收器"
+                } else {
+                    return None;
+                }
+            } else {
+                builtin
+                    .receiver_name(hardware)
+                    .or_else(|| pack?.receiver_name(hardware))?
+            };
             Some(Device {
                 id: format!("usb:{instance}"),
                 name: name.into(),
@@ -77,19 +101,44 @@ fn present_usb_instances() -> Option<Vec<String>> {
     None
 }
 
-fn last_arrival(id: &str) -> Option<u64> {
-    let instance: Vec<_> = id.strip_prefix("usb:")?.encode_utf16().chain([0]).collect();
+fn locate_usb_node(instance: &str) -> Option<u32> {
+    let instance: Vec<_> = instance.encode_utf16().chain([0]).collect();
     let mut node = 0;
-    if unsafe {
+    let result = unsafe {
         CM_Locate_DevNodeW(
             &mut node,
             PCWSTR(instance.as_ptr()),
             CM_LOCATE_DEVNODE_NORMAL,
         )
-    } != CR_SUCCESS
-    {
+    };
+    (result == CR_SUCCESS).then_some(node)
+}
+
+fn usb_product_name(instance: &str) -> Option<String> {
+    let node = locate_usb_node(instance)?;
+    let mut text = [0u16; 128];
+    let mut size = std::mem::size_of_val(&text) as u32;
+    let mut kind = DEVPROPTYPE::default();
+    let result = unsafe {
+        CM_Get_DevNode_PropertyW(
+            node,
+            &DEVPKEY_Device_BusReportedDeviceDesc,
+            &mut kind,
+            Some(text.as_mut_ptr().cast()),
+            &mut size,
+            0,
+        )
+    };
+    if result != CR_SUCCESS || kind != DEVPROP_TYPE_STRING {
         return None;
     }
+    let text = text.get(..size as usize / 2)?;
+    let end = text.iter().position(|&ch| ch == 0)?;
+    String::from_utf16(&text[..end]).ok()
+}
+
+fn last_arrival(id: &str) -> Option<u64> {
+    let node = locate_usb_node(id.strip_prefix("usb:")?)?;
     let mut kind = DEVPROPTYPE::default();
     let mut value = 0u64;
     let value_size = std::mem::size_of::<u64>() as u32;
@@ -744,6 +793,30 @@ mod tests {
                 && device.connected
                 && device.battery.is_none()
                 && device.reading.is_none()));
+    }
+
+    #[test]
+    fn apple_shared_id_recognizes_only_confirmed_wireless_product_names() {
+        let devices = receiver_snapshot_with_product(
+            None,
+            [
+                r"USB\VID_05AC&PID_024F\GANSS",
+                r"USB\VID_05AC&PID_024F\K99",
+                r"USB\VID_05AC&PID_024F\APPLE",
+                r"USB\VID_05AC&PID_024F\UNKNOWN",
+                r"USB\VID_05AC&PID_024F&MI_00\KEYBOARD",
+            ],
+            |instance| match instance.rsplit('\\').next().unwrap() {
+                "GANSS" => Some(" GS3104T-PRO 2.4g ".into()),
+                "K99" => Some("2.4G Wireless Receiver".into()),
+                "APPLE" => Some("Apple Keyboard".into()),
+                "UNKNOWN" => None,
+                _ => panic!("子接口不应查询产品名"),
+            },
+        );
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].name, "GANSS GS3104T Pro 2.4G 接收器");
+        assert_eq!(devices[1].name, "2.4G 键盘接收器");
     }
 
     #[test]

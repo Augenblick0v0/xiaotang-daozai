@@ -150,6 +150,27 @@ class WindowsHid:
                 vid_pid = attributes.vendor, attributes.product
                 usage = caps.UsagePage, caps.Usage
                 io_lengths = caps.InputReportByteLength, caps.OutputReportByteLength
+                nuphy_wh80_verified = (
+                    vid_pid == (0x19F5, 0x8F01) and interface == 1 and usage[0] >= 0xFF00
+                    and io_lengths == (65, 65) and _report_pair_verified(dll, preparsed, 0, 65)
+                )
+                mchose_k7_1014_verified = (
+                    vid_pid == (0x3837, 0x1014) and interface == 2 and usage == (0xFF01, 1)
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0x4D, 64)
+                )
+                sonix_keyboard_status_verified = (
+                    vid_pid in ((0x0C45, 0xFEFE), (0x05AC, 0x024F)) and usage == (0xFF60, 0x61)
+                    and io_lengths == (33, 33) and _report_pair_verified(dll, preparsed, 0, 33)
+                )
+                vgn_turbo_plus_kc2_verified = (
+                    vid_pid in ((0x391D, 0x1A21), (0x391D, 0x1A23)) and interface == 1 and usage == (0xFFC1, 1)
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0xB4, 64, output_id=0xB3)
+                )
+                vgn_f2_turbo_plus_verified = (
+                    vid_pid == (0x391D, 0x1A31) and interface == 1 and usage == (0xFF02, 2)
+                    and "&col05#" in path.casefold()
+                    and io_lengths == (17, 17) and _report_pair_verified(dll, preparsed, 8, 17)
+                )
                 ipi_qi_pro_report_verified = (
                     vid_pid == (0x3554, 0xFB4F) and interface == 1 and usage == (0xFF02, 0x0002)
                     and io_lengths == (17, 17) and _report_pair_verified(dll, preparsed, 0x08, 17)
@@ -242,6 +263,11 @@ class WindowsHid:
                 "usage": caps.Usage,
                 "bus_type": 1,
                 "mc_report_verified": mc_report_verified,
+                "nuphy_wh80_verified": nuphy_wh80_verified,
+                "mchose_k7_1014_verified": mchose_k7_1014_verified,
+                "sonix_keyboard_status_verified": sonix_keyboard_status_verified,
+                "vgn_turbo_plus_kc2_verified": vgn_turbo_plus_kc2_verified,
+                "vgn_f2_turbo_plus_verified": vgn_f2_turbo_plus_verified,
                 "gm01_report_verified": gm01_report_verified,
                 "vt9_air_report_verified": vt9_air_report_verified,
                 "atk_nano_report_verified": atk_nano_report_verified,
