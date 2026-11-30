@@ -1744,6 +1744,101 @@ pub(crate) fn settings_control_row(ui:&mut egui::Ui,title:&str,label_width:f32,c
         content
     }).inner
 }
+fn wechat_shortcut_control(ui: &mut egui::Ui, value: &mut String) {
+    use crate::model::WechatWakeShortcut;
+    ui.push_id("wechat-shortcut-control", |ui| {
+        let state_id = ui.id().with("recorder");
+        let manual_id = ui.id().with("manual");
+        let active = ui.data(|d| d.get_temp::<egui::Id>(state_id));
+        let mut manual = ui.data(|d| d.get_temp::<bool>(manual_id)).unwrap_or_default();
+        let recording = active.is_some_and(|id| ui.memory(|m| m.has_focus(id)))
+            && ui.input(|i| i.focused);
+        if active.is_some() && !recording {
+            ui.data_mut(|d| d.remove::<egui::Id>(state_id));
+        }
+
+        let mut clear = false;
+        let response = settings_control_row(ui, crate::tr!("组合键", "Shortcut"), SETTINGS_LABEL_W, |ui| {
+            let caption = if recording {
+                crate::tr!("请按下组合键", "Press shortcut")
+            } else if value.is_empty() {
+                crate::tr!("点击设置", "Click to set")
+            } else {
+                value.as_str()
+            };
+            let mut button = egui::Button::new(caption).min_size(egui::vec2(138.0, 26.0));
+            if recording {
+                button = button.stroke(ui.visuals().selection.stroke);
+            }
+            let r = ui.add(button);
+            if !value.is_empty() {
+                clear = ui.small_button("×")
+                    .on_hover_text(crate::tr!("清除微信组合键", "Clear WeChat shortcut")).clicked();
+            }
+            r
+        });
+        let mut stop = active.is_some() && !recording;
+        if recording {
+            let outside_click = ui.input(|i| {
+                i.pointer.any_pressed() && !i.pointer.interact_pos().is_some_and(|p| response.rect.contains(p))
+            });
+            if outside_click {
+                stop = true;
+            } else {
+                let event = ui.input(|i| i.events.iter().rev().find_map(|event| match event {
+                    egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                }));
+                if let Some((key, modifiers)) = event {
+                    let key_name = key.name();
+                    let mut parts = Vec::with_capacity(4);
+                    if modifiers.ctrl { parts.push("Ctrl"); }
+                    if modifiers.alt { parts.push("Alt"); }
+                    if modifiers.shift { parts.push("Shift"); }
+                    parts.push(key_name);
+                    let candidate = parts.join("+");
+                    if key == egui::Key::Escape || (!modifiers.mac_cmd && WechatWakeShortcut::parse(&candidate).is_some()) {
+                        ui.input_mut(|i| i.consume_key(modifiers, key));
+                        if key != egui::Key::Escape { *value = candidate; }
+                        stop = true;
+                    }
+                }
+            }
+        } else if response.clicked() && !stop && !clear {
+            response.request_focus();
+            ui.data_mut(|d| d.insert_temp(state_id, response.id));
+            ui.ctx().request_repaint();
+        }
+        if clear {
+            value.clear();
+            stop = true;
+        }
+        if stop {
+            if let Some(id) = active { ui.memory_mut(|m| m.surrender_focus(id)); }
+            ui.data_mut(|d| d.remove::<egui::Id>(state_id));
+            ui.ctx().request_repaint();
+        }
+        settings_control_row(ui, "", SETTINGS_LABEL_W, |ui| {
+            ui.horizontal(|ui| {
+                let r = ui.small_button(if manual {
+                    crate::tr!("收起手动输入", "Hide manual input")
+                } else {
+                    crate::tr!("手动输入", "Enter manually")
+                });
+                if r.clicked() {
+                    manual = !manual;
+                    ui.data_mut(|d| d.insert_temp(manual_id, manual));
+                }
+                if manual {
+                    ui.add(egui::TextEdit::singleline(value).desired_width(124.0).char_limit(48)
+                        .hint_text("Ctrl+Alt+W"));
+                }
+                r
+            }).inner
+        });
+    });
+}
+
 fn mail_connection_choice(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, use_windows_proxy: &mut bool) -> bool {
     let before = *use_windows_proxy;
     let direct = crate::tr!("直连（默认）", "Direct (default)");
@@ -2816,13 +2911,10 @@ impl App {
                                             WechatWakeMethod::Shortcut=>crate::tr!("适合微信单开且缩进托盘。点击提醒时模拟一次按键，未能唤起时改用系统托盘。", "Use with one WeChat account in the tray. Clicking an alert tries the shortcut first, then the system tray."),
                                         });
                                         if self.settings.wechat_wake_method==WechatWakeMethod::Shortcut {
-                                            settings_control_row(ui,crate::tr!("组合键", "Shortcut"),SETTINGS_LABEL_W,|ui|{
-                                                ui.add(egui::TextEdit::singleline(&mut self.settings.wechat_wake_shortcut)
-                                                    .desired_width(160.0).char_limit(48).hint_text(crate::tr!("例如 Ctrl+Alt+W", "e.g. Ctrl+Alt+W")))
-                                            });
-                                            settings_hint(ui,crate::tr!("填入微信「设置 → 快捷键」里的「显示/隐藏窗口」组合键。微信改键后，请在这里同步更新。", "Enter the Show/Hide Window shortcut from WeChat Settings → Shortcuts. Update it here if it changes in WeChat."));
+                                            wechat_shortcut_control(ui, &mut self.settings.wechat_wake_shortcut);
+                                            settings_hint(ui,crate::tr!("和微信「设置 → 快捷键」里的「显示/隐藏窗口」保持一致。如果按键时微信先打开，请改用手动输入。", "Match the Show/Hide Window shortcut in WeChat Settings → Shortcuts. If WeChat opens while recording, use manual input."));
                                             if !self.settings.wechat_wake_shortcut.trim().is_empty() && WechatWakeShortcut::parse(&self.settings.wechat_wake_shortcut).is_none() {
-                                                ui.add(egui::Label::new(egui::RichText::new(crate::tr!("当前使用系统托盘。组合键需用 Ctrl、Alt 或 Shift 搭配字母、数字或 F1–F12。", "Using the system tray. Use Ctrl, Alt, or Shift with a letter, number, or F1–F12.")).size(11.5).color(Color32::from_rgb(230,150,40))).wrap());
+                                                ui.add(egui::Label::new(egui::RichText::new(crate::tr!("当前使用系统托盘。组合键需用 Ctrl、Alt 或 Shift 搭配字母、数字、空格或 F1–F12。", "Using the system tray. Use Ctrl, Alt, or Shift with a letter, number, Space, or F1–F12.")).size(11.5).color(Color32::from_rgb(230,150,40))).wrap());
                                             }
                                         }
                                     });});

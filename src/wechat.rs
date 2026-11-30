@@ -771,6 +771,47 @@ mod tests {
         assert!(!single_shortcut_account(Unread{source:Messenger::Qq,..unread},&[host]));
     }
     #[test]
+    #[ignore = "real interactive desktop test; requires explicit opt-in, WeChat in the tray, and Alt+Space assigned in WeChat"]
+    fn wechat_shortcut_real_single_hidden_client() {
+        use crate::messenger::Messenger;
+        assert_eq!(std::env::var("DAOZAI_TEST_REAL_WECHAT_WAKE").as_deref(), Ok("Alt+Space"),
+            "Not opted in: no input sent");
+        let paths = installed_paths();
+        let hosts = unsafe { tray_hosts(&paths) };
+        let &[(pid, _)] = hosts.as_slice() else {
+            panic!("Expected exactly one matching WeChat tray host, found {}; no input sent", hosts.len());
+        };
+        let target = Unread { source: Messenger::Wechat, pid, window: 0 };
+        assert!(unsafe { visible_wechat_window(target, &paths, true) }.is_none(),
+            "WeChat main window is visible; no input sent");
+        let combo = WechatWakeShortcut::parse("Alt+Space").expect("Alt+Space must parse");
+        take_wake_steps();
+        let result = open_wechat(target, &paths, false, Some(combo));
+        let steps = take_wake_steps();
+        let received = steps.iter().any(|step| step == "快捷键已将目标账号唤到前台");
+        let sent = steps.iter().any(|step| step == "已发送微信唤起快捷键");
+        assert!(result.is_ok() && received,
+            "Shortcut branch did not confirm the expected window (input fully sent: {sent}); tray fallback was disabled");
+        assert_eq!(unsafe { foreground_main_pid(Messenger::Wechat, &paths) }, Some(pid),
+            "The expected WeChat client was not in the foreground");
+    }
+
+    #[test]
+    fn wechat_shortcut_space_emits_the_windows_virtual_key() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let chord = WechatWakeShortcut::parse("Alt+Space").unwrap();
+        let events = shortcut_inputs(chord);
+        let values: Vec<_> = events.iter().map(|event| unsafe {
+            let input = event.Anonymous.ki;
+            (input.wVk, input.dwFlags)
+        }).collect();
+        assert_eq!(values, [
+            (VK_MENU, KEYBD_EVENT_FLAGS(0)), (VK_SPACE, KEYBD_EVENT_FLAGS(0)),
+            (VK_SPACE, KEYEVENTF_KEYUP), (VK_MENU, KEYEVENTF_KEYUP),
+        ]);
+    }
+
+    #[test]
     fn wechat_shortcut_presses_the_combination_and_releases_it_in_reverse(){
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         let key=VIRTUAL_KEY(u16::from(b'W'));
