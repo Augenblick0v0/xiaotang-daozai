@@ -217,7 +217,7 @@ pub enum Cmd {
     RequestNotifications,
     RequestQqNotifications,
     DisconnectNotifications,
-    ToggleAutostart,
+    SetAutostart(bool),
     AddFiles,
     DragFile(PathBuf),
     QuotaRefresh,

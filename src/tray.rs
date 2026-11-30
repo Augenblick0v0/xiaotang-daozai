@@ -18,11 +18,13 @@ use std::time::Duration;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM, ERROR_ALREADY_EXISTS,
+    ERROR_FILE_NOT_FOUND,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{CreateMutexW, ExitProcess};
 use windows::Win32::UI::Shell::{
@@ -30,6 +32,8 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::model::AutostartState;
 
 /// 原版的托盘回调消息。
 pub const WM_TRAY: u32 = WM_APP + 9;
@@ -49,13 +53,15 @@ const TIMER_MENU: usize = 12;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("Daozai");
+const STARTUP_APPROVED_RUN: PCWSTR =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+const RUN_COMMAND_MAX: usize = 260;
 const MUTEX_NAME: PCWSTR = w!("Local\\Daozai.SingleInstance");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct State {
     pub pet: bool,
     pub minimal: bool,
-    pub autostart: bool,
 }
 
 /// 菜单顺序由项 ID 确定，显示文案跟随界面语言。
@@ -85,7 +91,7 @@ pub enum Event {
     OpenSettings,
     OpenCalendar,
     ToggleMinimal,
-    ToggleAutostart,
+    SetAutostart(bool),
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -175,8 +181,11 @@ fn remove_icon(hwnd: HWND) {
     }
 }
 
-fn popup_menu(state: State) -> windows::core::Result<HMENU> {
-    let text = labels();
+fn popup_menu(state: State, autostart: AutostartState) -> windows::core::Result<HMENU> {
+    let mut text = labels();
+    if autostart == AutostartState::DisabledByWindows {
+        text[0] = crate::tr!("开机启动（Windows 已禁用）", "Launch at startup (disabled in Windows)");
+    }
     let wide: Vec<Vec<u16>> = text.iter().map(|s| wide(s)).collect();
     unsafe {
         let menu = CreatePopupMenu()?;
@@ -190,7 +199,7 @@ fn popup_menu(state: State) -> windows::core::Result<HMENU> {
                 MF_STRING
             }
         };
-        append(check(state.autostart), CMD_START, PCWSTR(wide[0].as_ptr()));
+        append(check(autostart == AutostartState::On), CMD_START, PCWSTR(wide[0].as_ptr()));
         append(check(state.pet), CMD_MASCOT, PCWSTR(wide[1].as_ptr()));
         append(check(state.minimal), CMD_MINIMAL, PCWSTR(wide[2].as_ptr()));
         append(MF_SEPARATOR, 0, PCWSTR::null());
@@ -238,14 +247,14 @@ fn about() {
     }
 }
 
-fn dump_menu(hwnd: HWND, ctx: &Ctx, menu: HMENU) {
+fn dump_menu(hwnd: HWND, ctx: &Ctx, menu: HMENU, autostart: AutostartState) {
     if let Ok(path) = std::env::var("DAOZAI_TRAY_DUMP") {
         let state = ctx.state();
         let mut body = String::new();
         body.push_str(&format!("hwnd=0x{:X}\n", hwnd.0 as usize));
         body.push_str(&format!("icon_added={}\n", ctx.added.load(Ordering::Relaxed)));
         body.push_str(&format!("icon_adds={}\n", ctx.adds.load(Ordering::Relaxed)));
-        body.push_str(&format!("autostart={}\n", state.autostart));
+        body.push_str(&format!("autostart={}\n", autostart == AutostartState::On));
         body.push_str(&format!("pet={}\nminimal={}\n", state.pet, state.minimal));
         for (i, (text, checked, sep)) in menu_items(menu).into_iter().enumerate() {
             if sep {
@@ -259,8 +268,9 @@ fn dump_menu(hwnd: HWND, ctx: &Ctx, menu: HMENU) {
 }
 
 fn show_menu_at(hwnd: HWND, ctx: &Ctx, x: i32, y: i32) {
-    let Ok(menu) = popup_menu(ctx.state()) else { return };
-    dump_menu(hwnd, ctx, menu);
+    let autostart = autostart_status();
+    let Ok(menu) = popup_menu(ctx.state(), autostart) else { return };
+    dump_menu(hwnd, ctx, menu, autostart);
     unsafe {
         // 不先给前台，菜单会因为焦点切换立刻消失
         let _ = SetForegroundWindow(hwnd);
@@ -281,7 +291,7 @@ fn show_menu_at(hwnd: HWND, ctx: &Ctx, x: i32, y: i32) {
         let _ = DestroyMenu(menu);
         match cmd {
             CMD_START => {
-                let _ = ctx.tx.send(Event::ToggleAutostart);
+                let _ = ctx.tx.send(Event::SetAutostart(autostart != AutostartState::On));
             }
             CMD_MASCOT => {
                 let _ = ctx.tx.send(Event::TogglePet);
@@ -326,8 +336,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     if msg == WM_APP+4 {return LRESULT(ctx.tx.send(Event::OpenSettings).is_ok() as isize);}
     if msg == WM_APP+5 {return LRESULT(ctx.tx.send(Event::OpenCalendar).is_ok() as isize);}
     if msg == WM_TRAY_DUMP {
-        if let Ok(menu) = popup_menu(ctx.state()) {
-            dump_menu(hwnd, ctx, menu);
+        let autostart = autostart_status();
+        if let Ok(menu) = popup_menu(ctx.state(), autostart) {
+            dump_menu(hwnd, ctx, menu, autostart);
             unsafe {
                 let _ = DestroyMenu(menu);
             }
@@ -532,16 +543,16 @@ pub fn single_instance() -> bool {
     }
 }
 
-fn run_key() -> Option<HKEY> {
+fn run_key(user: HKEY) -> Option<HKEY> {
     unsafe {
         let mut key = HKEY::default();
         let rc = RegCreateKeyExW(
-            HKEY_CURRENT_USER,
+            user,
             RUN_KEY,
             0,
             PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
-            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            KEY_SET_VALUE,
             None,
             &mut key,
             None,
@@ -550,37 +561,78 @@ fn run_key() -> Option<HKEY> {
     }
 }
 
-pub fn autostart_enabled() -> bool {
+fn registered_autostart_path(user: HKEY) -> Option<std::path::PathBuf> {
+    let mut value = [0u16; RUN_COMMAND_MAX + 1];
+    let mut size = std::mem::size_of_val(&value) as u32;
     unsafe {
-        let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_QUERY_VALUE, &mut key).0 != 0 {
-            return false;
-        }
-        let mut size = 0u32;
-        let rc = RegQueryValueExW(key, RUN_VALUE, None, None, None, Some(&mut size));
-        let _ = RegCloseKey(key);
-        rc.0 == 0 && size > 0
+        RegGetValueW(user, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, None,
+            Some(value.as_mut_ptr().cast()), Some(&mut size)).ok().ok()?;
+    }
+    let length = value.iter().position(|&unit| unit == 0)?;
+    let command = String::from_utf16(&value[..length]).ok()?;
+    let command = command.trim();
+    let path = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?.0,
+        None => command,
+    };
+    let path = std::path::PathBuf::from(path);
+    path.is_absolute().then_some(path)
+}
+
+fn autostart_status_for(user: HKEY) -> AutostartState {
+    let Some(path) = registered_autostart_path(user) else { return AutostartState::Off };
+    let mut approval = [0u8; 12];
+    let mut size = approval.len() as u32;
+    // Windows 单独保存启动应用的启用状态。仅识别已知禁用值，交由系统设置修改。
+    let rc = unsafe {
+        RegGetValueW(user, STARTUP_APPROVED_RUN, RUN_VALUE, RRF_RT_REG_BINARY, None,
+            Some(approval.as_mut_ptr().cast()), Some(&mut size))
+    };
+    if rc.0 == 0 && size == 12 && matches!(approval[..4], [3 | 7, 0, 0, 0]) {
+        AutostartState::DisabledByWindows
+    } else if path.is_file() {
+        AutostartState::On
+    } else {
+        AutostartState::Off
     }
 }
 
+pub fn autostart_status() -> AutostartState {
+    autostart_status_for(HKEY_CURRENT_USER)
+}
+
 pub fn set_autostart(on: bool) -> Result<(), String> {
+    set_autostart_for(HKEY_CURRENT_USER, on)
+}
+
+fn set_autostart_for(user: HKEY, on: bool) -> Result<(), String> {
     unsafe {
         if on {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            if registered_autostart_path(user).as_ref() == Some(&exe) {
+                return Ok(());
+            }
             let value = format!("\"{}\"", exe.display());
             let utf16 = wide(&value);
+            if utf16.len() > RUN_COMMAND_MAX + 1 {
+                return Err(crate::tr!("程序路径过长，无法设为开机启动", "The app path is too long for Windows startup").into());
+            }
             let bytes = std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2);
-            let key = run_key().ok_or_else(|| "打不开 HKCU\\Run".to_string())?;
+            let key = run_key(user).ok_or_else(|| crate::tr!("无法打开 Windows 启动项", "Could not access Windows startup entries").to_string())?;
             let rc = RegSetValueExW(key, RUN_VALUE, 0, REG_SZ, Some(bytes));
             let _ = RegCloseKey(key);
             if rc.0 != 0 {
-                return Err(format!("写 HKCU\\Run 失败：{}", rc.0));
+                return Err(crate::tr!("无法登记 Windows 启动项（{}）", "Could not register the Windows startup entry ({})"; rc.0));
             }
         } else {
             let mut key = HKEY::default();
-            if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut key).0 == 0 {
-                let _ = RegDeleteValueW(key, RUN_VALUE);
+            let mut rc = RegOpenKeyExW(user, RUN_KEY, 0, KEY_SET_VALUE, &mut key);
+            if rc.0 == 0 {
+                rc = RegDeleteValueW(key, RUN_VALUE);
                 let _ = RegCloseKey(key);
+            }
+            if rc.0 != 0 && rc != ERROR_FILE_NOT_FOUND {
+                return Err(crate::tr!("无法移除 Windows 启动项（{}）", "Could not remove the Windows startup entry ({})"; rc.0));
             }
         }
     }
@@ -590,6 +642,71 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autostart_registry_tracks_windows_and_replaces_missing_target() {
+        use windows::Win32::System::Registry::{
+            RegDeleteTreeW, KEY_ALL_ACCESS, REG_BINARY, REG_OPTION_VOLATILE,
+        };
+
+        let name = wide(&format!("Software\\DaozaiAutostartTests-{}", std::process::id()));
+        let name = PCWSTR(name.as_ptr());
+        let create = |parent, path| {
+            let mut key = HKEY::default();
+            unsafe {
+                RegCreateKeyExW(parent, path, 0, PCWSTR::null(), REG_OPTION_VOLATILE,
+                    KEY_ALL_ACCESS, None, &mut key, None).ok().unwrap();
+            }
+            key
+        };
+        let user = create(HKEY_CURRENT_USER, name);
+        let run = create(user, RUN_KEY);
+        let approval = create(user, STARTUP_APPROVED_RUN);
+        let result = std::panic::catch_unwind(|| {
+            assert_eq!(autostart_status_for(user), AutostartState::Off);
+            set_autostart_for(user, true).unwrap();
+            assert_eq!(autostart_status_for(user), AutostartState::On);
+
+            let exe = std::env::current_exe().unwrap();
+            let old_command = wide(&format!("\"{}\"", exe.join("moved.exe").display()));
+            let old_bytes = unsafe {
+                std::slice::from_raw_parts(old_command.as_ptr().cast(), old_command.len() * 2)
+            };
+            unsafe { RegSetValueExW(run, RUN_VALUE, 0, REG_SZ, Some(old_bytes)).ok().unwrap() };
+            assert_eq!(autostart_status_for(user), AutostartState::Off);
+            set_autostart_for(user, true).unwrap();
+            assert_eq!(registered_autostart_path(user).unwrap(), exe);
+
+            let set_approval = |state| {
+                let mut data = [0u8; 12];
+                data[0] = state;
+                unsafe { RegSetValueExW(approval, RUN_VALUE, 0, REG_BINARY, Some(&data)).ok().unwrap() };
+            };
+            for disabled in [3, 7] {
+                set_approval(disabled);
+                assert_eq!(autostart_status_for(user), AutostartState::DisabledByWindows);
+                set_autostart_for(user, true).unwrap();
+                assert_eq!(autostart_status_for(user), AutostartState::DisabledByWindows);
+                set_autostart_for(user, false).unwrap();
+                assert_eq!(autostart_status_for(user), AutostartState::Off);
+                set_autostart_for(user, true).unwrap();
+                assert_eq!(autostart_status_for(user), AutostartState::DisabledByWindows);
+            }
+            set_approval(2);
+            assert_eq!(autostart_status_for(user), AutostartState::On);
+            set_autostart_for(user, false).unwrap();
+            assert_eq!(autostart_status_for(user), AutostartState::Off);
+        });
+        unsafe {
+            let _ = RegCloseKey(run);
+            let _ = RegCloseKey(approval);
+            let _ = RegCloseKey(user);
+            RegDeleteTreeW(HKEY_CURRENT_USER, name).ok().unwrap();
+        }
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+    }
 
     #[test]
     fn repeated_launch_requests_settings_or_calendar() {
@@ -603,12 +720,12 @@ mod tests {
 
     #[test]
     fn menu_order_checks_and_separator() {
-        for (state, want) in [
-            (State { pet: false, minimal: false, autostart: false }, [false, false, false]),
-            (State { pet: true, minimal: false, autostart: true }, [true, true, false]),
-            (State { pet: false, minimal: true, autostart: false }, [false, false, true]),
+        for (state, autostart, want) in [
+            (State { pet: false, minimal: false }, AutostartState::Off, [false, false, false]),
+            (State { pet: true, minimal: false }, AutostartState::On, [true, true, false]),
+            (State { pet: false, minimal: true }, AutostartState::Off, [false, false, true]),
         ] {
-            let menu = popup_menu(state).expect("创建菜单");
+            let menu = popup_menu(state, autostart).expect("创建菜单");
             let items = menu_items(menu);
             assert_eq!(items.len(), 7, "6 项 + 1 分隔线");
             assert!(items[3].2, "第 4 项是分隔线");
@@ -619,6 +736,10 @@ mod tests {
                 let _ = DestroyMenu(menu);
             }
         }
+        let menu = popup_menu(State::default(), AutostartState::DisabledByWindows).unwrap();
+        let items = menu_items(menu);
+        assert_eq!(items[0], ("开机启动（Windows 已禁用）".into(), false, false));
+        unsafe { let _ = DestroyMenu(menu); }
     }
 
     #[test]
