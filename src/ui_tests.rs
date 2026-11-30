@@ -12370,7 +12370,8 @@ fn resident_power_is_optional_sorted_and_persisted() {
     let mask = Metric::CpuPower.bit() | Metric::GpuPower.bit();
     h.app.settings.performance_metrics = mask;
     h.app.settings.performance_metric_order = vec![Metric::GpuPower, Metric::CpuPower];
-    assert!(!h.app.performance_on_bar());
+    assert!(h.app.performance_on_bar());
+    assert_eq!(h.app.live_performance_metrics(), Metric::CpuPower.bit());
     h.app.performance.latest.cpu_watts = Some(13.2);
     h.app.performance.latest.gpu_watts = Some(54.3);
     h.app.performance.latest.gpu_power_kind = Some(GpuPowerKind::Board);
@@ -12389,7 +12390,9 @@ fn resident_power_is_optional_sorted_and_persisted() {
     }).expect(value);
     assert!(x("54.3 W") < x("13.2 W"));
     h.app.performance.latest.gpu_watts = None;
+    h.app.performance.latest.cpu_watts = None;
     assert_eq!(h.app.live_performance_metrics(), Metric::CpuPower.bit());
+    assert!(h.app.performance_on_bar());
     h.app.settings.save();
     let loaded = crate::model::Settings::load();
     assert_eq!(loaded.performance_metrics, mask);
