@@ -197,6 +197,11 @@ fn raw_fallback_requires_rate_limiting_and_the_same_gitee_file() -> Result<()> {
     let raw = gitee_raw_url(&source).unwrap();
     let raw_path = "/xiaotangtoken/xiaotang-daozai-plugins/raw/master/preview/catalog.json";
     assert_eq!(raw.as_str(), format!("https://gitee.com{raw_path}"));
+    let publications = Url::parse(&format!("{base}preview/{PUBLICATIONS_FILE}?ref=master"))?;
+    assert_eq!(
+        gitee_raw_url(&publications),
+        Some(Url::parse(&format!("https://gitee.com{raw_path}.published.json"))?)
+    );
     assert!(gitee_raw_url(&Url::parse(&format!(
         "{base}stable/avatar-author.png?ref=master"
     ))?)
@@ -360,6 +365,30 @@ fn market_author_template_is_valid_and_preserves_existing_files() -> Result<()> 
 }
 
 #[test]
+fn market_publication_dates_keep_channel_history_and_cached_new_releases() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = fixture.0.join("catalog.json");
+    let entry = |id| json!({
+        "id": id, "name": id, "author": "测试", "version": "1.4.0",
+        "size": 1, "sha256": "0".repeat(64), "presentation": {"updated_on": "2026-11-29"}
+    });
+    fs::write(&path, serde_json::to_vec(&json!({
+        "format": 1, "plugins": [entry("daozai.days"), entry("example.new")]
+    }))?)?;
+    let index = |channel| Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path(channel)));
+    let stable = Catalog::restore_official(path.clone(), index("stable")?)?;
+    let preview = Catalog::restore_official(path.clone(), index("preview")?)?;
+    assert_eq!(stable.published_at("daozai.days"), Some("2026-11-25T09:18:26Z".parse()?));
+    assert_eq!(preview.published_at("daozai.days"), Some("2026-11-25T06:37:39Z".parse()?));
+    assert_eq!(stable.published_at("example.new"), None);
+
+    fs::write(publications_path(&path), br#"{"example.new":"2026-11-30T03:00:00Z"}"#)?;
+    let stable = Catalog::restore_official(path, index("stable")?)?;
+    assert_eq!(stable.published_at("example.new"), Some("2026-11-30T03:00:00Z".parse()?));
+    Ok(())
+}
+
+#[test]
 fn market_author_packages_and_submits_immutable_versions() -> Result<()> {
     let fixture = Fixture::new()?;
     let catalog_path = fixture.0.join("catalog.json");
@@ -367,10 +396,14 @@ fn market_author_packages_and_submits_immutable_versions() -> Result<()> {
     pack(&fixture.project("1.2.9")?, &first)?;
     assert!(pack(&fixture.project("1.2.9")?, &first).is_err());
     let submitted_on = chrono::Local::now().date_naive();
+    let submitted_after = chrono::Utc::now();
     submit(&first, &catalog_path)?;
 
     let catalog = Catalog::open(&catalog_path)?;
     let original = &catalog.entries[0];
+    let publication_path = fixture.0.join("catalog.json.published.json");
+    let publication_bytes = fs::read(&publication_path)?;
+    assert!((submitted_after..=chrono::Utc::now()).contains(&catalog.published_at(&original.id).unwrap()));
     let first_presentation = original.presentation.as_ref().expect("提交应记录更新日期");
     let first_date = first_presentation.updated_on.as_deref().expect("更新日期缺失");
     let date = chrono::NaiveDate::parse_from_str(first_date, "%Y-%m-%d")?;
@@ -416,6 +449,7 @@ fn market_author_packages_and_submits_immutable_versions() -> Result<()> {
         "1.2.10"
     );
     assert_eq!(fs::read(&original_path)?, original_bytes);
+    assert_eq!(fs::read(&publication_path)?, publication_bytes);
     assert!(submit(&first, &catalog_path).is_err());
 
     let entry = &catalog.entries[0];

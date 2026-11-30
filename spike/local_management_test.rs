@@ -1428,8 +1428,12 @@ fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result
         ("example.tasks", "待办样例", "tasks"),
         ("example.quota", "额度样例", "quota"),
         ("example.wireless", "无线样例", "wireless"),
-    ]
-    .into_iter()
+    ];
+    let publications = entries.iter().enumerate().map(|(index, (id, _, _))| {
+        (*id, format!("2026-11-{:02}T00:00:00Z", index + 1))
+    }).collect::<std::collections::BTreeMap<_, _>>();
+    fs::write(dir.join("catalog.json.published.json"), serde_json::to_vec(&publications)?)?;
+    let entries = entries.into_iter()
     .enumerate()
     .map(|(index, (id, name, owner))| {
         serde_json::json!({
@@ -1481,7 +1485,7 @@ fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result
     for label in ["全部 7", "日常工具 3", "行情资讯 0", "AI 额度 1", "外观与交互 2", "设备适配 1"] {
         assert!(bounds(&output, label).top() > channel_bottom, "{label} 与频道工具行重叠");
     }
-    for label in ["搜索插件名称、作者或用途", "最近更新", "卡片", "列表", "连续滚动", "分页"] {
+    for label in ["搜索插件名称、作者或用途", "发布时间", "卡片", "列表", "连续滚动", "分页"] {
         bounds(&output, label);
     }
 
