@@ -1271,14 +1271,12 @@ impl App {
             };
             (label, temperature(r.cpu_temp), temperature_color(r.cpu_temp))
         });
-        let power_row = r.cpu_watts.map(|w| (crate::tr!("封装功耗", "Package power"), format!("{w:.1} W"), INK));
-        self.hero_rows(c, temperature_row.into_iter().chain(power_row).chain([
+        let power_row = (crate::tr!("封装功耗", "Package power"), resident_value(Metric::CpuPower, r), INK);
+        self.hero_rows(c, temperature_row.into_iter().chain(std::iter::once(power_row)).chain([
             (crate::tr!("频率", "Clock"), r.cpu_mhz.map_or_else(|| "—".into(), |m| format!("{:.2} GHz", m / 1000.)), INK),
             (crate::tr!("用户态", "User"), percent(user), INK),
             (crate::tr!("内核态", "Kernel"), percent(r.cpu_kernel), INK),
-        ]).chain(r.cpu_watts.is_none().then(||
-            (crate::tr!("一分钟峰值", "Peak (1 min)"), percent(self.peak(|s| s.cpu, 60.)), INK)
-        )));
+        ]));
 
         let user_peak = self.peak(|s| s.cpu, 60.).map(|p| crate::tr!("峰值 {p:.0}%", "Peak {p:.0}%";)).unwrap_or_default();
         self.section(c, VIZ_Y - 7., crate::tr!("最近一分钟", "Last minute"), &user_peak, FAINT);
