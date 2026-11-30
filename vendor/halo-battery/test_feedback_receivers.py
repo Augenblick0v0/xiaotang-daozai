@@ -82,6 +82,89 @@ class FeedbackReceiversTests(unittest.TestCase):
         with patch.object(readers, "hid", hid):
             return provider().poll()
 
+    def test_wh80_uses_active_profile_and_keeps_charging_unknown(self):
+        reader = readers.NuphyWh80Provider
+        # 按 FerrisPulse 的字段布局构造 2 号配置与 57% 回包，覆盖 Windows 移除零 Report ID。
+        mode = report("AA 04 00 00 00 00 00 00 02", 64)
+        battery = report("AA 05 00 00 00 00 00 00 B9", 64)
+        device = FakeDevice((65, 65, 0), [mode, battery])
+        control = {"usage_page": 1, "usage": 0}
+        status, = self.poll(reader, device, row(reader, **control))
+        self.assertEqual((status.level, status.charging_known), (57, False))
+        self.assertEqual(device.writes, [
+            ("output", report("00 55 04 00 10 10 00 00 00", 65)),
+            ("output", report("00 55 05 00 A1 01 A0 00 00", 65)),
+        ])
+        wired = FakeDevice((65, 65, 0), [mode, battery])
+        self.assertEqual(self.poll(reader, wired, row(reader, product_id=0xA011, **control)), [])
+        self.assertEqual(wired.writes, [])
+        alternate = FakeDevice((65, 65, 0), [mode, battery])
+        self.assertEqual(self.poll(reader, alternate, row(reader, usage_page=0xFF70, usage=0x71)), [])
+        self.assertEqual(alternate.writes, [])
+        echo = FakeDevice((65, 65, 0), [report("55 04 00 10 10", 64)])
+        self.assertEqual(self.poll(reader, echo, row(reader, **control)), [])
+        self.assertEqual(len(echo.writes), 1)
+
+    def test_k7_v2_ultra_plus_reuses_mhub_0900_with_exact_descriptor(self):
+        reader = readers.MchoseK7V2UltraPlusProvider
+        payload = bytes.fromhex("37 38 26 40") + bytes(7) + bytes((1, 78))
+        packet = bytes.fromhex("4D 01 01 0D 00 09 00 00") + payload
+        checksum = 0
+        for value in packet[2:]:
+            checksum ^= value
+        valid = (packet + bytes((checksum,))).ljust(64, b"\0")
+        device = FakeDevice((64, 64, 0), [valid])
+        status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging, status.kind), (78, True, "keyboard"))
+        self.assertEqual(device.writes, [("output", report("4D 01 01 00 00 09 00 00 08", 64))])
+        unverified = FakeDevice((64, 64, 0), [valid])
+        self.assertEqual(self.poll(reader, unverified, row(reader, mchose_k7_1014_verified=False)), [])
+        self.assertEqual(unverified.writes, [])
+
+    def test_sonix_ak980_and_ganss_use_distinct_wireless_identities(self):
+        cases = (
+            (readers.AjazzAk980V2Provider, "AJAZZ AK980 V2 2.4G"),
+            (readers.GanssGs3104tProProvider, "GS3104T-PRO 2.4G"),
+        )
+        for reader, product in cases:
+            with self.subTest(product=product):
+                device = FakeDevice((33, 33, 0), [report("20 01 00 64", 32)])
+                status, = self.poll(reader, device, row(reader, product_string=product))
+                self.assertEqual((status.level, status.kind, status.charging_known), (100, "keyboard", False))
+                request = report("00 20 01", 32) + b"\x21"
+                self.assertEqual(device.writes, [("output", request)])
+                wrong = FakeDevice((33, 33, 0))
+                self.assertEqual(self.poll(reader, wrong, row(reader, product_string="2.4G Dongle")), [])
+                self.assertEqual(wrong.writes, [])
+
+    def test_vgn_turbo_plus_reads_only_the_kc2_status_report(self):
+        for reader in (readers.VgnDragonfly3TurboPlusProvider, readers.VgnF1V5TurboPlusProvider):
+            with self.subTest(receiver=reader.receiver):
+                # #856 公布的 KC2 状态回包，Turbo+ 的端点须先通过描述符检查。
+                reply = bytes.fromhex("b40600222262900178054006080700199106040a3f10a400000000bb0000010404040404040404040410a4010001020304050705ff0197010000060000db0100")
+                device = FakeDevice((64, 64, 0), [reply])
+                status, = self.poll(reader, device, row(reader))
+                self.assertEqual((status.level, status.charging_known), (63, False))
+                self.assertEqual(device.writes, [("output", report("B3 06", 64))])
+                rejected = FakeDevice((64, 64, 0), [reply])
+                self.assertEqual(self.poll(reader, rejected, row(reader, vgn_turbo_plus_kc2_verified=False)), [])
+                self.assertEqual(rejected.writes, [])
+
+    def test_vgn_f2_turbo_plus_uses_its_own_online_and_battery_commands(self):
+        reader = readers.VgnF2TurboPlusProvider
+        online = report("08 03 00 00 00 04 01", 17)
+        battery = report("08 04 00 00 00 04 45 01 0F A0", 17)
+        device = FakeDevice((17, 17, 0), [online, battery])
+        status, = self.poll(reader, device, row(reader))
+        self.assertEqual((status.level, status.charging, status.charging_known), (69, True, True))
+        self.assertEqual(device.writes, [
+            ("output", report("08 03", 16) + b"\x4A"),
+            ("output", report("08 04", 16) + b"\x49"),
+        ])
+        offline = FakeDevice((17, 17, 0), [report("08 03 00 00 00 04", 17)])
+        self.assertEqual(self.poll(reader, offline, row(reader)), [])
+        self.assertEqual(offline.writes, device.writes[:1])
+
     def test_l8_tlv_uses_paired_mouse_identity_and_skips_unsolicited_packets(self):
         # 原始反馈提供记录结构和 100% 读数，用可核对的结构组合回放。
         reply = report("A1 02 04 01 00 38 02 11 43 00 9B 36 02 13 41 42 43 00 02 25 64 02 26 01", 64)
