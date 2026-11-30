@@ -151,7 +151,7 @@ class WindowsHid:
                 usage = caps.UsagePage, caps.Usage
                 io_lengths = caps.InputReportByteLength, caps.OutputReportByteLength
                 nuphy_wh80_verified = (
-                    vid_pid == (0x19F5, 0x8F01) and interface == 1 and usage[0] >= 0xFF00
+                    vid_pid == (0x19F5, 0x8F01) and interface == 1 and usage == (0x0001, 0x0000)
                     and io_lengths == (65, 65) and _report_pair_verified(dll, preparsed, 0, 65)
                 )
                 mchose_k7_1014_verified = (

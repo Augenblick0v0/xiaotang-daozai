@@ -88,17 +88,21 @@ class FeedbackReceiversTests(unittest.TestCase):
         mode = report("AA 04 00 00 00 00 00 00 02", 64)
         battery = report("AA 05 00 00 00 00 00 00 B9", 64)
         device = FakeDevice((65, 65, 0), [mode, battery])
-        status, = self.poll(reader, device, row(reader, usage_page=0xFF00))
+        control = {"usage_page": 1, "usage": 0}
+        status, = self.poll(reader, device, row(reader, **control))
         self.assertEqual((status.level, status.charging_known), (57, False))
         self.assertEqual(device.writes, [
             ("output", report("00 55 04 00 10 10 00 00 00", 65)),
             ("output", report("00 55 05 00 A1 01 A0 00 00", 65)),
         ])
         wired = FakeDevice((65, 65, 0), [mode, battery])
-        self.assertEqual(self.poll(reader, wired, row(reader, product_id=0xA011, usage_page=0xFF00)), [])
+        self.assertEqual(self.poll(reader, wired, row(reader, product_id=0xA011, **control)), [])
         self.assertEqual(wired.writes, [])
+        alternate = FakeDevice((65, 65, 0), [mode, battery])
+        self.assertEqual(self.poll(reader, alternate, row(reader, usage_page=0xFF70, usage=0x71)), [])
+        self.assertEqual(alternate.writes, [])
         echo = FakeDevice((65, 65, 0), [report("55 04 00 10 10", 64)])
-        self.assertEqual(self.poll(reader, echo, row(reader, usage_page=0xFF00)), [])
+        self.assertEqual(self.poll(reader, echo, row(reader, **control)), [])
         self.assertEqual(len(echo.writes), 1)
 
     def test_k7_v2_ultra_plus_reuses_mhub_0900_with_exact_descriptor(self):

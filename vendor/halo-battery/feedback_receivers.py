@@ -617,10 +617,13 @@ class AulaF87ProV2DProvider(_VerifiedReceiverProvider):
 class NuphyWh80Provider(_VerifiedReceiverProvider):
     # FerrisPulse 的 WH80 路径先读当前配置，再从该配置的偏移读取电量。
     # https://github.com/Ferris-echo/FerrisPulse/blob/main/src/Hardware/NuphyDeviceHelper.cs
+    # 接收器 V105 固件的接口 1 为 0001:0000，无编号的 64 字节载荷。
+    # https://github.com/LOVECHEN/nuphy-firmware/releases/tag/official-wh80-dongle
     name = "nuphy_wh80"
     device_name = "NuPhy WH80"
     kind = "keyboard"
     receiver = 0x19F5, 0x8F01
+    usage = 0x0001, 0x0000
     interfaces = (1,)
     report_lengths = 65, 65, None
     report_proof = "nuphy_wh80_verified"
