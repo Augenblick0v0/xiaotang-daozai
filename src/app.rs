@@ -2450,13 +2450,15 @@ impl App {
         self.resident_power=(env.battery,env.charging);
         let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),self.media.is_music()&&!bell,self.pomo.running,bell,self.pet_enabled(),self.weather_pill().is_some());
         let performance_bar=self.performance_on_bar();
+        let performance_requested=self.performance_bar_enabled() && self.settings.performance_bar==crate::performance::BarStyle::Custom;
         let performance_visible=!env.fullscreen_hidden && !env.screen_locked &&
-            (if self.open {self.page==PERFORMANCE_PAGE} else {performance_bar && self.notice.is_none() && !self.island_lyrics_active()});
+            (if self.open {self.page==PERFORMANCE_PAGE} else {(performance_bar || performance_requested) && self.notice.is_none() && !self.island_lyrics_active()});
         let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE;
-        self.performance.tick(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,self.settings.performance_temperature,&ctx);
+        let resident_power=if performance_requested && performance_visible && !self.open { self.settings.performance_visible_metrics() & crate::performance::Metric::POWER_MASK } else {0};
+        self.performance.tick_requested(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,self.settings.performance_temperature,resident_power,&ctx);
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
-        if performance_bar {layout.add_performance(self.settings.performance_bar.width(self.settings.performance_visible_metrics(),&self.settings.performance_metric_order));}
+        if self.performance_on_bar() {layout.add_performance(self.settings.performance_bar.width(self.live_performance_metrics(),&self.settings.performance_metric_order));}
         for (position,extra) in self.quota_balance_layout(&ctx){layout.balance_tail(position,extra);}
         let resident_day=if self.settings.resident_date==model::ResidentDate::Off {None}else{
             chrono::NaiveDate::parse_from_str(&env.today,"%Y-%m-%d").ok()

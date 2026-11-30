@@ -11663,7 +11663,7 @@ fn wide_resident_island_stays_inside_the_window_region_while_morphing() {
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=BarStyle::Custom;
     h.app.settings.performance_temperature=true;
-    h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
+    h.app.settings.performance_metrics=Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|bits,m|bits|m.bit());
     for _ in 0..30 {h.frame(vec![]);}
     assert!(h.app.resident.target.width>PW+20.0,"常驻条要比展开面板宽：{}",h.app.resident.target.width);
     let mut widest=0.0_f32;
@@ -11687,7 +11687,7 @@ fn long_island_hover_keeps_open_at_the_original_edge() {
         h.app.set_page_visible(PERFORMANCE_PAGE,true);
         h.app.settings.performance_bar=BarStyle::Custom;
         h.app.settings.performance_temperature=true;
-        h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
+        h.app.settings.performance_metrics=Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|bits,m|bits|m.bit());
         let frame=|h:&mut H,cursor| {
             if dock.is_side() { side_frame(h,cursor).hit }
             else { h.cursor=cursor; h.frame(vec![]); h.hit }
@@ -11820,7 +11820,7 @@ fn performance_gallery() {
     h.app.performance.view=Some(View::Overview);
     shoot_feature(&mut h,&mut raster,&dir,"overview-hover",40,Some(H::local(80.,90.)),&today);
     h.app.performance.view=None;
-    let all_metrics=Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());
+    let all_metrics=Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|bits,m|bits|m.bit());
     h.app.settings.performance_metrics=all_metrics;
     h.app.settings.performance_metric_order=vec![Metric::Cpu,Metric::Ram,Metric::Download,Metric::Vram,Metric::GpuTemp,Metric::Gpu,Metric::CpuTemp,Metric::Read,Metric::Upload,Metric::Write];
     for style in BarStyle::ALL {
@@ -11876,7 +11876,7 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
         (vec![Metric::Write], false, 66., 23.),
         (vec![Metric::Ram, Metric::Upload, Metric::Write], false, 184., 69.),
         (vec![Metric::GpuTemp, Metric::Upload, Metric::Download, Metric::Read, Metric::Write], false, 200., 69.),
-        (Metric::ALL.to_vec(), false, 320., 184.),
+        (Metric::ALL.into_iter().filter(|m| m.bit() & Metric::POWER_MASK == 0).collect(), false, 320., 184.),
         (vec![Metric::Download, Metric::Upload, Metric::CpuTemp], true, 134., 46.),
         (vec![Metric::Upload, Metric::Ram, Metric::Download, Metric::Write, Metric::Cpu], true, 184., 115.),
         (vec![Metric::CpuTemp, Metric::Upload, Metric::Cpu, Metric::Read, Metric::GpuTemp, Metric::Download,
@@ -11913,7 +11913,7 @@ fn performance_custom_mixed_rates_fill_both_rows_in_preview_and_top_bar() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.settings.performance_bar=BarStyle::Custom;
-    h.app.settings.performance_metrics=Metric::ALL.iter().fold(0,|mask,m|mask | m.bit());
+    h.app.settings.performance_metrics=Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|mask,m|mask | m.bit());
     h.app.settings.performance_metric_order=vec![
         Metric::Cpu,Metric::Ram,Metric::Download,Metric::Vram,Metric::GpuTemp,
         Metric::Gpu,Metric::CpuTemp,Metric::Read,Metric::Upload,Metric::Write,
@@ -12316,7 +12316,7 @@ fn performance_morph_film() {
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=match std::env::var("DAOZAI_FILM_BAR").as_deref() {
         Ok("pulse")=>crate::performance::BarStyle::Pulse,
-        Ok("custom")=>{h.app.settings.performance_metrics=crate::performance::Metric::ALL.iter().fold(0,|bits,m|bits|m.bit());crate::performance::BarStyle::Custom},
+        Ok("custom")=>{h.app.settings.performance_metrics=crate::performance::Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|bits,m|bits|m.bit());crate::performance::BarStyle::Custom},
         _=>crate::performance::BarStyle::Dashboard,
     };
     h.app.page=crate::app::PERFORMANCE_PAGE;
@@ -12357,3 +12357,40 @@ fn performance_morph_film() {
 #[cfg(all(windows, feature = "sdk-js"))]
 #[path = "plugin_status_ui_tests.rs"]
 mod plugin_status_ui_tests;
+
+
+#[test]
+fn resident_power_is_optional_sorted_and_persisted() {
+    use crate::performance::{BarStyle, GpuPowerKind, Metric};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.show_performance = true;
+    h.app.settings.performance_bar = BarStyle::Custom;
+    let mask = Metric::CpuPower.bit() | Metric::GpuPower.bit();
+    h.app.settings.performance_metrics = mask;
+    h.app.settings.performance_metric_order = vec![Metric::GpuPower, Metric::CpuPower];
+    assert!(!h.app.performance_on_bar());
+    h.app.performance.latest.cpu_watts = Some(13.2);
+    h.app.performance.latest.gpu_watts = Some(54.3);
+    h.app.performance.latest.gpu_power_kind = Some(GpuPowerKind::Board);
+    assert!(h.app.performance_on_bar());
+    let raw = egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(440.,80.))),..Default::default()};
+    let out = h.ctx.run(raw, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let origin = egui::pos2(30., 20.);
+            let clip = Rect::from_min_size(origin, egui::vec2(380., 30.));
+            h.app.paint_performance_bar(&crate::paint::Card::new(ui, origin, clip), 190.);
+        });
+    });
+    let x = |value: &str| out.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(t) if t.galley.text() == value => Some(t.pos.x),
+        _ => None,
+    }).expect(value);
+    assert!(x("54.3 W") < x("13.2 W"));
+    h.app.performance.latest.gpu_watts = None;
+    assert_eq!(h.app.live_performance_metrics(), Metric::CpuPower.bit());
+    h.app.settings.save();
+    let loaded = crate::model::Settings::load();
+    assert_eq!(loaded.performance_metrics, mask);
+    assert_eq!(loaded.performance_metric_order, vec![Metric::GpuPower, Metric::CpuPower]);
+}

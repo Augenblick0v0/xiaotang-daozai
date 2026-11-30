@@ -536,7 +536,7 @@ impl Settings {
                 "show_weather" => s.show_weather = v != "0",
                 "show_performance" => s.show_performance = v != "0",
                 "performance_bar" => s.performance_bar = crate::performance::BarStyle::parse(&v),
-                "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics) & 0x3ff,
+                "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics) & 0x0fff,
                 "performance_temperature" => performance_temperature = Some(v == "1"),
                 "performance_metric_order" => {
                     use crate::performance::Metric;
