@@ -92,7 +92,7 @@ struct Shell {
     #[cfg(windows)]
     tray: Option<daozai::tray::Tray>,
     #[cfg(windows)]
-    autostart: bool,
+    autostart: (daozai::model::AutostartState, PollClock),
     /// v0.5.4：蓝牙音频设备（后台线程推送）与音量回声的静默窗口。
     #[cfg(windows)]
     bt_rx: Option<daozai::bt::Service>,
@@ -291,12 +291,9 @@ impl Shell {
         let media_enabled=smtc::spawn_poller(media.clone(),cc.egui_ctx.clone());
         media_enabled.store(app.settings.visible_pages[0],std::sync::atomic::Ordering::Relaxed);
         #[cfg(windows)]
-        let autostart = daozai::tray::autostart_enabled();
-        #[cfg(windows)]
         let tray = if profiling_island(){None}else{app.start_tray(daozai::tray::State {
             pet: app.settings.pet,
             minimal: app.settings.minimal,
-            autostart,
         })};
         diagnostics::startup("初始化通知监听");
         #[cfg(windows)]
@@ -423,7 +420,7 @@ impl Shell {
             #[cfg(windows)]
             tray,
             #[cfg(windows)]
-            autostart,
+            autostart: Default::default(),
             #[cfg(windows)]
             bt_rx: None,
             bt: Vec::new(),
@@ -457,21 +454,37 @@ impl Shell {
                     self.app.set_minimal(!self.app.settings.minimal);
                     self.app.say(if self.app.settings.minimal { daozai::tr!("极简刘海已打开", "Minimal notch enabled") } else { daozai::tr!("极简刘海已关闭", "Minimal notch disabled") });
                 }
-                Event::ToggleAutostart => {
-                    let want = !self.autostart;
-                    match tray::set_autostart(want) {
-                        Ok(()) => {
-                            self.autostart = want;
-                            self.app.say(if want { daozai::tr!("已设为开机启动", "Starts with Windows") } else { daozai::tr!("已取消开机启动", "Launch at startup disabled") });
-                        }
-                        Err(e) => self.app.say(e),
-                    }
-                }
+                Event::SetAutostart(on) => self.set_autostart(on),
             }
         }
         if let Some(t) = &self.tray {
-            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal, autostart: self.autostart });
+            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal });
         }
+    }
+
+    #[cfg(windows)]
+    fn set_autostart(&mut self, on: bool) {
+        use daozai::model::AutostartState;
+        let result = daozai::tray::set_autostart(on);
+        let status = daozai::tray::autostart_status();
+        self.autostart = (status, PollClock::now());
+        if let Err(error) = result {
+            self.app.say(error);
+            return;
+        }
+        let message = match (on, status) {
+            (true, AutostartState::DisabledByWindows) => {
+                if open_path(std::path::Path::new("ms-settings:startupapps")).is_ok() {
+                    daozai::tr!("请在 Windows「启动应用」中启用岛仔", "Enable Daozai in Windows Startup apps")
+                } else {
+                    daozai::tr!("请在任务管理器的「启动应用」中启用岛仔", "Enable Daozai in Task Manager's Startup apps")
+                }
+            }
+            (true, AutostartState::On) => daozai::tr!("已设为开机启动", "Starts with Windows"),
+            (false, AutostartState::Off) => daozai::tr!("已取消开机启动", "Launch at startup disabled"),
+            _ => daozai::tr!("无法确认开机启动状态", "Could not verify startup status"),
+        };
+        self.app.say(message);
     }
 
     #[cfg(windows)]
@@ -1209,8 +1222,9 @@ impl eframe::App for Shell {
                     }else{self.app.say(daozai::tr!("请稍后再刷新", "Try refreshing again shortly"));}
                 },
                 Cmd::QuotaConnected=>{self.quota_sig=None;},
-                Cmd::ToggleAutostart=>{
-                    #[cfg(windows)] {let want=!self.autostart;match daozai::tray::set_autostart(want){Ok(())=>self.autostart=want,Err(e)=>self.app.say(e)}}
+                Cmd::SetAutostart(on)=>{
+                    #[cfg(windows)] self.set_autostart(on);
+                    #[cfg(not(windows))] let _=on;
                 },
                 Cmd::SetVolume(v)=>{
                     #[cfg(windows)] daozai::system::set_volume(v);
@@ -1258,8 +1272,19 @@ impl eframe::App for Shell {
         }
 
 
-        #[cfg(windows)] let autostart = self.autostart;
-        #[cfg(not(windows))] let autostart = false;
+        #[cfg(windows)]
+        let autostart = {
+            if self.app.settings_open {
+                if self.autostart.1.ready(Duration::from_secs(1)) {
+                    self.autostart = (daozai::tray::autostart_status(), PollClock::now());
+                }
+                ctx.request_repaint_after(Duration::from_secs(1));
+            } else {
+                self.autostart.1 = PollClock::default();
+            }
+            self.autostart.0
+        };
+        #[cfg(not(windows))] let autostart = daozai::model::AutostartState::Off;
         let settings_start=Instant::now();
         self.app.settings_ui(ctx, autostart);
         let settings_cost=settings_start.elapsed();
