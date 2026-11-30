@@ -12,6 +12,31 @@ use eframe::egui;
 use std::collections::{BTreeSet, VecDeque};
 use url::{Host, Url};
 
+// This surface is constrained by the painted island (including bottom/side placement),
+// never by the transparent native viewport.
+fn draw_island_prompt<R>(card: &Card, id: &str, contents: impl FnOnce(&mut egui::Ui, f32) -> R) -> Option<R> {
+    let clip = card.painter.clip_rect();
+    if clip.width() < 170.0 || clip.height() < 126.0 {
+        return None;
+    }
+    let min = card.to_local(clip.min);
+    let max = card.to_local(clip.max);
+    card.fill(min.x, min.y, max.x - min.x, max.y - min.y, 12.0, egui::Color32::from_black_alpha(180));
+    let size = egui::vec2((clip.width() - 20.0).min(310.0), (clip.height() - 16.0).min(189.0));
+    let bounds = egui::Rect::from_center_size(clip.center(), size);
+    Some(egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .fixed_pos(bounds.min)
+        .constrain_to(bounds)
+        .show(card.ui.ctx(), |ui| {
+            ui.set_clip_rect(bounds);
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(bounds.width() - 22.0);
+                contents(ui, bounds.height())
+            }).inner
+        }).inner)
+}
+
 fn apply_multiline_draft(status: &mut PluginStatus, form: &Values) {
     for field in status.fields.iter_mut().filter(|field| field.multiline) {
         if let Some(value) = form.get(&field.key) {
@@ -57,11 +82,17 @@ impl FocusFinished {
 pub(super) enum Call {
     Refresh,
     Action { id: String, form: Values },
+    Interaction { id: String, form: Values, outcome: InteractionOutcome },
     Event(FocusFinished),
     HostEvent(EventName, Value),
 }
 
 impl Call {
+    #[cfg(windows)]
+    pub(super) fn can_request_host_launch(&self) -> bool {
+        matches!(self, Self::Action { .. })
+    }
+
     pub(super) fn host_event_id(&self, name: EventName) -> Option<&str> {
         match self {
             Self::HostEvent(event, payload) if *event == name => payload["id"].as_str(),
@@ -74,6 +105,10 @@ impl Call {
             Self::Refresh => "JSON.stringify(refresh(__input))",
             Self::Action { id, form } => {
                 input["action"] = json!({ "id": id, "form": form });
+                "JSON.stringify(action(__input))"
+            }
+            Self::Interaction { id, form, outcome } => {
+                input["action"] = json!({ "id": id, "form": form, "interaction": outcome });
                 "JSON.stringify(action(__input))"
             }
             Self::Event(event) => {
@@ -132,16 +167,36 @@ impl NoticeHistory {
     }
 }
 
+#[derive(Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum InteractionOutcome {
+    Confirm { button: String },
+    Cancel,
+    Timeout,
+}
+
+struct PluginPrompt {
+    plugin_id: String,
+    revision: u64,
+    action: String,
+    form: Values,
+    card: crate::plugin_status::StatusInteraction,
+    opened_at_ui_time: f64,
+    created: std::time::Instant,
+}
+
 struct BrowserLinkRequest {
     plugin_id: String,
     revision: u64,
     url: Url,
+    opened_at_ui_time: f64,
     created: std::time::Instant,
 }
 
 #[derive(Default)]
 pub(super) struct InteractionState {
     browser_link: Option<BrowserLinkRequest>,
+    prompt: Option<PluginPrompt>,
     pub(super) revision: u64,
     pub(super) forms: BTreeMap<String, Values>,
     pub(super) notices: BTreeMap<String, ScriptNotice>,
@@ -150,6 +205,11 @@ pub(super) struct InteractionState {
 }
 
 impl InteractionState {
+    pub(super) fn holds_page(&self, id: &str) -> bool {
+        self.browser_link.as_ref().is_some_and(|request| request.plugin_id == id)
+            || self.prompt.as_ref().is_some_and(|prompt| prompt.plugin_id == id)
+    }
+
     pub(super) fn has_call(&self, id: &str) -> bool {
         self.calls.contains_key(id)
     }
@@ -401,6 +461,7 @@ impl LocalPlugins {
     }
 
     pub(crate) fn status_height(&self, id: &str) -> f32 {
+        let minimum: f32 = if self.interactions.holds_page(id) { 185.0 } else { 0.0 };
         let layout = self.status_layout(id);
         let status = self.status_page(id).and_then(|(_, status, _)| status);
         let draft = status
@@ -419,12 +480,12 @@ impl LocalPlugins {
                 .get(id)
                 .and_then(|record| record.package.as_ref())
                 .is_some_and(|package| package.manifest.has_capability("action"));
-        plugin_status_ui::status_page_height(layout, status)
+        minimum.max(plugin_status_ui::status_page_height(layout, status)
             + if default_controls {
                 plugin_status_ui::DEFAULT_FORM_HEIGHT + status.map_or(0.0, plugin_status_ui::extra_fields_height)
             } else {
                 0.0
-            }
+            })
     }
 
     pub(crate) fn draw_status_controls(
@@ -434,6 +495,14 @@ impl LocalPlugins {
         backdrop: plugin_status_ui::StatusBackdrop,
         privacy_blocked: bool,
     ) -> InteractionResponse {
+        if c.live && self.interactions.prompt.is_some() {
+            self.draw_plugin_prompt(c, id, privacy_blocked);
+            return InteractionResponse::default();
+        }
+        if c.live && self.interactions.browser_link.is_some() {
+            self.draw_browser_link_confirmation(c, id, privacy_blocked);
+            return InteractionResponse::default();
+        }
         let Some((_, status, health)) = self.status_page(id) else {
             return InteractionResponse::default();
         };
@@ -501,14 +570,11 @@ impl LocalPlugins {
         response.canvas_animating = live.animating;
         response.canvas_scroll = live.scroll_area;
         response.canvas_repaint = live.repaint_after;
-        if c.live {
+        if c.live && !privacy_blocked {
             let ctx = c.ui.ctx();
-            let waiting = self.interactions.browser_link.is_some();
-            self.draw_browser_link_confirmation(ctx, id, revision, privacy_blocked);
-            if !waiting {
-                if let Some(action) = action.or_else(|| live.hit.map(ClickTarget::Canvas)) {
-                    self.submit_action(ctx, id, revision, action);
-                }
+            if let Some(action) = action.or_else(|| live.hit.map(ClickTarget::Canvas)) {
+                self.submit_action(ctx, id, revision, action);
+                response.gained_focus |= self.island_prompt_pending();
             }
         }
         response
@@ -518,37 +584,116 @@ impl LocalPlugins {
         self.interactions.browser_link = None;
     }
 
-    fn draw_browser_link_confirmation(
-        &mut self, ctx: &egui::Context, id: &str, revision: u64, privacy_blocked: bool,
-    ) {
-        let Some(request) = self.interactions.browser_link.as_ref() else { return };
-        if privacy_blocked || request.plugin_id != id || request.revision != revision
-            || request.created.elapsed() >= std::time::Duration::from_secs(30)
+    pub(crate) fn island_prompt_pending(&self) -> bool {
+        self.interactions.browser_link.is_some() || self.interactions.prompt.is_some()
+    }
+
+    pub(crate) fn expire_island_prompts(&mut self) {
+        let expired = |created: std::time::Instant| created.elapsed() >= std::time::Duration::from_secs(30);
+        if self.interactions.browser_link.as_ref().is_some_and(|request| expired(request.created)) {
+            self.cancel_browser_link();
+        }
+        if self.interactions.prompt.as_ref().is_some_and(|prompt| expired(prompt.created)) {
+            self.finish_plugin_prompt(InteractionOutcome::Timeout);
+        }
+    }
+
+    pub(crate) fn clear_island_prompts(&mut self) {
+        self.cancel_browser_link();
+        self.interactions.prompt = None;
+    }
+
+    fn finish_plugin_prompt(&mut self, outcome: InteractionOutcome) {
+        let Some(prompt) = self.interactions.prompt.take() else { return };
+        if !matches!(self.status.get(&prompt.plugin_id), Some(Ok((current, _))) if *current == prompt.revision)
+            || !matches!(self.status_page(&prompt.plugin_id), Some((_, Some(_), StatusHealth::Ready)))
         {
-            self.interactions.browser_link = None;
             return;
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs(30).saturating_sub(request.created.elapsed()));
+        self.interactions.calls.entry(prompt.plugin_id).or_default()
+            .push_back(Call::Interaction { id: prompt.action, form: prompt.form, outcome });
+    }
+
+    fn draw_plugin_prompt(&mut self, card: &Card, id: &str, privacy_blocked: bool) {
+        let Some(prompt) = self.interactions.prompt.as_ref() else { return };
+        let ctx = card.ui.ctx();
+        if privacy_blocked || prompt.plugin_id != id
+            || !matches!(self.status.get(id), Some(Ok((current, _))) if *current == prompt.revision)
+            || !matches!(self.status_page(id), Some((_, Some(_), StatusHealth::Ready)))
+        {
+            self.interactions.prompt = None;
+            return;
+        }
+        let remaining = std::time::Duration::from_secs(30).saturating_sub(prompt.created.elapsed());
+        if remaining.is_zero() {
+            self.finish_plugin_prompt(InteractionOutcome::Timeout);
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.finish_plugin_prompt(InteractionOutcome::Cancel);
+            return;
+        }
+        ctx.request_repaint_after(remaining);
+        let can_choose = ctx.input(|input| input.time > prompt.opened_at_ui_time);
+        let outcome = draw_island_prompt(card, "plugin-island-interaction", |ui, height| {
+            ui.strong(crate::tr!("插件交互 · 不授予权限", "Plugin interaction · no permissions granted"));
+            egui::ScrollArea::vertical().max_height((height - 106.0).clamp(18.0, 72.0)).show(ui, |ui| {
+                ui.label(id);
+                ui.label(&prompt.card.title);
+                ui.label(&prompt.card.body);
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(can_choose, egui::Button::new(crate::tr!("取消", "Cancel"))).clicked() {
+                    return Some(InteractionOutcome::Cancel);
+                }
+                for button in &prompt.card.buttons {
+                    if ui.add_enabled(can_choose, egui::Button::new(&button.label)).clicked() {
+                        return Some(InteractionOutcome::Confirm { button: button.id.clone() });
+                    }
+                }
+                None
+            }).inner
+        }).flatten();
+        if let Some(outcome) = outcome {
+            self.finish_plugin_prompt(outcome);
+        }
+    }
+
+    fn draw_browser_link_confirmation(
+        &mut self, card: &Card, id: &str, privacy_blocked: bool,
+    ) {
+        let Some(request) = self.interactions.browser_link.as_ref() else { return };
+        let ctx = card.ui.ctx();
+        let revision = request.revision;
+        let remaining = std::time::Duration::from_secs(30).saturating_sub(request.created.elapsed());
+        if privacy_blocked || request.plugin_id != id || remaining.is_zero()
+            || !matches!(self.status.get(id), Some(Ok((current, _))) if *current == revision)
+            || !matches!(self.status_page(id), Some((_, Some(_), StatusHealth::Ready)))
+            || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.cancel_browser_link();
+            return;
+        }
+        ctx.request_repaint_after(remaining);
         let plugin = &self.records[id].package.as_ref().unwrap().manifest.name;
         let url = &request.url;
-        let modal = egui::Modal::new(egui::Id::new("plugin-confirm-browser-link")).show(ctx, |ui| {
-            ui.set_width(245.0);
+        let can_choose = ctx.input(|input| input.time > request.opened_at_ui_time);
+        let (cancel, open) = draw_island_prompt(card, "plugin-confirm-browser-link", |ui, height| {
             ui.heading(crate::tr!("在浏览器中打开？", "Open in browser?"));
-            ui.label(crate::tr!("来自插件：{}", "From plugin: {}"; plugin));
-            ui.strong(url.host_str().unwrap_or_default());
-            egui::ScrollArea::vertical().max_height(84.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height((height - 76.0).clamp(38.0, 93.0)).show(ui, |ui| {
+                ui.add(egui::Label::new(crate::tr!("来自插件：{}", "From plugin: {}"; plugin)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(url.host_str().unwrap_or_default()).strong()).wrap());
                 ui.add(egui::Label::new(url.as_str()).wrap());
             });
-            ui.horizontal(|ui| {
-                let cancel = ui.button(crate::tr!("取消", "Cancel")).clicked();
-                let open = ui.button(crate::tr!("打开链接", "Open link")).clicked();
-                (cancel, open)
-            }).inner
-        });
-        if modal.inner.1 {
+            ui.horizontal(|ui| (
+                ui.add_enabled(can_choose, egui::Button::new(crate::tr!("取消", "Cancel"))).clicked(),
+                ui.add_enabled(can_choose, egui::Button::new(crate::tr!("打开链接", "Open link"))).clicked(),
+            )).inner
+        }).unwrap_or_default();
+        if open {
             self.confirm_browser_link(ctx, id, revision);
-        } else if modal.inner.0 || modal.should_close() {
-            self.interactions.browser_link = None;
+        } else if cancel {
+            self.cancel_browser_link();
         }
     }
 
@@ -594,9 +739,13 @@ impl LocalPlugins {
         if !matches!(self.status.get(id), Some(Ok((current, _))) if *current == revision) {
             return false;
         }
-        if self.interactions.browser_link.is_some() {
+        if self.island_prompt_pending() {
             return false;
         }
+        let card = match &target {
+            ClickTarget::Button(index) => status.actions.get(*index).and_then(|button| button.interaction.clone()),
+            _ => None,
+        };
         let (action, open, copy) = match target {
             ClickTarget::Button(index) => {
                 let Some(button) = status.actions.get(index) else {
@@ -633,7 +782,7 @@ impl LocalPlugins {
             };
             if confirm {
                 self.interactions.browser_link = Some(BrowserLinkRequest {
-                    plugin_id: id.to_owned(), revision, url, created: std::time::Instant::now(),
+                    plugin_id: id.to_owned(), revision, url, opened_at_ui_time: ctx.input(|input| input.time), created: std::time::Instant::now(),
                 });
                 ctx.request_repaint();
             } else {
@@ -662,11 +811,13 @@ impl LocalPlugins {
                 (field.key.clone(), value)
             })
             .collect();
-        self.interactions
-            .calls
-            .entry(id.to_owned())
-            .or_default()
-            .push_back(Call::Action { id: action, form });
+        if let Some(card) = card {
+            self.interactions.prompt = Some(PluginPrompt { plugin_id: id.to_owned(), revision,
+                action, form, card, opened_at_ui_time: ctx.input(|input| input.time), created: std::time::Instant::now() });
+            ctx.request_repaint();
+        } else {
+            self.interactions.calls.entry(id.to_owned()).or_default().push_back(Call::Action { id: action, form });
+        }
         true
     }
 

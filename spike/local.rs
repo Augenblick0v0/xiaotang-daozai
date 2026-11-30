@@ -1137,7 +1137,7 @@ impl Package {
             input["codexTasks"] = codex.clone();
         }
         #[cfg(windows)]
-        let is_action = matches!(&call, Call::Action { .. });
+        let can_request_host_launch = call.can_request_host_launch();
         let now = match mock.and_then(|mock| mock.now) {
             Some(millis) => chrono::DateTime::from_timestamp_millis(millis)
                 .ok_or_else(|| fail("模拟输入 now 超出 Unix 毫秒时间戳的范围"))?,
@@ -1186,7 +1186,7 @@ impl Package {
         }
         #[cfg(windows)]
         if output.open_codex_task.as_ref().is_some_and(|task| {
-            !is_action || codex.is_none() || !self.manifest.has_capability("codex.tasks")
+            !can_request_host_launch || codex.is_none() || !self.manifest.has_capability("codex.tasks")
                 || !crate::plugin_status::valid_text(&task.id, 128)
         }) {
             return Err(fail("打开 Codex 会话需要用户点击已授权的 Codex 任务动作"));
@@ -2341,6 +2341,7 @@ impl LocalPlugins {
                 #[cfg(not(windows))]
                 let settings_due = false;
                 !self.jobs.contains_key(*id)
+                    && !self.interactions.holds_page(id)
                     && !self.interactions.notices.contains_key(*id)
                     && r.enabled
                     && r.package.as_ref().is_some_and(|pkg| {
@@ -2376,7 +2377,7 @@ impl LocalPlugins {
             #[cfg(not(windows))]
             let settings_refresh = false;
             let call = if settings_refresh { Call::Refresh } else { self.interactions.pop_call(&id) };
-            let is_action = matches!(&call, Call::Action { .. });
+            let is_action = matches!(&call, Call::Action { .. } | Call::Interaction { .. });
             let keyboard_event = call.host_event_id(EventName::KeyboardKey).map(str::to_owned);
             let mut r = self.records[&id].clone();
             let today = today.to_owned();
