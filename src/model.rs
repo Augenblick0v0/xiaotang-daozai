@@ -304,6 +304,20 @@ pub(crate) fn ordered_pages<'a>(
     )
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutostartState {
+    #[default]
+    Off,
+    On,
+    DisabledByWindows,
+}
+
+impl From<bool> for AutostartState {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub display_id: String,

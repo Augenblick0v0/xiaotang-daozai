@@ -2053,7 +2053,8 @@ impl App {
         }
         self.module_on(page)
     }
-    pub fn settings_ui(&mut self,ctx:&egui::Context,autostart:bool){
+    pub fn settings_ui(&mut self,ctx:&egui::Context,autostart:impl Into<crate::model::AutostartState>){
+        let autostart=autostart.into();
         // 设置弹窗独立于页面的灰显区域。模块关掉后撤下弹窗，避免继续操作。
         if !self.module_on(crate::app::MAIL_PAGE) {self.mail.form.open=false;}
         if !self.module_on(crate::app::CALENDAR_PAGE) {self.calendar.form.dismiss_add_dialog();}
@@ -2490,9 +2491,14 @@ impl App {
                         });
                         settings_label(ui,crate::tr!("启动", "Startup"));
                         settings_card(ui,|ui|{
-                            let mut a=autostart;
-                            setting_row(ui,crate::tr!("开机启动", "Start with Windows"),"",&mut a);
-                            if a!=autostart{self.pending.push(Cmd::ToggleAutostart);}
+                            use crate::model::AutostartState;
+                            let enabled=autostart==AutostartState::On;
+                            let mut a=enabled;
+                            let hint=if autostart==AutostartState::DisabledByWindows {
+                                crate::tr!("Windows 已禁用此启动项。点击开关前往系统设置。", "Windows has disabled this startup entry. Use the switch to open Windows Settings.")
+                            }else{""};
+                            setting_row(ui,crate::tr!("开机启动", "Start with Windows"),hint,&mut a);
+                            if a!=enabled{self.pending.push(Cmd::SetAutostart(a));}
                             ui.separator();
                             setting_row(ui,crate::tr!("全屏时隐藏", "Hide in Full Screen"),crate::tr!("全屏隐藏岛仔，健康提醒静默保留", "Hide Daozai during full-screen activity. Health alerts stay quiet."),&mut self.settings.hide_fullscreen);
                             ui.separator();
