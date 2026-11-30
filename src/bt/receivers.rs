@@ -24,6 +24,7 @@ use windows::{
 };
 
 const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID::from_u128(0xa5dcbf10_6530_11d2_901f_00c04fb951ed);
+const GANSS_GS3104T_PRO_RECEIVER: &str = "GANSS GS3104T Pro 2.4G 接收器";
 
 fn receiver_snapshot(
     pack: Option<&Package>,
@@ -52,7 +53,7 @@ fn receiver_snapshot_with_product(
                 let product = product_name(&instance)?;
                 let product = product.trim();
                 if product.eq_ignore_ascii_case("GS3104T-PRO 2.4G") {
-                    "GANSS GS3104T Pro 2.4G 接收器"
+                    GANSS_GS3104T_PRO_RECEIVER
                 } else if product.eq_ignore_ascii_case("2.4G Wireless Receiver") {
                     "2.4G 键盘接收器"
                 } else {
@@ -347,6 +348,13 @@ fn worker_receiver(id: &str) -> Option<halo_worker::Receiver> {
     })
 }
 
+fn enhancement_receiver(device: &Device) -> Option<halo_worker::Receiver> {
+    let target = worker_receiver(&device.id)?;
+    // 通用无线产品名只能证明是接收器，不足以选择一个型号的查询指令。
+    ((target.vid, target.pid) != (0x05AC, 0x024F) || device.name == GANSS_GS3104T_PRO_RECEIVER)
+        .then_some(target)
+}
+
 fn enhanced_icon_kind(kind: &str) -> Option<DeviceKind> {
     match kind {
         "mouse" => Some(DeviceKind::Mouse),
@@ -490,7 +498,7 @@ fn run_scans(
                     let devices = devices
                         .iter()
                         .filter(|device| !usb_battery::is_reading(&device.id))
-                        .filter_map(|device| worker_receiver(&device.id))
+                        .filter_map(enhancement_receiver)
                         .filter(|target| !native.contains(target.usb_instance.as_str()))
                         .collect();
                     let reassigned = enhancement
@@ -817,6 +825,8 @@ mod tests {
         assert_eq!(devices.len(), 2);
         assert_eq!(devices[0].name, "GANSS GS3104T Pro 2.4G 接收器");
         assert_eq!(devices[1].name, "2.4G 键盘接收器");
+        assert!(enhancement_receiver(&devices[0]).is_some());
+        assert!(enhancement_receiver(&devices[1]).is_none());
     }
 
     #[test]
