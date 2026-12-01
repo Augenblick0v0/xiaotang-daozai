@@ -32,6 +32,9 @@ struct State {
     enabled: bool,
     work: Option<Arc<AtomicBool>>,
     active: Option<PathBuf>,
+    // Some(None) is a verified legacy install without identifiable version metadata.
+    verified_install: Option<Option<ComponentVersion>>,
+    checking_cache: bool,
     error: Option<String>,
     update_result: Option<UpdateResult>,
 }
@@ -47,6 +50,7 @@ pub(crate) struct Status {
     pub enabled: bool,
     pub busy: bool,
     pub installed: bool,
+    pub verified_install: Option<Option<ComponentVersion>>,
     pub error: Option<String>,
     pub update_message: Option<&'static str>,
 }
@@ -70,6 +74,23 @@ impl Component {
         };
         if enabled {
             component.begin(false, false, || {});
+        } else if component.cache_directory().join(RECEIPT).is_file() {
+            // Disabled components are never started or installed. Check an existing
+            // cache off the UI thread so the installed version still shows.
+            component.state.lock().unwrap_or_else(|e| e.into_inner()).checking_cache = true;
+            let probe = component.clone();
+            if std::thread::Builder::new()
+                .name("daozai-battery-cache-version".into())
+                .spawn(move || {
+                    let result = cached(&probe.cache_directory(), &AtomicBool::new(false));
+                    let mut state = probe.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.checking_cache = false;
+                    if !state.enabled && state.verified_install.is_none() {
+                        state.verified_install = result.ok().map(|(_, version)| version);
+                    }
+                }).is_err() {
+                component.state.lock().unwrap_or_else(|e| e.into_inner()).checking_cache = false;
+            }
         }
         component
     }
@@ -78,8 +99,9 @@ impl Component {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         Status {
             enabled: state.enabled,
-            busy: state.work.is_some(),
+            busy: state.work.is_some() || state.checking_cache,
             installed: state.active.is_some(),
+            verified_install: state.verified_install,
             error: state.error.clone(),
             update_message: state.update_result.map(|result| match result {
                 UpdateResult::Current => crate::tr!("已是最新版", "Already up to date"),
@@ -176,7 +198,8 @@ impl Component {
                     {
                         state.work = None;
                         match prepared.and_then(|prepared| prepared.install(&directory)) {
-                            Ok(path) => {
+                            Ok((path, version)) => {
+                                state.verified_install = Some(version);
                                 if refresh {
                                     state.update_result = Some(match &state.active {
                                         Some(active) if active == &path => UpdateResult::Current,
@@ -228,7 +251,7 @@ fn manifest_url() -> Url {
     .expect("固定的电量组件清单地址")
 }
 
-type ComponentVersion = [u32; 3];
+pub(crate) type ComponentVersion = [u32; 3];
 
 fn component_version(value: &str) -> Option<ComponentVersion> {
     let mut parts = value.split('.');
@@ -370,7 +393,27 @@ fn binary_path(directory: &Path, package: &Package) -> PathBuf {
     directory.join(format!("daozai-halo-{}.exe", package.hash))
 }
 
-fn cached(directory: &Path, cancel: &AtomicBool) -> Result<PathBuf, String> {
+// Metadata is keyed to the verified executable hash. Keep the old strict
+// receipt schema intact so older island builds can still use the same cache.
+fn version_path(directory: &Path, hash: &str) -> PathBuf {
+    directory.join(format!("version-{hash}.txt"))
+}
+
+fn legacy_version(hash: &str) -> Option<ComponentVersion> {
+    // Released 1.19.5 asset, also used by the existing acceptance feed.
+    if hash == "336fd22b64ebecf659d3ada65d94ae9d0a9e787fe607fecd6840a9350aa39b99" {
+        return Some([1, 19, 5]);
+    }
+    let bytes = bundled_asset()?;
+    static BUNDLE_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let bundle_hash = BUNDLE_HASH.get_or_init(|| {
+        ring::digest::digest(&ring::digest::SHA256, bytes).as_ref()
+            .iter().map(|byte| format!("{byte:02x}")).collect()
+    });
+    (hash == bundle_hash).then(|| component_version(BUNDLED_VERSION)).flatten()
+}
+
+fn cached(directory: &Path, cancel: &AtomicBool) -> Result<(PathBuf, Option<ComponentVersion>), String> {
     let invalid = || "电量组件需要重新下载".to_owned();
     let receipt = File::open(directory.join(RECEIPT)).map_err(|_| invalid())?;
     let package = serde_json::from_reader::<_, Receipt>(receipt.take(1024))
@@ -386,7 +429,12 @@ fn cached(directory: &Path, cancel: &AtomicBool) -> Result<PathBuf, String> {
     let mut executable = File::open(&path).map_err(|_| invalid())?;
     updates::transfer(&mut executable, &mut io::sink(), &package, cancel, |_| {})
         .map_err(|_| invalid())?;
-    Ok(path)
+    let mut value = String::new();
+    let version = File::open(version_path(directory, &package.hash)).ok()
+        .and_then(|file| file.take(64).read_to_string(&mut value).ok())
+        .and_then(|_| component_version(&value))
+        .or_else(|| legacy_version(&package.hash));
+    Ok((path, version))
 }
 
 fn download(
@@ -403,14 +451,16 @@ fn download(
     if bundled_version.is_some_and(|bundled| version <= bundled) {
         return Ok(None);
     }
-    if let Ok(path) = cached(directory, cancel) {
+    if let Ok((path, _)) = cached(directory, cancel) {
         if path == binary_path(directory, &package) {
-            return Ok(Some(Prepared::existing(path)));
+            let mut prepared = Prepared::existing(path, Some(version));
+            prepared.save_version_for = Some(package.hash);
+            return Ok(Some(prepared));
         }
     }
     let asset_url = Url::parse(&package.url).map_err(|_| "电量组件下载地址无效")?;
     let response = request_component(&agent, &asset_url, Resource::Asset, cancel)?;
-    prepare(directory, package, cancel, response.into_reader()).map(Some)
+    prepare(directory, package, Some(version), cancel, response.into_reader()).map(Some)
 }
 
 fn bundled_asset() -> Option<&'static [u8]> {
@@ -426,8 +476,8 @@ fn prepare_component(
     allow_download: bool,
     refresh: bool,
 ) -> Result<Prepared, String> {
-    if let Some(path) = test_component(cancel)? {
-        return Ok(Prepared::existing(path));
+    if let Some((path, version)) = test_component(cancel)? {
+        return Ok(Prepared::existing(path, version));
     }
     let bundled = bundled_asset();
     if refresh {
@@ -436,7 +486,7 @@ fn prepare_component(
             return Ok(online);
         }
     }
-    cached(directory, cancel).map(Prepared::existing).or_else(|error| {
+    cached(directory, cancel).map(|(path, version)| Prepared::existing(path, version)).or_else(|error| {
         if let Some(bytes) = bundled {
             let package = Package {
                 url: String::new(),
@@ -444,7 +494,7 @@ fn prepare_component(
                 hash: ring::digest::digest(&ring::digest::SHA256, bytes)
                     .as_ref().iter().map(|byte| format!("{byte:02x}")).collect(),
             };
-            prepare(directory, package, cancel, bytes)
+            prepare(directory, package, component_version(BUNDLED_VERSION), cancel, bytes)
         } else if allow_download && !cancel.load(Ordering::Relaxed) {
             download(directory, cancel, None)?.ok_or(error)
         } else {
@@ -453,7 +503,7 @@ fn prepare_component(
     })
 }
 
-fn test_component(cancel: &AtomicBool) -> Result<Option<PathBuf>, String> {
+fn test_component(cancel: &AtomicBool) -> Result<Option<(PathBuf, Option<ComponentVersion>)>, String> {
     if option_env!("DAOZAI_TEST_BUILD").is_none() {
         return Ok(None);
     }
@@ -463,7 +513,7 @@ fn test_component(cancel: &AtomicBool) -> Result<Option<PathBuf>, String> {
     // 测试版直接使用独立的验收组件，正式组件缓存继续供正式版使用。
     updates::transfer(&mut file, &mut io::sink(), &package, cancel, |_| {})
         .map_err(|_| "本地验收组件校验失败".to_owned())?;
-    Ok(Some(path))
+    Ok(Some((path, legacy_version(&package.hash))))
 }
 
 fn preview_asset() -> Result<Option<(Package, PathBuf, File)>, String> {
@@ -507,35 +557,46 @@ impl Drop for Temporary {
 struct Prepared {
     path: PathBuf,
     installation: Option<(Temporary, Receipt)>,
+    version: Option<ComponentVersion>,
+    save_version_for: Option<String>,
 }
 
 impl Prepared {
-    fn existing(path: PathBuf) -> Self {
-        Self { path, installation: None }
+    fn existing(path: PathBuf, version: Option<ComponentVersion>) -> Self {
+        Self { path, installation: None, version, save_version_for: None }
     }
 
-    fn install(self, directory: &Path) -> Result<PathBuf, String> {
+    fn install(self, directory: &Path) -> Result<(PathBuf, Option<ComponentVersion>), String> {
         if let Some((staged, receipt)) = self.installation {
             crate::model::replace_file(&staged.0, &self.path).map_err(|_| "无法安装电量组件")?;
             let metadata = serde_json::to_vec(&receipt).map_err(|_| "无法保存电量组件版本")?;
             crate::model::atomic_write(&directory.join(RECEIPT), &metadata)
                 .map_err(|_| "无法保存电量组件版本")?;
         }
-        Ok(self.path)
+        if let (Some(hash), Some([major, minor, patch])) = (self.save_version_for, self.version) {
+            let value = format!("{major}.{minor}.{patch}");
+            // Display metadata must not prevent a verified component from running.
+            let _ = crate::model::atomic_write(&version_path(directory, &hash), value.as_bytes());
+        }
+        Ok((self.path, self.version))
     }
 }
 
 fn prepare(
     directory: &Path,
     package: Package,
+    version: Option<ComponentVersion>,
     cancel: &AtomicBool,
     mut input: impl Read,
 ) -> Result<Prepared, String> {
     let path = binary_path(directory, &package);
     // 组件可能正在运行。相同版本经过校验后直接复用安全缓存。
-    let available = cached(directory, cancel).is_ok_and(|known| known == path);
-    if available {
-        return Ok(Prepared::existing(path));
+    if let Ok((known, saved)) = cached(directory, cancel) {
+        if known == path {
+            let mut prepared = Prepared::existing(path, version.or(saved));
+            prepared.save_version_for = Some(package.hash);
+            return Ok(prepared);
+        }
     }
     fs::create_dir_all(directory).map_err(|_| "无法创建电量组件目录")?;
     let temporary = Temporary(directory.join(format!(
@@ -553,6 +614,8 @@ fn prepare(
     output.sync_all().map_err(|_| "无法保存电量组件")?;
     Ok(Prepared {
         path,
+        version,
+        save_version_for: Some(package.hash.clone()),
         installation: Some((
             temporary,
             Receipt {
@@ -770,17 +833,37 @@ mod tests {
                 .collect(),
         };
         let cancel = AtomicBool::new(false);
-        assert!(prepare(&directory, package(), &cancel, &b"corrupted fixture"[..]).is_err());
+        assert!(prepare(&directory, package(), Some([2, 0, 1]), &cancel, &b"corrupted fixture"[..]).is_err());
         assert!(!directory.join(RECEIPT).exists());
-        let installed = prepare(&directory, package(), &cancel, &bytes[..])
+        let (installed, version) = prepare(&directory, package(), Some([2, 0, 1]), &cancel, &bytes[..])
             .unwrap()
             .install(&directory)
             .unwrap();
-        assert_eq!(cached(&directory, &cancel).unwrap(), installed);
+        assert_eq!(version, Some([2, 0, 1]));
+        assert_eq!(cached(&directory, &cancel).unwrap(), (installed.clone(), version));
+        let metadata = version_path(&directory, &package().hash);
+        fs::remove_file(&metadata).unwrap();
+        assert_eq!(cached(&directory, &cancel).unwrap().1, None);
+        // A check of the same validated bytes must restore missing display
+        // metadata without rewriting the old-format receipt or executable.
+        let restored = prepare(&directory, package(), version, &cancel, &b""[..]).unwrap();
+        assert!(restored.installation.is_none());
+        restored.install(&directory).unwrap();
+        assert_eq!(cached(&directory, &cancel).unwrap().1, version);
+        if component.cache_directory() == directory {
+            let reloaded = Component::load(directory.clone());
+            let started = std::time::Instant::now();
+            while reloaded.status().busy && started.elapsed() < std::time::Duration::from_secs(2) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(reloaded.status().verified_install, Some(version));
+            assert!(reloaded.executable().is_none());
+        }
         fs::write(&installed, b"corrupted fixture").unwrap();
         assert!(cached(&directory, &cancel).is_err());
         assert!(component.executable().is_none());
         fs::remove_file(installed).unwrap();
+        fs::remove_file(metadata).unwrap();
         fs::remove_file(directory.join(RECEIPT)).unwrap();
         fs::remove_dir(directory).unwrap();
     }
@@ -829,11 +912,11 @@ mod tests {
             .executable()
             .unwrap_or_else(|| panic!("{:?}", component.status().error));
         let cancel = AtomicBool::new(false);
-        if let Some(preview) = test_component(&cancel).unwrap() {
+        if let Some((preview, _)) = test_component(&cancel).unwrap() {
             assert_eq!(path, preview);
             assert!(!directory.join(RECEIPT).exists());
         } else {
-            assert_eq!(cached(&component.cache_directory(), &cancel).unwrap(), path);
+            assert_eq!(cached(&component.cache_directory(), &cancel).unwrap().0, path);
             if let Some(bytes) = bundled_asset() {
                 assert_eq!(fs::read(&path).unwrap(), bytes);
                 assert!(!directory.join(RECEIPT).exists());
@@ -900,7 +983,7 @@ mod tests {
     fn remove_test_installation(component: &Component) {
         use std::time::Duration;
         let cache = component.cache_directory();
-        if let Ok(path) = cached(&cache, &AtomicBool::new(false)) {
+        if let Ok((path, _)) = cached(&cache, &AtomicBool::new(false)) {
             // 测试退出后 Windows 任务对象负责释放子进程的文件句柄。
             for _ in 0..20 {
                 if fs::remove_file(&path).is_ok() {

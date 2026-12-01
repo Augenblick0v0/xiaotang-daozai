@@ -812,6 +812,17 @@ impl LocalPlugins {
         let mut enhancement_toggle = false;
         let mut enhancement_update = false;
         let component = enhancement.status();
+        if component.busy {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let enhancement_title = match component.verified_install {
+            Some(Some([major, minor, patch])) => crate::tr!(
+                "电量增强 · v{}.{}.{}", "Battery reporting · v{}.{}.{}"; major, minor, patch
+            ),
+            Some(None) => crate::tr!("电量增强 · 版本未知", "Battery reporting · Version unknown").to_owned(),
+            None if component.busy => crate::tr!("电量增强 · 正在准备", "Battery reporting · Preparing").to_owned(),
+            None => crate::tr!("电量增强 · 未安装", "Battery reporting · Not installed").to_owned(),
+        };
         let can_start = enabled && wireless_on;
 
         crate::extras::settings_label(ui, crate::tr!("设备兼容", "Device compatibility"));
@@ -821,7 +832,7 @@ impl LocalPlugins {
             );
             ui.add_enabled_ui(can_start, |ui| {
                 enhancement_toggle = plugin_setting_switch_row(
-                    ui, "wireless-battery-component", crate::tr!("电量增强", "Battery reporting"),
+                    ui, "wireless-battery-component", &enhancement_title,
                     crate::tr!("自动读取已连接的 AirPods 和兼容接收器电量", "Automatically read battery levels for connected AirPods and compatible receivers"),
                     can_start && component.enabled, true,
                 );

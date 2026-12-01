@@ -647,7 +647,7 @@ fn wireless_compat_settings_follow_install_and_switch() {
         let labels=texts(h);
         let expected=version.is_some();
         for label in ["设备兼容","启用兼容包","电量增强","反馈设备适配"] {
-            assert_eq!(labels.iter().any(|s|s==label),expected,"设置页 {tab} 的 {label}");
+            assert_eq!(labels.iter().any(|s|s==label || (label=="电量增强" && s.starts_with("电量增强 · "))),expected,"设置页 {tab} 的 {label}");
         }
         assert_eq!(labels.iter().find(|s|s.starts_with("无线设备兼容包 v")).map(String::as_str),
             version,"设置页 {tab} 显示的兼容包版本");
@@ -655,7 +655,8 @@ fn wireless_compat_settings_follow_install_and_switch() {
         assert!(!labels.iter().any(|s|matches!(s.as_str(),"本地插件"|"安装兼容包…"|"卸载"|"AirPods"|"未选择")));
         for label in ["启用兼容包","电量增强"] {
             let title=h.shapes.iter().find_map(|shape|match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text()==label=>Some(text.visual_bounding_rect()),
+                egui::Shape::Text(text) if text.galley.text()==label ||
+                    (label=="电量增强" && text.galley.text().starts_with("电量增强 · "))=>Some(text.visual_bounding_rect()),
                 _=>None,
             });
             let has_plugin_tag=title.is_some_and(|title|h.shapes.iter().any(|shape| {
@@ -711,6 +712,7 @@ fn wireless_compat_settings_follow_install_and_switch() {
     let store=h.app.wireless_compat_store();
     assert!(store.package().is_none(),"安装后的插件默认停用");
     check(&mut h,wireless,Some("无线设备兼容包 v1.0.1"));
+    assert!(texts(&h).iter().any(|s|s=="电量增强 · 未安装"));
     let enhancement_pos=frame(&mut h,wireless).1.expect("兼容包应显示电量增强开关");
     click(&mut h,enhancement_pos);
     assert!(!h.app.wireless_enhancement.status().enabled,"兼容包停用时不能开启增强");
