@@ -354,6 +354,7 @@ impl Runtime {
             return Ok(Some(Duration::from_millis(20)));
         }
         let started = Instant::now();
+        let was_ready = self.ready;
         if window.ensure_material_capture_exclusion()? {
             // 原生样式恢复后，旧的抓屏会话可能含有岛体画面。
             self.clear_backdrop();
@@ -364,6 +365,9 @@ impl Runtime {
             Geometry::for_window(hwnd, layer.body, layer.capture, ppp)?
         else {
             self.ready = false;
+            if was_ready {
+                ctx.request_repaint();
+            }
             return Ok(Some(self.cadence.interval(started, out.animating)));
         };
         let [bx, by, bw, bh] = geometry.body;
@@ -403,9 +407,11 @@ impl Runtime {
         );
         let interval = self.cadence.interval(started, moving || controls.animating);
         let backdrop = self.backdrop.get_or_insert_with(Backdrop::default);
-        let plate = if self.screen != Some(geometry.screen)
-            || self.cadence.remaining(started, interval).is_zero()
-        {
+        let sample_due = match backdrop.retry_at() {
+            Some(at) => started >= at,
+            None => self.screen != Some(geometry.screen) || self.cadence.remaining(started, interval).is_zero(),
+        };
+        let plate = if sample_due {
             self.cadence.last_sample = Some(started);
             self.screen = Some(geometry.screen);
             backdrop.capture(geometry).map_err(str::to_owned)?
@@ -458,11 +464,11 @@ impl Runtime {
             None
         };
 
-        if self.budget.exceeded(started.elapsed()) {
-            return Err("材质通道连续 120 帧超过 4 ms".into());
-        }
         self.ready = shape.is_some();
         if let Some(shape) = shape {
+            if self.budget.exceeded(started.elapsed()) {
+                return Err("材质通道连续 120 帧超过 4 ms".into());
+            }
             layer.painter.set(layer.slot, shape);
             if !self.has_drawn {
                 self.has_drawn = true;
@@ -471,6 +477,15 @@ impl Runtime {
                     geometry.screen.width, geometry.screen.height
                 ));
             }
+        } else {
+            self.budget = Budget::default();
+        }
+        // 岛体前景在本帧采样前已绘制，底片丢失或恢复后立即刷新。
+        if self.ready != was_ready {
+            ctx.request_repaint();
+        }
+        if let Some(at) = backdrop.retry_at() {
+            return Ok(Some(at.saturating_duration_since(Instant::now())));
         }
         let delay = self.cadence.remaining(Instant::now(), interval);
         Ok(Some(if light_changing {

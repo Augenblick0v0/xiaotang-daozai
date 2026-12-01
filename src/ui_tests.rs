@@ -50,7 +50,7 @@ fn appearance_skin_plugin_preserves_the_builtin_skin_shape_and_dock() {
 
 #[cfg(all(windows, feature = "sdk-material"))]
 #[test]
-fn material_foreground_and_shadow_return_to_the_base_skin_when_disabled() {
+fn material_waiting_for_capture_uses_base_skin_and_resumes_glass_when_ready() {
     use crate::{material::Appearance, model::{IslandShape, Skin}};
     let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let mut h = H::new();
@@ -62,11 +62,11 @@ fn material_foreground_and_shadow_return_to_the_base_skin_when_disabled() {
 
     let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIN_W, WIN_H));
     let color = egui::Color32::from_rgba_unmultiplied(248, 248, 250, 225);
-    let mut draw = |material_active, shadow| {
+    let mut draw = |material_active, ready, shadow| {
         h.t += 1.0 / 60.0;
         let env = Env {
             t: h.t, material_active,
-            material_appearance: Appearance { shadow: Some(shadow), glass_foreground: true, light: true, ..Default::default() },
+            material_appearance: Appearance { shadow: Some(shadow), glass_foreground: true, light: true, ready, ..Default::default() },
             ..Default::default()
         };
         h.ctx.run(egui::RawInput { screen_rect: Some(canvas), time: Some(h.t), ..Default::default() }, |ctx| {
@@ -82,11 +82,14 @@ fn material_foreground_and_shadow_return_to_the_base_skin_when_disabled() {
             _ => None,
         }).collect::<Vec<_>>()
     };
-    let without_shadow = stats(&draw(true, 0.0));
-    let with_shadow = stats(&draw(true, 1.0));
-    let disabled = stats(&draw(false, 0.0));
+    let without_shadow = stats(&draw(true, true, 0.0));
+    let waiting = stats(&draw(true, false, 0.0));
+    let with_shadow = stats(&draw(true, true, 1.0));
+    let disabled = stats(&draw(false, true, 0.0));
     assert!(without_shadow.contains(&color));
     assert!(with_shadow.len() > without_shadow.len());
+    assert!(with_shadow.contains(&color));
+    assert_eq!(waiting, disabled);
     assert!(!disabled.contains(&color));
     assert!(disabled.contains(&egui::Color32::BLACK));
     assert!(disabled.len() > without_shadow.len());

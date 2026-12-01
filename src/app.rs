@@ -2425,7 +2425,7 @@ impl App {
         }
         #[cfg(all(windows, feature = "sdk-material"))]
         {
-            self.material_appearance = if env.material_active { env.material_appearance } else { Default::default() };
+            self.material_appearance = if env.material_active && env.material_appearance.ready { env.material_appearance } else { Default::default() };
         }
         let dt = match self.last_t {
             Some(t0) => (env.t - t0).clamp(0.0, 0.1) as f32,
