@@ -984,6 +984,9 @@ mod tests {
         use std::time::Duration;
         let cache = component.cache_directory();
         if let Ok((path, _)) = cached(&cache, &AtomicBool::new(false)) {
+            let hash = path.file_stem().unwrap().to_str().unwrap()
+                .strip_prefix("daozai-halo-").unwrap();
+            let metadata = version_path(&cache, hash);
             // 测试退出后 Windows 任务对象负责释放子进程的文件句柄。
             for _ in 0..20 {
                 if fs::remove_file(&path).is_ok() {
@@ -993,6 +996,9 @@ mod tests {
             }
             assert!(!path.exists());
             fs::remove_file(cache.join(RECEIPT)).unwrap();
+            if metadata.is_file() {
+                fs::remove_file(metadata).unwrap();
+            }
             if cache != component.directory {
                 fs::remove_dir(&cache).unwrap();
             }
