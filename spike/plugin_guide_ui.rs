@@ -484,7 +484,7 @@ impl LocalPlugins {
                 let hint = if state.have {
                     "把原代码的文件夹位置也告诉 AI，请它对照当前 SDK 判断哪些能力适合迁移到插件。"
                 } else {
-                    "先点下方「从模板创建」生成插件文件夹，再把这段话发给 Claude Code、Cursor 等 AI 编程助手。模板位置和校验命令岛仔已经帮你填好。"
+                    "先点下方「从模板创建」生成插件文件夹，再把这段话发给 Claude Code、Grok Build（原 Cursor）等 AI 编程助手。模板位置和校验命令岛仔已经帮你填好。"
                 };
                 ui.add(egui::Label::new(egui::RichText::new(hint).size(12.0).color(muted_color(ui))).wrap());
                 let (value, example, salt) = if state.have {
