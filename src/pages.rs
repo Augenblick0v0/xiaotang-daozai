@@ -16,6 +16,40 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 pub(crate) const CLIP_ROWS: usize = 4;
 const MUSIC_VOLUME_RECT: Rect = Rect::from_min_max(Pos2::new(345.0,6.0),Pos2::new(389.0,104.0));
 
+struct TodoRowText {
+    lines: Vec<String>,
+    tag: String,
+}
+
+impl TodoRowText {
+    fn new(c: &Card, item: &crate::model::TodoItem) -> Self {
+        let tag = c.fit(&crate::model::repeat_tag(item.repeat), size::TINY, W::Regular, 56.0);
+        let tag_width = if tag.is_empty() { 0.0 } else { c.text_w(&tag, size::TINY, W::Regular) + 6.0 };
+        let mut lines = c.wrap(&item.text, size::BODY, W::Regular, 104.0 - tag_width, 2);
+        if lines.len() == 2 {
+            lines.truncate(1);
+            let first = &mut lines[0];
+            let rest = &item.text[first.len()..];
+            if rest.starts_with(['，','。','、','；','：','！','？','）','》','】','”','’']) && first.chars().nth(1).is_some() {
+                first.pop();
+            } else if first.ends_with(|c: char| c.is_ascii_alphanumeric()) && rest.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+                if let Some(space) = first.rfind(' ') { first.truncate(space + 1); }
+            }
+            // 标签只占第一行，续行使用完整宽度；显式换行保留在两行之间。
+            let rest = &item.text[first.len()..];
+            let second = c.wrap(rest.strip_prefix('\n').unwrap_or(rest), size::BODY, W::Regular, 104.0, 2);
+            if let Some(line) = second.first() {
+                lines.push(if second.len() == 1 { line.clone() } else { c.fit(&format!("{line}…"), size::BODY, W::Regular, 104.0) });
+            }
+        }
+        Self { lines, tag }
+    }
+
+    fn height(&self) -> f32 {
+        if self.lines.len() > 1 { 33.0 } else { 22.0 }
+    }
+}
+
 fn mmss(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     format!("{:02}:{:02}", s / 60, s % 60)
@@ -1015,8 +1049,9 @@ impl App {
     pub(crate) fn page_todo(&mut self, c: &Card, env: &Env, _cmds: &mut Vec<Cmd>) {
         // 今天未完成优先，已完成沉底；不在今天的重复待办变暗显示、不能勾选。
         let (done, total) = self.todos.progress(&env.today);
-        let order = self.todos.display_order(&env.today);
+        let mut order = self.todos.display_order(&env.today);
         let count = order.len();
+        if let Some(edited) = self.editing { order.retain(|&i| i != edited); }
         let pop = self.todo_pop.pos.abs().min(0.4);
         let hc = c.scaled(60.0, 50.0, 1.0 + pop * 0.25);
         let w = hc.text(42.0, 61.0, &format!("{done}"), size::HERO, W::Bold, if done > 0 && done == total { theme::GREEN } else { theme::WHITE }, H::Left);
@@ -1045,14 +1080,14 @@ impl App {
         else {c.fill(196.0,31.0,181.0,93.0,12.0,theme::CARD);}
         let editing = self.adding || self.editing.is_some();
         if count == 0 && !editing {
+            self.todo_first = 0;
+            self.todo_scroll_max = 0;
             paint::checklist(c, 286.5, 64.0, 32.0, Color32::from_gray(150), Color32::from_rgb(52, 54, 58));
             c.text(286.5, 99.0, crate::tr!("今天还没有安排", "No tasks today"), size::SMALL, W::Regular, theme::GRAY, H::Center);
         } else {
-            let mut row = 0;
-            let row_y = |r: usize| 46.0 + r as f32 * 22.0;
             if editing {
                 // 输入行（文本框本身由 app::input_field 放置）
-                let y = row_y(0);
+                let y = 46.0;
                 c.fill(203.0, y - 10.0, 167.0, 20.0, 7.0, Color32::from_rgb(34, 34, 38));
                 c.stroke(203.0, y - 10.0, 167.0, 20.0, 7.0, 1.0, paint::alpha(theme::BLUE, 0.7));
                 if self.editing.is_some() {
@@ -1060,26 +1095,41 @@ impl App {
                 } else {
                     paint::plus(c, 212.0, y, 5.0, theme::BLUE, Color32::BLACK);
                 }
-                row = 1;
             }
             let ctx = c.ui.ctx().clone();
             let cap = if editing { 2 } else { 3 };
-            let mut shown = 0;
-            for &i in order.iter().skip(self.todo_first.min(count.saturating_sub(1))) {
-                if shown >= cap {
-                    break;
-                }
-                if Some(i) == self.editing {
-                    continue;
-                }
+            let mut top = if editing { 57.0 } else { 35.0 };
+            // 只测末页的候选项就能确定滚动终点，小列表直接复用这些排版。
+            let tail_start = order.len().saturating_sub(cap);
+            let tail: Vec<_> = order[tail_start..].iter().map(|&i| TodoRowText::new(c, &self.todos.items[i])).collect();
+            let overflow = tail_start > 0 || top + tail.iter().map(TodoRowText::height).sum::<f32>() > 123.0;
+            let bottom = if overflow || self.todo_choosing { 110.0 } else { 123.0 };
+            let mut remaining = bottom - top;
+            let fits = tail.iter().rev().take_while(|row| {
+                remaining -= row.height();
+                remaining >= 0.0
+            }).count();
+            self.todo_scroll_max = order.len() - fits;
+            self.todo_first = self.todo_first.min(self.todo_scroll_max);
+            for (index, &i) in order.iter().enumerate().skip(self.todo_first).take(cap) {
+                let measured;
+                let layout = if index >= tail_start {
+                    &tail[index - tail_start]
+                } else {
+                    measured = TodoRowText::new(c, &self.todos.items[i]);
+                    &measured
+                };
+                let height = layout.height();
+                if top + height > bottom { break; }
                 let item = self.todos.items[i].clone();
                 let today_item = item.scheduled_on(&env.today);
-                let y = row_y(row);
-                let r = c.hit(202.0, y - 10.0, 169.0, 20.0, ("todo", i, item.text.as_str()));
+                let y = top + 11.0;
+                let r = c.hit(202.0, top + 1.0, 169.0, height - 2.0, ("todo", i, item.text.as_str()));
                 let (h, _) = c.hover_t(&r);
                 if h > 0.01 {
-                    c.fill(202.0, y - 10.0, 169.0, 20.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
+                    c.fill(202.0, top + 1.0, 169.0, height - 2.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
                 }
+                top += height;
                 let checked = item.done_for(&env.today);
                 let ct = ctx.animate_bool_with_time(egui::Id::new(("todo-check", item.text.as_str())), checked, 0.28);
                 let rc = if today_item { c.clone() } else { c.faded(0.45) };
@@ -1090,24 +1140,23 @@ impl App {
                         paint::check(c, 212.0, y, 6.0, smoothstep(0.3, 1.0, ct), 1.4, Color32::BLACK);
                     }
                 }
-                // 每周重复：文字右侧小标签（周一三五 / 工作日 / 每天）。
-                let tag = crate::model::repeat_tag(item.repeat);
-                let tag_w = if tag.is_empty() { 0.0 } else { c.text_w(&tag, size::TINY, W::Regular) + 6.0 };
-                let text = c.fit(&item.text, size::BODY, W::Regular, 104.0 - tag_w);
                 let repeat_hint = if item.is_repeating() { format!("\n{}{}", crate::model::repeat_label(item.repeat), if today_item { "" } else { crate::tr!(" · 今天不用做", " · Not due today") }) } else { String::new() };
                 r.clone().on_hover_text(format!("{}{}{}",item.text,repeat_hint,item.reminder_text().map(|d|crate::tr!("\n提醒：{d}", "\nReminder: {d}";)).unwrap_or_default()));
                 let tcol = mix(Color32::from_gray(235), Color32::from_gray(110), ct);
-                let tw = rc.text(223.0, y + 3.8, &text, size::BODY, W::Regular, tcol, H::Left);
-                if !tag.is_empty() {
-                    rc.text(223.0 + tw + 5.0, y + 3.2, &tag, size::TINY, W::Regular, if today_item { theme::BLUE } else { theme::GRAY }, H::Left);
-                }
-                if ct > 0.0 {
-                    c.fill(223.0, y + 0.2, tw * smoothstep(0.2, 1.0, ct), 1.0, 0.5, Color32::from_gray(110));
+                for (line, text) in layout.lines.iter().enumerate() {
+                    let line_y = y + line as f32 * 12.0;
+                    let tw = rc.text(223.0, line_y + 3.8, text, size::BODY, W::Regular, tcol, H::Left);
+                    if line == 0 && !layout.tag.is_empty() {
+                        rc.text(223.0 + tw + 5.0, y + 3.2, &layout.tag, size::TINY, W::Regular, if today_item { theme::BLUE } else { theme::GRAY }, H::Left);
+                    }
+                    if ct > 0.0 {
+                        c.fill(223.0, line_y + 0.2, tw * smoothstep(0.2, 1.0, ct), 1.0, 0.5, Color32::from_gray(110));
+                    }
                 }
                 if self.todo_choosing{
                     c.text(366.0,y+3.8,crate::tr!("修改", "Edit"),size::TINY,W::Regular,theme::BLUE,H::Right);
                     if r.clicked(){self.todo_choosing=false;self.editing=Some(i);self.adding=false;self.buf=item.text.clone();self.todo_input_focused=false;break;}
-                    row+=1;shown+=1;continue;
+                    continue;
                 }
                 let delete=c.hit(353.0,y-9.0,17.0,18.0,("todo-delete",i)).on_hover_text(crate::tr!("删除待办", "Delete task")).clicked();
                 paint::close(c,361.5,y,2.4,theme::GRAY);
@@ -1126,7 +1175,7 @@ impl App {
                 if delete {
                     self.todos.items.remove(i);
                     if let Some(index)=self.editing.as_mut(){if i<*index{*index-=1;}}
-                    self.todos.save();self.todo_first=self.todo_first.min(self.todos.items.len().saturating_sub(3));break;
+                    self.todos.save();break;
                 }
                 if r.clicked() && !edit_this && !reminder_clicked && !today_item {
                     self.say(crate::tr!("{repeat}的待办，今天不用做", "Not due today ({repeat})"; repeat=crate::model::repeat_label(item.repeat)));
@@ -1139,13 +1188,10 @@ impl App {
                         self.pet.react(crate::extras::PetState::Happy);
                     }
                 }
-                row += 1;
-                shown += 1;
             }
-            let rest = count.saturating_sub(shown + self.editing.map(|_|1).unwrap_or(0));
             if self.todo_choosing{
-                c.text(370.0,120.0,if rest>0{crate::tr!("点选修改 · 滚轮查看", "Click to edit · Scroll to see more")}else{crate::tr!("点击要修改的事项", "Click a task to edit it")},size::TINY,W::Regular,theme::GRAY,H::Right);
-            }else if rest > 0 {
+                c.text(370.0,120.0,if self.todo_scroll_max>0{crate::tr!("点选修改 · 滚轮查看", "Click to edit · Scroll to see more")}else{crate::tr!("点击要修改的事项", "Click a task to edit it")},size::TINY,W::Regular,theme::GRAY,H::Right);
+            }else if overflow {
                 c.text(370.0, 120.0, &crate::tr!("共 {count} 项 · 滚轮查看", "{count} total · Scroll for more";), size::TINY, W::Regular, theme::DIM, H::Right);
             }
         }

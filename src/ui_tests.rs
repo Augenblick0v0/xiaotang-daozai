@@ -5332,6 +5332,59 @@ fn focus_completion_offers_starting_the_break(){
     for _ in 0..60 {h.frame(vec![]);}h.click_text("开始");assert!(h.app.pomo.running);
 }
 #[test]
+fn todo_wrap_shows_two_lines_without_shifting_actions_to_another_item() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    let titles = ["测试一下字符串长度，换行", "今晚值班", "周五下班前把新版报价单发给王老师，附上交付时间表，并确认第二批样品的到货日期。"];
+    h.app.todos.items = titles.into_iter().map(crate::model::TodoItem::new).collect();
+    h.app.show_page(4);
+    h.hover(H::local(170.0, 65.0), 1.0);
+    let mut rows = Vec::new();
+    for (i, title) in titles.iter().enumerate() {
+        let id = egui::Id::new(("card", true, ("todo", i, *title)));
+        let row = h.ctx.read_response(id).expect("三条待办应能同屏").rect;
+        let lines: Vec<String> = h.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if row.contains(t.visual_bounding_rect().center()) => Some(t),
+            _ => None,
+        }).flat_map(|t| t.galley.rows.iter().map(|line| line.glyphs.iter().map(|g| g.chr).collect())).collect();
+        assert_eq!(lines.len(), [2, 1, 2][i], "条目 {i} 的行数");
+        if i == 0 { assert!(!lines[1].starts_with('，'), "逗号应跟在前一个字后面"); }
+        if i < 2 {
+            assert_eq!(lines.concat(), *title);
+        } else {
+            assert!(!lines[0].contains('…') && lines[1].ends_with('…'));
+            assert!(title.starts_with(lines.concat().trim_end_matches('…')));
+        }
+        for action in ["todo-reminder", "todo-delete"] {
+            let button = h.ctx.read_response(egui::Id::new(("card", true, (action, i)))).unwrap().rect;
+            assert!(row.contains(button.center()), "操作应落在本条待办内");
+        }
+        rows.push(row);
+    }
+    assert!(rows.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()));
+    h.click(egui::pos2(rows[0].center().x, rows[0].bottom() - 3.0));
+    assert!(h.app.todos.items[0].done_on.is_some() && h.app.todos.items[1].done_on.is_none());
+}
+
+#[test]
+fn todo_wrap_can_scroll_to_the_last_double_line_item() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.todos.items = (0..5).map(|i| crate::model::TodoItem::new(format!("待办{i}：出门前记得核对设备清单和每件设备的数量"))).collect();
+    h.app.show_page(4);
+    h.hover(H::local(300.0, 60.0), 1.0);
+    for _ in 0..8 { h.wheel(-40.0); }
+    h.frame(vec![]);
+    assert_eq!(h.app.page, 4);
+    let text = h.app.todos.items[4].text.as_str();
+    let id = egui::Id::new(("card", true, ("todo", 4usize, text)));
+    let last = h.ctx.read_response(id).expect("滚到列表末尾须显示最后一条长待办").rect;
+    assert!(last.bottom() <= H::local(0.0, 124.0).y);
+    h.click(last.center());
+    assert!(h.app.todos.items[4].done_on.is_some());
+}
+
+#[test]
 fn todo_completed_items_move_down_and_undo_restores_the_original_order(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.todos.items=["已完成甲","待做甲","周一重复","已完成乙","每日待办"].into_iter().map(crate::model::TodoItem::new).collect();
@@ -5395,7 +5448,7 @@ fn todo_edit_choice_keeps_the_selected_item_when_an_earlier_item_is_deleted(){
 fn todo_edit_choice_gallery(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let dest=std::path::PathBuf::from(std::env::var_os("DAOZAI_TODO_PREVIEW_DIR").expect("需指定预览目录"));std::fs::create_dir_all(&dest).unwrap();
     for skin in [crate::model::Skin::Classic,crate::model::Skin::Cream]{for choosing in [false,true]{
-        let mut h=H::new();h.app.settings.skin=skin;h.app.todos.items=["整理会议资料","确认本周安排","已经完成的任务"].into_iter().map(crate::model::TodoItem::new).collect();h.app.todos.items[2].done_on=Some("2026-11-06".into());h.app.show_page(4);h.app.todo_choosing=choosing;
+        let mut h=H::new();h.app.settings.skin=skin;h.app.todos.items=["测试一下字符串长度，换行","今晚值班","周五下班前把新版报价单发给王老师，附上交付时间表并确认样品的到货日期。"].into_iter().map(crate::model::TodoItem::new).collect();h.app.todos.items[2].done_on=Some("2026-11-06".into());h.app.show_page(4);h.app.todo_choosing=choosing;
         let mut raster=feature_raster();shoot_feature(&mut h,&mut raster,&dest,&format!("todo-{}-{}",skin.key(),if choosing{"choose"}else{"list"}),90,Some(H::local(175.0,70.0)),"2026-11-06");
     }}
 }
