@@ -281,4 +281,3 @@ mod tests {
         assert_eq!(segment_position(&segment_positions(&line,2.0),0,false),None);
     }
 }
-
