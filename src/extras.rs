@@ -2079,11 +2079,16 @@ impl App {
         #[cfg(feature="sdk-js")]
         let icon = settings_tab_module(start).and_then(|page|self.plugins.appearance_icon(page,true)).unwrap_or(icon);
         let selected = (start..=end).contains(&self.settings_tab);
-        if settings_sidebar_row(
+        let response = settings_sidebar_row(
             ui, name, icon, row_h, selected, start == SETTINGS_TAB_WIRELESS, None,
             #[cfg(feature="sdk-js")]
             None,
-        ).clicked() && !selected {
+        );
+        #[cfg(all(windows, feature="sdk-js"))]
+        let opened_listings = start == SETTINGS_TAB_PLUGINS && self.plugins.sidebar_market_listings(ui, &response);
+        #[cfg(not(all(windows, feature="sdk-js")))]
+        let opened_listings = false;
+        if opened_listings || (response.clicked() && !selected) {
             self.settings_tab = start;
             #[cfg(feature="sdk-js")]
             { self.settings_plugin = None; }
@@ -2188,6 +2193,8 @@ impl App {
             }
             if ctx.input(|i|i.viewport().close_requested()){self.settings_open=false;self.quota_close_connection();self.calendar.form.dismiss_add_dialog();}
             let before=format!("{:?}",self.settings);
+            #[cfg(all(windows, feature="sdk-js"))]
+            ctx.request_repaint_after(self.plugins.poll_market_listings());
             #[cfg(feature="sdk-js")]
             let plugin_pages: Vec<_> = self.plugins.standalone_settings_pages()
                 .map(|(id, name)| (id.to_owned(), name.to_owned())).collect();

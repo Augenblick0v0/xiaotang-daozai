@@ -1013,6 +1013,51 @@ impl LocalPlugins {
     }
 
     #[cfg(windows)]
+    pub(crate) fn sidebar_market_listings(&mut self, ui: &egui::Ui, response: &egui::Response) -> bool {
+        let entries: Vec<_> = self.unread_market_listings().collect();
+        if entries.is_empty() {
+            return false;
+        }
+
+        let row = response.rect;
+        let painter = ui.painter();
+        let purple = color(ui.ctx(), Color32::from_rgb(181, 151, 249), Color32::from_rgb(110, 82, 168));
+        let text = color(ui.ctx(), Color32::from_rgb(220, 203, 255), Color32::from_rgb(91, 69, 141));
+        let galley = painter.layout_no_wrap(
+            crate::tr!("上新", "New").to_owned(), egui::FontId::proportional(11.0), text,
+        );
+        let position = row.right_center() - egui::vec2(8.0 + galley.size().x, galley.size().y / 2.0);
+        painter.circle_filled(egui::pos2(position.x - 6.0, row.center().y), 2.5, purple);
+        painter.galley(position, galley, text);
+
+        if response.clicked() {
+            market_browse_ui::open_new_listings(ui, entries.iter().map(|entry| entry.id.clone()).collect());
+            ui.data_mut(|data| data.insert_temp(
+                egui::Id::new("settings-plugins-market"), PluginPage::Market(MarketView::Online),
+            ));
+            self.mark_market_listings_read();
+            ui.ctx().request_repaint();
+            return true;
+        }
+
+        response.clone().on_hover_ui(|ui| {
+            ui.set_max_width(280.0);
+            ui.strong(crate::tr!("插件上新", "New plugins"));
+            for entry in entries.iter().take(5) {
+                let name = &entry.name;
+                let author = &entry.author;
+                ui.label(crate::tr!("{name} · 作者 {author}", "{name} · by {author}";));
+            }
+            if entries.len() > 5 {
+                let remaining = entries.len() - 5;
+                settings_hint(ui, &crate::tr!("另有 {remaining} 款", "{remaining} more";));
+            }
+            settings_hint(ui, crate::tr!("点击查看上新", "Click to see new plugins"));
+        });
+        false
+    }
+
+    #[cfg(windows)]
     pub(crate) fn settings_scroll_id(&self, ui: &egui::Ui) -> egui::Id {
         let page = self.current_page(ui, self.visible_ids().is_empty());
         egui::Id::new(("settings-plugin-list-scroll", page))

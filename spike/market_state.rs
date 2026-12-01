@@ -1,8 +1,11 @@
 use super::{market, market_metrics, *};
-use std::{cmp::Ordering, sync::Arc, thread::JoinHandle};
+use std::{cmp::Ordering, collections::BTreeSet, sync::Arc, thread::JoinHandle};
 
 const FAVORITES_FILE: &str = "market-favorites.json";
 const FAVORITES_LIMIT: u64 = 256 * 1024;
+const MARKET_LISTINGS_FILE: &str = "market-listings.json";
+const MARKET_LISTINGS_LIMIT: u64 = 256 * 1024;
+const MARKET_LISTINGS_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum MarketView {
@@ -39,8 +42,16 @@ struct OfficialImage {
     is_material: bool,
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct MarketListings {
+    known: BTreeSet<String>,
+    unread: BTreeSet<String>,
+}
+
 #[derive(Default)]
 pub(super) struct OfficialMarket {
+    listings: Option<MarketListings>,
+    last_sync: Option<Instant>,
     catalog: Option<Arc<market::Catalog>>,
     initialized: bool,
     sync_job: Option<JoinHandle<std::result::Result<market::Catalog, String>>>,
@@ -58,6 +69,9 @@ impl LocalPlugins {
     }
 
     pub(super) fn restore_market_catalog(&mut self) {
+        self.official_market.listings = bounded(&self.dir.join(MARKET_LISTINGS_FILE), MARKET_LISTINGS_LIMIT)
+            .ok()
+            .and_then(|contents| serde_json::from_str(&contents).ok());
         self.market_catalog = self
             .saved_market_path()
             .and_then(|path| market::Catalog::open(&path).ok())
@@ -222,6 +236,59 @@ impl LocalPlugins {
         Ok(())
     }
 
+    pub(crate) fn poll_market_listings(&mut self) -> Duration {
+        self.poll_market();
+        if self.official_market.last_sync.is_none_or(|last| last.elapsed() >= MARKET_LISTINGS_INTERVAL) {
+            self.load_official_catalog(true);
+        }
+        if self.market_view_syncing(MarketView::Online) {
+            Duration::from_millis(32)
+        } else {
+            self.official_market.last_sync
+                .map_or(MARKET_LISTINGS_INTERVAL, |last| MARKET_LISTINGS_INTERVAL.saturating_sub(last.elapsed()))
+        }
+    }
+
+    fn observe_market_listings(&mut self, catalog: &market::Catalog) {
+        // 首次看到的正式目录建立基线，之后仅把第一次出现的插件加入未读。
+        let has_baseline = self.official_market.listings.is_some();
+        let mut next = self.official_market.listings.clone().unwrap_or_default();
+        for entry in &catalog.entries {
+            if next.known.insert(entry.id.clone()) && has_baseline && !entry.revokes(&entry.version) {
+                next.unread.insert(entry.id.clone());
+            }
+        }
+        next.unread.retain(|id| catalog.entries.iter().any(|entry| {
+            entry.id == *id && !entry.revokes(&entry.version)
+        }));
+        if self.official_market.listings.as_ref() != Some(&next) {
+            self.save_market_listings(next);
+        }
+    }
+
+    fn save_market_listings(&mut self, listings: MarketListings) {
+        let result = serde_json::to_vec(&listings).map_err(std::io::Error::from).and_then(|bytes| {
+            crate::model::atomic_write(&self.dir.join(MARKET_LISTINGS_FILE), &bytes)
+        });
+        self.official_market.listings = Some(listings);
+        if let Err(error) = result {
+            self.notice = error.to_string();
+        }
+    }
+
+    pub(super) fn unread_market_listings(&self) -> impl Iterator<Item = &market::Entry> {
+        self.official_market.catalog.iter().flat_map(|catalog| &catalog.entries).filter(|entry| {
+            self.official_market.listings.as_ref().is_some_and(|listings| listings.unread.contains(&entry.id))
+        })
+    }
+
+    pub(super) fn mark_market_listings_read(&mut self) {
+        if let Some(mut listings) = self.official_market.listings.clone() {
+            listings.unread.clear();
+            self.save_market_listings(listings);
+        }
+    }
+
     pub(super) fn ensure_official_catalog(&mut self) {
         self.load_official_catalog(false);
     }
@@ -240,6 +307,7 @@ impl LocalPlugins {
             return;
         }
         if let Some(catalog) = official.catalog.clone() {
+            self.observe_market_listings(&catalog);
             self.apply_market_revocations(&catalog);
         }
         self.sync_market_favorites();
@@ -456,6 +524,7 @@ impl LocalPlugins {
     pub(super) fn poll_market(&mut self) {
         if self.official_market.poll() {
             if let Some(catalog) = self.official_market.catalog.clone() {
+                self.observe_market_listings(&catalog);
                 self.apply_market_revocations(&catalog);
             }
             self.sync_market_favorites();
@@ -566,6 +635,7 @@ impl OfficialMarket {
                 .map(Arc::new);
         }
         if refresh || self.catalog.is_none() {
+            self.last_sync = Some(Instant::now());
             self.error = None;
             self.images.retain(|_, image| image.is_some());
             self.sync_job = Some(std::thread::spawn(move || {
