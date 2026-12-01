@@ -136,6 +136,7 @@ class WinHidMcReportTest(unittest.TestCase):
             (0x391D, 0x1A01, 2, 0xFF01, 16, 65, 0, 0, "dragonfly_3_se_report_verified"),
             (0x37D7, 0x2501, 2, 0xFFA0, 1, 32, 0x04, 0x03, "flydigi_apex5_report_verified"),
             (0x0B05, 0x1AFA, 3, 0xFF00, 1, 64, 0xCC, 0xCC, "rog_delta_ii_report_verified"),
+            (0x0B05, 0x193E, 1, 0xFF00, 1, 65, 0, 0, "rog_falchion_wireless_report_verified"),
         ):
             with self.subTest(proof=proof):
                 dll = FakeHidMetadata(vid=vid, pid=pid, page=page, usage=usage,
