@@ -7,9 +7,9 @@ import unittest
 from unittest.mock import patch
 
 from worker import Engine, Gateway, Receiver, ScopedProvider
-
 with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
     import feedback_receivers as readers
+    from providers import lamzu, rapoo
 
 
 L8 = readers.MachenikeL8MaxProvider
@@ -77,6 +77,38 @@ class FakeDevice:
 
 
 class FeedbackReceiversTests(unittest.TestCase):
+    def test_rapoo_vt9_mini_only_listens_on_verified_vendor_collection(self):
+        provider = rapoo.RapooProvider()
+        record = {
+            "vendor_id": 0x24AE, "product_id": 0x1861, "path": b"receiver",
+            "interface_number": 1, "usage_page": 0xFF00, "usage": 0x0E,
+        }
+        device = FakeDevice((32, 0, 0), replies=[report("BB B0 42 20 03 01 4E", 32)])
+        with patch.object(rapoo.hidlist, "enumerate", return_value=[record]), \
+             patch.object(rapoo, "hid", SimpleNamespace(device=lambda: device)), \
+             patch.object(device, "open_path") as opened:
+            self.assertEqual(provider.poll(), [])
+            opened.assert_not_called()
+            record["rapoo_vt9_mini_report_verified"] = True
+            status, = provider.poll()
+            self.assertEqual((status.name, status.level), ("雷柏 VT9 Pro Mini", 78))
+            opened.assert_called_once_with(b"receiver", read_only=True)
+            self.assertEqual(device.writes, [])
+
+    def test_lamzu_shared_receiver_does_not_guess_paired_mouse(self):
+        provider = lamzu.LamzuAtlantisProvider()
+        for product, name in (
+            ("LAMZU 8K Dongle", "LAMZU 共用 2.4G 接收器"),
+            ("LAMZU Thorn", "LAMZU Thorn"),
+        ):
+            with self.subTest(product=product):
+                record = {"product_id": 0xF510, "product_string": product, "path": b"receiver"}
+                with patch.object(lamzu.hidlist, "enumerate", return_value=[record]), \
+                     patch.object(lamzu, "compx_output_length", return_value=lamzu.COMPX_PAYLOAD_LEN), \
+                     patch.object(provider, "_query_compx", return_value=([], (78, False))):
+                    status, = provider.poll()
+                    self.assertEqual((status.name, status.level), (name, 78))
+
     def poll(self, provider, device, *rows):
         hid = SimpleNamespace(enumerate=lambda *_: rows, device=lambda: device)
         with patch.object(readers, "hid", hid):

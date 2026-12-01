@@ -201,6 +201,10 @@ class WindowsHid:
                     attributes.vendor == 0x24AE and attributes.product in (0x1411, 0x1417, 0x1466) and usage == (0xFF00, 2)
                     and 13 <= in_len <= 64 and _report_verified(dll, preparsed, 0, 7, in_len)
                 )
+                rapoo_vt9_mini_report_verified = (
+                    vid_pid == (0x24AE, 0x1861) and interface == 1 and usage in ((0xFF00, 2), (0xFF00, 0x0E))
+                    and 7 <= in_len <= 64 and _report_verified(dll, preparsed, 0, 0xBB, in_len)
+                )
                 feature_len = caps.FeatureReportByteLength
                 rog_cetra_report_verified = (
                     vid_pid == (0x0B05, 0x1AD3) and usage == (0xFF00, 1)
@@ -300,6 +304,7 @@ class WindowsHid:
                 "flydigi_apex5_report_verified": flydigi_apex5_report_verified,
                 "rog_delta_ii_report_verified": rog_delta_ii_report_verified,
                 "rapoo_passive_vt_report_verified": rapoo_passive_vt_report_verified,
+                "rapoo_vt9_mini_report_verified": rapoo_vt9_mini_report_verified,
                 "rog_cetra_report_verified": rog_cetra_report_verified,
                 "xiaomi_mouse_4_pro_report_verified": xiaomi_mouse_4_pro_report_verified,
                 "xiaomi_gaming_mouse_2_report_verified": xiaomi_gaming_mouse_2_report_verified,

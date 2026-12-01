@@ -152,7 +152,7 @@ class LamzuProvider(Provider):
 # provider while reusing the shared CompX frame builder/parser.
 COMPX_VID = 0x3554
 ATLANTIS_PIDS = {
-    0xF510: "LAMZU Thorn (4K receiver)",
+    0xF510: "LAMZU 共用 2.4G 接收器",
     0xF50F: "LAMZU Thorn (wired)",
 }
 THORN_KEY = "lamzu:3554f510"
@@ -238,7 +238,13 @@ class LamzuAtlantisProvider(Provider):
                 if product:
                     name = product if "wired" in product.lower() else product + " (wired)"
                     key = ATLANTIS_CABLE_KEY
-            self._diag.append(f"[Lamzu Thorn] pid=3554:{pid:04x} '{name}'")
+            else:
+                for item in group:
+                    product = str(item.get("product_string") or "").strip()
+                    if product.upper().startswith(("LAMZU THORN", "LAMZU ATLANTIS")):
+                        name = product
+                        break
+            self._diag.append(f"[LAMZU] pid=3554:{pid:04x} '{name}'")
             d = self._pick_compx(group)
             if d is None:
                 continue
