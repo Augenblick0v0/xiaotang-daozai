@@ -57,6 +57,7 @@ struct MarketBrowse {
     order: MarketSort,
     page: usize,
     scroll_to_cards: bool,
+    new_listings: Vec<String>,
 }
 
 impl MarketBrowse {
@@ -72,6 +73,7 @@ impl MarketBrowse {
             },
             page: 1,
             scroll_to_cards: false,
+            new_listings: Vec::new(),
         }
     }
 }
@@ -212,6 +214,15 @@ pub(super) fn select_detail(ui: &egui::Ui, id: &str) {
 
 pub(super) fn close_detail(ui: &egui::Ui) {
     ui.data_mut(|data| data.remove::<String>(detail_id()));
+}
+
+pub(super) fn open_new_listings(ui: &egui::Ui, ids: Vec<String>) {
+    close_detail(ui);
+    let mut state = MarketBrowse::new(true);
+    state.order = MarketSort::Published;
+    state.new_listings = ids;
+    state.scroll_to_cards = true;
+    ui.data_mut(|data| data.insert_temp(egui::Id::new(("plugin-market-browse", MarketView::Online)), state));
 }
 
 /// 集市切换的结果：留在原处、去「已安装」，或切换集市来源。
@@ -539,6 +550,7 @@ impl LocalPlugins {
         }
         if state.order != previous_order {
             state.page = 1;
+            state.new_listings.clear();
         }
         if nav != MarketNav::Stay {
             ui.data_mut(|data| data.insert_temp(state_id, state));
@@ -671,6 +683,9 @@ impl LocalPlugins {
             |id| self.market_view_counts(view, id).map(|counts| counts.downloads),
             |id| catalog.as_ref()?.published_at(id),
         );
+        if !state.new_listings.is_empty() {
+            entries.sort_by_key(|entry| !state.new_listings.contains(&entry.id));
+        }
         let unavailable = if state.favorites && state.category.is_none() {
             unavailable.as_slice()
         } else {

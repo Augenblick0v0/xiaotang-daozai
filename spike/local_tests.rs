@@ -629,6 +629,7 @@ mod test_market {
         settle_market(&mut host);
         let remote = host.market_catalog(true).unwrap();
         assert_eq!(remote.entries[0].version, "1.0.0");
+        assert!(host.unread_market_listings().next().is_none());
         assert_eq!(
             host.market_catalog(false).unwrap().entries[0].version,
             "1.1.0"
@@ -668,6 +669,7 @@ mod test_market {
         host.load_market_view(market_state::MarketView::Online, true)?;
         settle_market(&mut host);
         let remote = host.market_catalog(true).unwrap();
+        assert!(host.unread_market_listings().next().is_none());
         assert_eq!(
             host.market_status(&remote, &remote.entries[0]),
             MarketStatus::Update

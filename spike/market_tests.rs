@@ -784,6 +784,81 @@ fn wait_for_catalog_action(host: &mut LocalPlugins) {
 }
 
 #[test]
+fn market_listings_only_notify_for_new_official_plugin_ids() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let index = Url::parse("http://127.0.0.1:1/catalog.json")?;
+    let cache = official_cache_path(&fixture.0, &index);
+    let entry = |id: &str, version: &str| {
+        json!({
+            "id": id, "name": id, "author": "测试作者", "version": version,
+            "size": 1, "sha256": "0".repeat(64)
+        })
+    };
+    let open = |entries: &[Value]| -> Result<LocalPlugins> {
+        fs::write(&cache, serde_json::to_vec(&json!({"format": CATALOG_FORMAT, "plugins": entries}))?)?;
+        let mut host = LocalPlugins::open(fixture.0.clone());
+        host.set_official_test_index(index.clone());
+        host.ensure_official_catalog();
+        Ok(host)
+    };
+
+    let original = entry("example.original", "1.0.0");
+    let host = open(&[original])?;
+    assert!(host.unread_market_listings().next().is_none());
+    drop(host);
+
+    let updated = entry("example.original", "1.1.0");
+    let host = open(std::slice::from_ref(&updated))?;
+    assert!(host.unread_market_listings().next().is_none());
+    drop(host);
+
+    let new = entry("example.new", "2.0.0");
+    let catalog = [updated.clone(), new.clone()];
+    for _ in 0..2 {
+        let host = open(&catalog)?;
+        assert_eq!(
+            host.unread_market_listings().map(|plugin| plugin.id.as_str()).collect::<Vec<_>>(),
+            ["example.new"],
+        );
+    }
+
+    use super::super::management_test::{click, frame, has_text};
+    use eframe::egui;
+
+    let mut host = open(&catalog)?;
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let mut sidebar = |ui: &mut egui::Ui| {
+        let (_, row) = ui.allocate_exact_size(egui::vec2(160.0, 28.0), egui::Sense::click());
+        host.sidebar_market_listings(ui, &row);
+    };
+    assert!(has_text(&frame(&ctx, vec![], &mut sidebar), "上新"));
+    click(&ctx, "上新", &mut sidebar);
+    assert!(!has_text(&frame(&ctx, vec![], &mut sidebar), "上新"));
+    let market = frame(&ctx, vec![], |ui| {
+        host.manage(ui, true, true, true, #[cfg(feature = "sdk-material")] None);
+    });
+    assert!(has_text(&market, "发布时间"));
+    drop(host);
+    assert!(open(&catalog)?.unread_market_listings().next().is_none());
+
+    let mut revoked = entry("example.revoked", "1.0.0");
+    revoked["revoked"] = json!(["1.0.0"]);
+    assert!(open(&[updated.clone(), revoked])?.unread_market_listings().next().is_none());
+    let recovered = entry("example.revoked", "1.1.0");
+    let mut host = open(&[updated, new, recovered])?;
+    assert!(host.unread_market_listings().next().is_none());
+
+    let local = fixture.0.join("catalog.json");
+    fs::write(&local, serde_json::to_vec(&json!({
+        "format": CATALOG_FORMAT, "plugins": [entry("example.local", "1.0.0")]
+    }))?)?;
+    host.set_market_catalog(&local)?;
+    assert!(host.unread_market_listings().next().is_none());
+    Ok(())
+}
+
+#[test]
 fn online_market_uses_one_stable_catalog_and_only_trusts_that_route() -> Result<()> {
     let stable = official_index_url()?;
     assert_eq!(stable.path(), official_index_path("stable"));
