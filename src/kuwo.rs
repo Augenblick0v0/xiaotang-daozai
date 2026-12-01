@@ -155,7 +155,7 @@ fn lyric_directory()->Option<PathBuf>{
     (len>0 && len<path.len()-1).then(||PathBuf::from(String::from_utf16_lossy(&path[..len])))
 }
 fn parse_lyrics(bytes:&[u8])->Option<crate::lyrics::Lyrics>{
-    if bytes.len()>1024*1024{return None;}let raw=decode(bytes)?;let mut lyrics=crate::lyrics::parse_lrc(&raw);
+    if bytes.len()>1024*1024{return None;}let raw=decode(bytes)?;let mut lyrics=crate::lyrics::parse_lrc_without_file_offset(&raw);
     let offset=raw.lines().find_map(|line|line.strip_prefix("[offset:")?.strip_suffix(']')?.parse::<i32>().ok()).unwrap_or_default() as f32/1000.0;
     for line in &mut lyrics.lines{line.t=(line.t+offset).max(0.0);}
     lyrics.synced.then_some(lyrics)

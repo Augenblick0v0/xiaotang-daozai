@@ -330,7 +330,7 @@ fn decode_lyrics(bytes:&[u8])->Option<crate::lyrics::Lyrics>{
     if !decoded.starts_with("[kuwo:"){return None;}
     static WORD:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
     let clean=WORD.get_or_init(||regex::Regex::new(r"<\d+,-?\d+>").unwrap()).replace_all(&decoded,"");
-    let mut lyrics=crate::lyrics::parse_lrc(&clean);
+    let mut lyrics=crate::lyrics::parse_lrc_without_file_offset(&clean);
     let offset=decoded.lines().find_map(|line|line.strip_prefix("[offset:")?.strip_suffix(']')?.parse::<f32>().ok()).unwrap_or(0.0);
     if !offset.is_finite() || offset.abs()>86400000.0{return None;}
     for line in &mut lyrics.lines{line.t=(line.t+offset/1000.0).max(0.0);}

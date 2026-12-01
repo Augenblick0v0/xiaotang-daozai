@@ -132,7 +132,14 @@ fn parse_time(tag: &str) -> Option<f32> {
 }
 
 pub fn parse_lrc(raw: &str) -> Lyrics {
-    parse_lrc_with_file_offset(raw, true)
+    let mut lyrics = parse_lrc_without_file_offset(raw);
+    if lyrics.synced {
+        let offset = lrc_file_offset_ms(raw.trim_start_matches('\u{feff}')) as f32 / 1000.0;
+        if offset != 0.0 {
+            for line in &mut lyrics.lines { line.t = (line.t - offset).max(0.0); }
+        }
+    }
+    lyrics
 }
 
 fn lrc_file_offset_ms(raw: &str) -> i32 {
@@ -146,7 +153,7 @@ fn lrc_file_offset_ms(raw: &str) -> i32 {
     }).unwrap_or_default()
 }
 
-fn parse_lrc_with_file_offset(raw: &str, apply_offset: bool) -> Lyrics {
+pub(crate) fn parse_lrc_without_file_offset(raw: &str) -> Lyrics {
     if raw.len()>MAX_TEXT{return rejected_lyrics();}
     let raw = raw.trim_start_matches('\u{feff}');
     let mut lines = Vec::new();
@@ -175,12 +182,6 @@ fn parse_lrc_with_file_offset(raw: &str, apply_offset: bool) -> Lyrics {
         }
     }
     lines.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
-    if apply_offset {
-        let offset = lrc_file_offset_ms(raw) as f32 / 1000.0;
-        if offset != 0.0 {
-            for line in &mut lines { line.t = (line.t - offset).max(0.0); }
-        }
-    }
     let synced = !lines.is_empty();
     Lyrics { lines, synced }
 }
@@ -439,7 +440,7 @@ fn parse_krc(raw:&str)->Lyrics {
         timed.push((start,end,text,spans));
     }
     // KRC 的原生偏移由来源自行处理（如酷狗），不能在 LRC 回退中再按 LRC 方向应用。
-    if timed.is_empty(){return parse_lrc_with_file_offset(raw, false);}
+    if timed.is_empty(){return parse_lrc_without_file_offset(raw);}
     timed.sort_by_key(|line|line.0);
     let mut lines=Vec::new();
     for (i,(start,end,text,spans)) in timed.iter().enumerate() {
