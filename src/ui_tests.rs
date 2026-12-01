@@ -793,7 +793,7 @@ fn top_bar_modes_preserve_legacy_settings_and_save_the_selected_display_mode(){
     use crate::model::Settings;
     let path=crate::model::config_dir().join("settings.txt");std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let bounds=crate::display_layout::Bounds{left:-1920,top:-400,right:0,bottom:680};
-    let display=crate::display_layout::Display{id:"test".into(),label:"测试屏".into(),bounds,work:crate::display_layout::Bounds{top:-368,..bounds},auto_bottom:0,primary:true,dpi:96};
+    let display=crate::display_layout::Display{id:"test".into(),label:"测试屏".into(),bounds,work:crate::display_layout::Bounds{top:-368,..bounds},auto_bottom:0,primary:true,dpi:96,refresh_millihertz:60_000};
     for enabled in [false,true] {
         std::fs::write(&path,format!("avoid_top_bar={}\n",enabled as u8)).unwrap();
         let mut settings=Settings::load();
@@ -1488,10 +1488,14 @@ impl H {
         Self { ctx, app, t: 0.0, cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,top_bar_notice:None,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),receivers:Vec::new(),media:Default::default(),power:(None,false),network:None,system_idle:None,screen_locked:false,fullscreen:false,browser_at_top:None,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
     }
     fn frame(&mut self, events: Vec<egui::Event>) {
-        self.t += 1.0 / 60.0;
+        self.frame_at_refresh(events, 60.0);
+    }
+    fn frame_at_refresh(&mut self, events: Vec<egui::Event>, hz: f64) -> std::time::Duration {
+        self.t += 1.0 / hz;
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(crate::app::CANVAS_W, WIN_H))),
             time: Some(self.t),
+            predicted_dt: (1.0 / hz) as f32,
             events,
             hovered_files:self.hovered_files.clone(),
             dropped_files:std::mem::take(&mut self.dropped_files),
@@ -1500,6 +1504,7 @@ impl H {
         };
         let env = Env {
             t: self.t,
+            interaction_interval: std::time::Duration::from_secs_f64(1.0 / hz),
             clock: "09:41:00".into(),
             today: "2026-10-28".into(),
             date: "10月28日 周三".into(),
@@ -1525,13 +1530,16 @@ impl H {
         let interactive_transition=&mut self.interactive_transition;
         let app = &mut self.app;
         let file_drop_zone=&mut self.file_drop_zone;
+        let mut repaint_after=std::time::Duration::ZERO;
         let output = self.ctx.run(raw, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
                 let win = Rect::from_min_size(ui.max_rect().min,Vec2::new(WIN_W,WIN_H));
                 let frame=app.frame(ui, win, &env);*region=frame.region;*hit=frame.hit;*top_bar_notice=frame.top_bar_notice;*animating=frame.animating;*interactive_transition=frame.interactive_transition;*file_drop_zone=frame.file_drop_zone;cmds.extend(frame.cmds);
+                repaint_after=frame.repaint_after;
             });
         });
         self.shapes=output.shapes;
+        repaint_after
     }
     fn hover(&mut self, p: Pos2, secs: f64) {
         self.cursor = Some(p);
@@ -1702,8 +1710,8 @@ fn island_position_drag_crosses_shared_edge_and_persists_target(){
     let b=Bounds{left:0,top:-240,right:2560,bottom:1200};
     let mut h=H::new();
     h.app.displays=vec![
-        Display{id:"A".into(),label:"左屏".into(),bounds:a,work:a,auto_bottom:0,primary:true,dpi:96},
-        Display{id:"B".into(),label:"右屏".into(),bounds:b,work:b,auto_bottom:0,primary:false,dpi:144},
+        Display{id:"A".into(),label:"左屏".into(),bounds:a,work:a,auto_bottom:0,primary:true,dpi:96,refresh_millihertz:60_000},
+        Display{id:"B".into(),label:"右屏".into(),bounds:b,work:b,auto_bottom:0,primary:false,dpi:144,refresh_millihertz:60_000},
     ];
     h.app.settings.display_id="A".into();
     h.app.settings.save();
@@ -1804,7 +1812,7 @@ fn bottom_dock_drag_snaps_at_taskbar_top_before_cursor_enters_taskbar() {
     let bounds=Bounds{left:0,top:0,right:1920,bottom:1080};
     let work=Bounds{bottom:968,..bounds};
     let mut h=H::new();
-    h.app.displays=vec![Display{id:"primary".into(),label:String::new(),primary:true,dpi:96,bounds,work,auto_bottom:0}];
+    h.app.displays=vec![Display{id:"primary".into(),label:String::new(),primary:true,dpi:96,refresh_millihertz:60_000,bounds,work,auto_bottom:0}];
     let start=island_drag_header(&mut h,bounds,1.0);
     island_drag_frame(&mut h,bounds,1.0,Some(start),Some(true));
     let end=Pos2::new(1050.0,work.bottom as f32-8.0);
@@ -1819,7 +1827,7 @@ fn island_position_drag_below_a_top_bar_switches_edges_like_the_bare_screen(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     use crate::model::{Dock,Settings};
     let monitor=crate::display_layout::Bounds{left:0,top:0,right:1920,bottom:1080};
-    let display=crate::display_layout::Display{id:"d".into(),label:"d".into(),bounds:monitor,work:crate::display_layout::Bounds{top:28,..monitor},auto_bottom:0,primary:true,dpi:96};
+    let display=crate::display_layout::Display{id:"d".into(),label:"d".into(),bounds:monitor,work:crate::display_layout::Bounds{top:28,..monitor},auto_bottom:0,primary:true,dpi:96,refresh_millihertz:60_000};
     let bounds=crate::display_layout::placement_bounds(&display,true);
     for to in [Dock::Left,Dock::Right] {
         let mut h=H::new();h.app.settings.save();
@@ -2161,7 +2169,6 @@ fn settings_opening_restores_focus_once_without_becoming_topmost() {
         raw.viewports.insert(id,egui::ViewportInfo{focused:Some(focused),..Default::default()});
         let mut output=h.ctx.run(raw,|ctx|h.app.settings_ui(ctx,false));
         let viewport=output.viewport_output.remove(&id).unwrap();
-        assert!(viewport.commands.iter().any(|cmd|matches!(cmd,egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark))),"浅色系统下窗口标题栏和边框也应使用深色");
         (viewport.builder,viewport.commands)
     };
     h.app.open_mail_settings();
@@ -2177,6 +2184,7 @@ fn settings_opening_restores_focus_once_without_becoming_topmost() {
     assert!(commands.iter().any(|cmd|matches!(cmd,egui::ViewportCommand::Minimized(false))),"应恢复已最小化的设置窗口：{commands:?}");
     assert!(commands.iter().any(|cmd|matches!(cmd,egui::ViewportCommand::Focus)),"应将焦点交给设置窗口");
     let (builder,commands)=frame(&mut h,true);
+    assert!(!commands.iter().any(|cmd|matches!(cmd,egui::ViewportCommand::SetTheme(_))),"重复设置边框主题会让主岛持续重绘");
     assert!(!commands.iter().any(|cmd|matches!(cmd,egui::ViewportCommand::Visible(_))),"正常重绘不应重复显示窗口，避免打断最小化");
     assert_eq!(builder.window_level,Some(egui::WindowLevel::Normal),"操作设置时也不能切换到置顶层");
     assert!(!commands.iter().any(|cmd|matches!(cmd,egui::ViewportCommand::Focus)),"正常绘制不应反复抢焦点");
@@ -2193,6 +2201,7 @@ fn settings_opening_restores_focus_once_without_becoming_topmost() {
     h.app.open_settings();
     let (builder,commands)=frame(&mut h,false);
     assert_eq!(builder.visible,Some(false),"关闭后重新创建也应隐藏到首帧完成");
+    assert!(commands.iter().any(|cmd|matches!(cmd,egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark))),"新建窗口须重新设置边框主题");
     assert!(commands.iter().any(|cmd|matches!(cmd,egui::ViewportCommand::Visible(true))),"重开设置应正常显示");
 }
 
@@ -3528,19 +3537,22 @@ fn page_turn_fades_old_content_in_place_and_slides_new_content_without_rebound()
 #[test]
 fn wheel_page_transition_keeps_interactive_frames_after_input_stops() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.hover(H::local(210.0,18.0),0.3);
-    assert!(!h.interactive_transition);
-    h.wheel(-40.0);
-    assert_eq!(h.app.page,1);
-    assert!(h.interactive_transition);
-    for _ in 0..18 {
-        h.frame(vec![]);
-        assert!(h.interactive_transition,"松开滚轮后，仍然可见的翻页动画应继续逐帧显示");
+    for hz in [60.0,144.0] {
+        let mut h=H::new();
+        h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
+        h.hover(H::local(210.0,18.0),0.3);
+        assert!(!h.interactive_transition);
+        h.wheel(-40.0);
+        assert_eq!(h.app.page,1);
+        let interval=std::time::Duration::from_secs_f64(1.0/hz);
+        for _ in 0..(0.30*hz) as usize {
+            assert_eq!(h.frame_at_refresh(vec![],hz),interval,"翻页应采用所在显示器的帧间隔");
+            assert!(h.interactive_transition,"松开滚轮后可见动效仍应逐帧显示");
+        }
+        for _ in 0..(0.45*hz) as usize {h.frame_at_refresh(vec![],hz);}
+        assert!(!h.interactive_transition,"翻页结束后应恢复原刷新策略");
+        assert!(h.frame_at_refresh(vec![],hz)>interval,"静态页应按需刷新");
     }
-    for _ in 0..24 {h.frame(vec![]);}
-    assert!(!h.interactive_transition,"翻页结束后应恢复原刷新策略");
 }
 
 #[test]
@@ -5784,8 +5796,8 @@ fn display_choice_saves_and_keeps_disconnected_selection(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.app.settings_open=true;h.app.settings_tab=crate::extras::SETTINGS_TAB_POSITION;h.ctx.set_embed_viewports(false);
     let bounds=crate::display_layout::Bounds{left:0,top:0,right:1920,bottom:1080};
     h.app.displays=vec![
-        crate::display_layout::Display{id:"internal".into(),label:"显示器 1 · 主屏".into(),bounds,work:bounds,auto_bottom:0,primary:true,dpi:96},
-        crate::display_layout::Display{id:r"\\?\DISPLAY#external".into(),label:"显示器 2 · 外接屏".into(),bounds,work:bounds,auto_bottom:0,primary:false,dpi:96},
+        crate::display_layout::Display{id:"internal".into(),label:"显示器 1 · 主屏".into(),bounds,work:bounds,auto_bottom:0,primary:true,dpi:96,refresh_millihertz:60_000},
+        crate::display_layout::Display{id:r"\\?\DISPLAY#external".into(),label:"显示器 2 · 外接屏".into(),bounds,work:bounds,auto_bottom:0,primary:false,dpi:96,refresh_millihertz:60_000},
     ];
     let mut raster=crate::preview_raster::Raster::new(690,560);
     fn frame(h:&mut H,raster:&mut crate::preview_raster::Raster,events:Vec<egui::Event>){
@@ -8410,7 +8422,11 @@ fn settings_theme_follows_system_and_preserves_island_style() {
                 let root=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));
                 assert!(h.ctx.style().visuals.dark_mode,"设置页主题不能泄漏到岛体");
                 let commands=&root.viewport_output[&egui::ViewportId::from_hash_of("daozai-settings")].commands;
-                assert!(commands.iter().any(|c|matches!(c,egui::ViewportCommand::SetTheme(t) if *t==if dark{egui::SystemTheme::Dark}else{egui::SystemTheme::Light})),"原生边框必须与页面一致");
+                if tab==0 && frame==0 {
+                    assert!(commands.iter().any(|c|matches!(c,egui::ViewportCommand::SetTheme(t) if *t==if dark{egui::SystemTheme::Dark}else{egui::SystemTheme::Light})),"主题切换后原生边框必须与页面一致");
+                } else {
+                    assert!(!commands.iter().any(|c|matches!(c,egui::ViewportCommand::SetTheme(_))),"主题未变时不应唤醒主窗口");
+                }
                 let child=output.lock().unwrap().take().unwrap();
                 if frame==2 {
                     let pairs:&[(&str,&str)]=match tab {

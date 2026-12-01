@@ -19,7 +19,6 @@ use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
-#[cfg(feature="sdk-js")]
 use std::time::Duration;
 
 // ---------- 几何（逻辑点；原版 125% 截图 ÷ 1.25） ----------
@@ -127,9 +126,11 @@ impl Default for Options {
 }
 
 /// 每帧由外壳提供的外部世界。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Env {
     pub t: f64,
+    /// 岛所在屏幕的短交互动效帧间隔。
+    pub interaction_interval: Duration,
     /// `HH:MM:SS`
     pub clock: String,
     /// `YYYY-MM-DD`
@@ -177,6 +178,25 @@ pub struct Env {
     pub material_active: bool,
     #[cfg(all(windows, feature = "sdk-material"))]
     pub material_appearance: crate::material::Appearance,
+}
+
+impl Default for Env {
+    fn default() -> Self {
+        Self {
+            t: 0.0,
+            interaction_interval: crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
+            clock: String::new(), today: String::new(), date: String::new(),
+            battery: None, charging: false, network: None, cursor: None, desktop_cursor: None,
+            cancel_position_drag: false, primary_down: None, idle_seconds: None, screen_locked: false,
+            recording: false, fullscreen_hidden: false, browser_at_top: None, media: NowPlaying::default(),
+            volume: None, bt: Vec::new(), bt_ready: false, receivers: Vec::new(),
+            screen: None, backdrop: None, glass_blur: false, opaque_surface: false,
+            #[cfg(all(windows, feature = "sdk-material"))]
+            material_active: false,
+            #[cfg(all(windows, feature = "sdk-material"))]
+            material_appearance: Default::default(),
+        }
+    }
 }
 
 impl Env {
@@ -3086,17 +3106,24 @@ impl App {
         let pet_fading=self.pet_a>0.001 && self.pet_a<0.999;
         let resident_moving=!self.resident.settled();
         let closing_tail=!self.open && (resident_moving || (!minimal_pill && pet_fading));
-        let interactive_transition=closing_tail || (self.hold_slot>0.0 && self.hold_slot<1.0) || resizing || page_transition || scrolling || shelf_scrolling || water_view_transition;
-        let transitioning = interactive_transition || self.position_drag.is_some() || self.drag_glide.is_some() || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
+        let control_transition=self.open && match self.page {
+            FOCUS_PAGE => !self.reset_spin.settled(1.0),
+            WATER_PAGE => !self.water_ring.settled(1.0) || !self.sit_view_t.settled(1.0)
+                || !self.remind_t.settled(1.0) || !self.sit_t.settled(1.0),
+            TODO_PAGE => !self.todo_pop.settled(1.0),
+            _ => false,
+        };
+        let interactive_transition=closing_tail || (self.hold_slot>0.0 && self.hold_slot<1.0) || resizing || page_transition || scrolling || shelf_scrolling || water_view_transition
+            || self.position_drag.is_some() || self.drag_glide.is_some() || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
             || self.center_guide>0.002 || self.center_lock_a>0.002 || self.t-self.center_lock_at<CENTER_SWEEP
+            || (self.drag_a > 0.001 && self.drag_a < 0.999) || control_transition;
+        let transitioning = interactive_transition
             || self.page_e() < 0.7
             || self.dots.iter().any(|d| !d.settled(16.0))
             || self.hover_since.is_some() && !self.open
             || self.leave_since.is_some()
-            || (self.drag_a > 0.001 && self.drag_a < 0.999)
             || self.drag_hot
             || pet_fading || resident_moving
-            || self.open && self.page==2 && (!self.water_ring.settled(1.0) || !self.sit_view_t.settled(1.0) || !self.sit_t.settled(1.0))
             || self.toast.is_some()
             || self.notification_bell().is_some_and(|at|self.t-at<0.95)
             || self.notice.as_ref().is_some_and(|a|a.source!=crate::extras::AlertSource::Internal&&self.t-a.at<0.95)
@@ -3123,8 +3150,11 @@ impl App {
         #[cfg(not(feature="sdk-js"))]
         let (pinned_repaint, pinned_animating, pinned_animation_ended) = (None,false,false);
         let animating=transitioning || ambient || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
-        // 交互形变保持 60 帧，媒体 30 帧；小表情 20 帧，睡眠 10 帧，静态界面每秒核对提醒。
-        let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})
+        // 交互形变随屏刷新，背景内容按各自节奏更新。
+        let repaint_after=if interactive_transition {env.interaction_interval}
+            else if transitioning {crate::display_layout::DEFAULT_INTERACTION_INTERVAL}
+            else {Duration::from_secs_f64(if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})};
+        let repaint_after=repaint_after
             .min(canvas_repaint.unwrap_or(std::time::Duration::MAX))
             .min(pinned_repaint.unwrap_or(std::time::Duration::MAX));
         #[cfg(feature="sdk-js")]
@@ -3155,7 +3185,8 @@ impl App {
                 Some(band)
             });
         }
-        let geometry_transitioning = resizing
+        // 滚动和翻页期间推迟收紧；常驻插件在固定范围内播放时仍可使用紧凑外框。
+        let geometry_transitioning = resizing || scrolling || shelf_scrolling
             || !self.notice_width.settled(1.0) || !self.resident.settled()
             || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
             || self.position_drag.is_some() || self.drag_glide.is_some() || self.drag_hot
@@ -4601,7 +4632,7 @@ impl App {
             clip.max.x = clip.max.x.min(header.pos(PW - STATUS_BODY_MARGIN, 0.0).x);
             page_card.painter.set_clip_rect(clip);
             let prompt_pending=self.plugins.island_prompt_pending();
-            let interaction=self.plugins.draw_status_controls(&page_card,id,backdrop,privacy_blocked);
+            let interaction=self.plugins.draw_status_controls(&page_card,id,backdrop,privacy_blocked,env.interaction_interval);
             if prompt_pending {
                 if c.live { self.plugin_form_focused=false; }
                 return;

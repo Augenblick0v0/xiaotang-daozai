@@ -564,6 +564,7 @@ struct Crop {
     front_pixels: Vec<u8>,
     bridge: Option<crate::layered::Layered>,
     bridge_visible: bool,
+    growing_since: Option<Instant>,
     drag_wake: Arc<Mutex<PointerWake>>,
 }
 
@@ -844,6 +845,16 @@ impl Window {
 
     pub fn begin_crop_frame(&mut self, front_ready:bool) {
         self.crop.front_ready=front_ready;
+        if let Some(start)=self.crop.growing_since {
+            if front_ready {
+                self.crop.growing_since=None;
+            } else if start.elapsed()>=Duration::from_secs(1) {
+                // 图形表面未恢复时退回固定画布，避免旧剪区一直挡住新内容。
+                self.crop.growing_since=None;
+                self.crop.supported=false;
+                self.crop.requested=None;
+            }
+        }
         if front_ready && self.crop.bridge_visible {
             // 新尺寸的主窗口已完成上一帧的交换，旧画面可以撤下。
             if let Some(layer)=&mut self.crop.bridge {layer.detach(self.hwnd);}
@@ -896,9 +907,34 @@ impl Window {
     }
 
     fn resize_crop(&mut self, canvas:RECT, current:RECT, target:RECT, frame:RECT, timings:&mut WindowUpdateTimings)->bool {
-        // 上一帧的画面单独留在原屏幕位置，本轮移动的 HWND 只承载新画面与输入。
+        if preserve_overlap(current,target)==Some(current) {
+            use windows::Win32::Graphics::Gdi::{GetWindowRgn,OffsetRgn,RGN_AND};
+            unsafe {
+                let clip=CreateRectRgn(0,0,0,0);
+                let client=CreateRectRgn(0,0,current.right-current.left,current.bottom-current.top);
+                // 只保留旧客户区内真正可见的像素，包括圆角和不相连的区域。
+                let copied=GetWindowRgn(self.hwnd,clip).0!=0 && CombineRgn(clip,clip,client,RGN_AND).0!=0
+                    && OffsetRgn(clip,current.left-target.left,current.top-target.top).0!=0;
+                let _=DeleteObject(client);
+                if !copied || !self.move_crop_window(canvas,target) {
+                    let _=DeleteObject(clip);
+                    return false;
+                }
+                // WVR_VALIDRECTS 将旧画面留在屏幕原位，新增区域等新尺寸的首帧交换后再开放。
+                if SetWindowRgn(self.hwnd,clip,false)!=0 {
+                    self.crop.growing_since=Some(Instant::now());
+                } else {
+                    let _=DeleteObject(clip);
+                    self.crop.supported=false;
+                    self.crop.requested=None;
+                }
+                self.region=(i32::MIN,0,0,0);
+                self.glass=None;
+                return true;
+            }
+        }
+        // 静止收紧会裁掉一部分旧像素，使用过渡窗口接手上一帧。
         if !self.cover_previous_frame(current,timings) {return false;}
-        // 改外框之前保留旧画面和当前保守剪区。外框切换后下一帧再安装精确的剪区。
         let current_region=RECT{
             left:self.region.0.saturating_add(current.left),
             top:self.region.1.saturating_add(current.top),
@@ -919,6 +955,12 @@ impl Window {
             }
             self.region=(cover.left,cover.top,cover.right,cover.bottom);
             self.glass=None;
+        }
+        self.move_crop_window(canvas,target)
+    }
+
+    fn move_crop_window(&mut self, canvas:RECT, target:RECT)->bool {
+        unsafe {
             RESIZING_CROP.set(Some((self.hwnd,false)));
             let result=SetWindowPos(self.hwnd,None,canvas.left+target.left,canvas.top+target.top,
                 target.right-target.left,target.bottom-target.top,SWP_NOACTIVATE|SWP_NOZORDER|SWP_FRAMECHANGED);
@@ -1114,7 +1156,9 @@ impl Window {
             let current=self.crop.applied.unwrap_or(full);
             let frame=RECT{left:r.0,top:r.1,right:r.2,bottom:r.3};
             // 隐藏时照常清空窗口区域，避免用 1×1 窗口触发显卡重配。
-            if frame.left<frame.right && frame.top<frame.bottom {
+            if self.crop.growing_since.is_some() {
+                wait=Some(Duration::from_millis(32));
+            } else if frame.left<frame.right && frame.top<frame.bottom {
                 let target=if let Some((tight,transitioning))=self.crop.requested.filter(|_|!self.crop.canvas_changed) {
                     let to_px=|v:f32|v*ppp;
                     let tight=RECT{
@@ -1220,15 +1264,17 @@ impl Window {
         let outline_clip=self.opaque_surface && !hold_startup && !matches!(self.layering,Layering::Active(_));
         // 可靠的透明合成直接绘制软边，分层显示和不透明兜底仍使用原有的输入轮廓。
         let feather=resident_key.is_some() && !self.opaque_surface;
+        let covered_resize=resized && self.crop.bridge_visible
+            || self.crop.growing_since.is_some() && r.0<r.2 && r.1<r.3;
         match resident_key.or_else(||glass.filter(|_|outline_clip).map(|shapes|glass_key(shapes,ppp))) {
             Some(key) => {
-                if !resized && self.glass.as_ref()!=Some(&key) && apply_outline_with_feather(self.hwnd,&key,true,feather,[x,y]) {
+                if !covered_resize && self.glass.as_ref()!=Some(&key) && apply_outline_with_feather(self.hwnd,&key,true,feather,[x,y]) {
                     self.glass=Some(key);
                     // 保留可见外框，供紧凑窗口切换时遮罩上一帧。
                     self.region=r;
                 }
             }
-            None if !resized && (self.region != r || self.glass.is_some()) => {
+            None if !covered_resize && (self.region != r || self.glass.is_some()) => {
                 unsafe {
                     let rgn = CreateRectRgn(r.0, r.1, r.2, r.3);
                     if SetWindowRgn(self.hwnd, rgn, true) != 0 {
@@ -1764,7 +1810,16 @@ mod tests {
     }
 
     #[test]
+    fn crop_growth_keeps_the_screen_overlap_and_hit_coordinates_without_readback() {
+        check_crop_change_without_gl(true);
+    }
+
+    #[test]
     fn crop_readback_failure_restores_full_canvas_and_hit_coordinates() {
+        check_crop_change_without_gl(false);
+    }
+
+    fn check_crop_change_without_gl(growing:bool) {
         use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
         let _guard=NATIVE_STATE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
         let saved=hit().lock().unwrap_or_else(|e|e.into_inner()).clone();
@@ -1775,7 +1830,8 @@ mod tests {
             let hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,windows::core::w!("STATIC"),None,WS_POPUP,
                 canvas.left+compact.left,canvas.top+compact.top,compact.right-compact.left,compact.bottom-compact.top,
                 None,None,None,None).unwrap();
-            let clip=CreateRectRgn(0,0,90,45);
+            SetWindowSubclass(hwnd,Some(subclass),SUBCLASS_ID,0).unwrap();
+            let clip=CreateRoundRectRgn(0,0,90,45,12,12);
             assert_ne!(SetWindowRgn(hwnd,clip,false),0);
             let mut native=Window{hwnd,capture_exclusion:Default::default(),
                 crop:Crop{full:Some(full),applied:Some(compact),supported:true,managed_surface:true,front_ready:true,..Default::default()},
@@ -1783,13 +1839,36 @@ mod tests {
                 browser_state:(None,PollClock::now()),drag_capture:Default::default(),glass:None,backdrop:None,
                 blur:false,blur_unavailable:false,opaque_surface:false,outline:ShapeAlpha::default()};
             let body=eframe::egui::Rect::from_min_max(eframe::egui::pos2(48.0,12.0),eframe::egui::pos2(248.0,138.0));
-            native.request_crop(Some(body),true);
-            // 没有可读的 OpenGL 前缓冲，展开时仍须恢复完整画布。
+            if growing {
+                native.request_crop(Some(body),true);
+            } else {
+                let smaller=eframe::egui::Rect::from_min_max(eframe::egui::pos2(100.0,12.0),eframe::egui::pos2(130.0,25.0));
+                let target=RECT{left:150,top:18,right:195,bottom:38};
+                native.crop.plan.target(compact,target,full,false,Instant::now()-Duration::from_secs(1));
+                native.request_crop(Some(smaller),false);
+            }
             let bounds=(body.left(),body.top(),body.width(),body.height());
             let (repaint,timings)=native.update(bounds,bounds,None,None,None,false,1.5,false,true,None);
             let mut actual=RECT::default();
             GetWindowRect(hwnd,&mut actual).unwrap();
             let mut region=RECT::default();
+            if growing {
+                use windows::Win32::Graphics::Gdi::{GetWindowRgn,PtInRegion};
+                let shown=CreateRectRgn(0,0,0,0);
+                for first in [true,false] {
+                    if !first {
+                        native.begin_crop_frame(false);
+                        native.update(bounds,bounds,None,None,None,false,1.5,false,true,None);
+                    }
+                    assert_ne!(GetWindowRgn(hwnd,shown).0,0);
+                    assert!(PtInRegion(shown,180,30).as_bool(),"旧岛体的中心应留在屏幕原位");
+                    assert!(!PtInRegion(shown,135,9).as_bool(),"交接期间仍须保留原窗口的圆角");
+                    assert!(!PtInRegion(shown,300,120).as_bool(),"新尺寸画面尚未交换时不能露出新增区域");
+                }
+                let _=DeleteObject(shown);
+                native.begin_crop_frame(true);
+                native.update(bounds,bounds,None,None,None,false,1.5,false,true,None);
+            }
             GetWindowRgnBox(hwnd,&mut region);
             let hit_at_panel=inside_hit(360,190);
             let offset=native.paint_offset();
@@ -1802,8 +1881,9 @@ mod tests {
             assert_eq!(region,RECT{left:72,top:18,right:372,bottom:207});
             assert!(hit_at_panel,"面板右下角应使用完整画布的物理坐标");
             assert_eq!(offset,Some([0,0]));
-            assert!(!supported);
+            assert_eq!(supported,growing,"扩容须保留收紧能力；静止收紧时读回失败应恢复固定画布");
             assert_eq!(repaint,Some(Duration::ZERO));
+            if growing {assert_eq!(timings.gl_readback,Duration::ZERO);}
             assert_eq!(timings.crop_overlay,Duration::ZERO);
             assert_eq!(timings.dwm_flush,Duration::ZERO);
         }

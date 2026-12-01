@@ -391,6 +391,7 @@ fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
             ID,
             crate::plugin_status_ui::StatusBackdrop { palette: None, island: eframe::egui::Color32::BLACK },
             false,
+            crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
         );
     };
     let before = frame(&ctx, vec![], &mut draw);
@@ -414,6 +415,7 @@ fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
             ID,
             crate::plugin_status_ui::StatusBackdrop { palette: None, island: eframe::egui::Color32::BLACK },
             false,
+            crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
         );
     });
     assert!(has_text(&after, "便签 1 / 8"));
@@ -429,6 +431,7 @@ fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
             ID,
             crate::plugin_status_ui::StatusBackdrop { palette: None, island: eframe::egui::Color32::BLACK },
             false,
+            crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
         );
     });
     settle(&mut host);
@@ -479,6 +482,7 @@ function action({action}) {
             &card, ID,
             crate::plugin_status_ui::StatusBackdrop { palette: None, island: egui::Color32::BLACK },
             false,
+            crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
         );
     };
     let page = frame(&ctx, vec![], &mut draw);

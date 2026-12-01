@@ -24,7 +24,7 @@ fn fit(saved:Placement,areas:&[Area],frame:Vec2)->Option<Fit>{
 }
 
 #[derive(Default)]
-pub(crate) struct State {path:Option<PathBuf>,saved:Option<Placement>,current:Option<Placement>,opened:bool}
+pub(crate) struct State {path:Option<PathBuf>,saved:Option<Placement>,current:Option<Placement>,opened:bool,dark:Option<bool>}
 impl State {
     pub(crate) fn load()->Self{
         if cfg!(test){return Self::default();}
@@ -35,9 +35,14 @@ impl State {
         let saved=(||{let mut bytes=Vec::new();std::fs::File::open(&path).ok()?.take(4097).read_to_end(&mut bytes).ok()?;
             if bytes.len()>4096{return None;}
             serde_json::from_slice::<Placement>(&bytes).ok().filter(|p|p.valid())})();
-        Self{path:Some(path),saved,current:saved,opened:false}
+        Self{path:Some(path),saved,current:saved,..Default::default()}
     }
     pub(crate) fn open(&mut self)->bool{let first=!self.opened;self.opened=true;first}
+    pub(crate) fn apply_theme(&mut self,ctx:&egui::Context,dark:bool){
+        if self.dark.replace(dark)!=Some(dark) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark{egui::SystemTheme::Dark}else{egui::SystemTheme::Light}));
+        }
+    }
     pub(crate) fn restore(&self,ctx:&egui::Context)->bool{
         if self.current.or(self.saved).is_none() || ctx.viewport_id()==egui::ViewportId::ROOT{return false;}
         let mut areas=work_areas();for area in &mut areas{area.scale*=ctx.zoom_factor();}
@@ -63,6 +68,7 @@ impl State {
     }
     pub(crate) fn close(&mut self)->bool{
         let was_open=std::mem::take(&mut self.opened);
+        self.dark=None;
         if was_open{self.persist();}
         was_open
     }

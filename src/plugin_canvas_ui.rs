@@ -227,6 +227,7 @@ fn draw_canvas(
 ) -> LiveResult {
     let options = LiveOptions {
         now: chrono::Utc::now(),
+        interaction_interval: crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
         revision: 0,
         allow_action: false,
         interactive: false,

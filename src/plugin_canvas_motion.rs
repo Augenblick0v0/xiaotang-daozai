@@ -34,6 +34,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub(crate) struct LiveOptions {
     pub now: DateTime<Utc>,
+    pub interaction_interval: Duration,
     pub revision: u64,
     pub allow_action: bool,
     pub interactive: bool,
@@ -189,7 +190,7 @@ pub(crate) fn draw_live_with_pet(
             result.hit = None;
         }
         if result.animating {
-            result.schedule(Duration::from_nanos(16_666_667));
+            result.schedule(options.interaction_interval);
         } else if looping {
             result.schedule(Duration::from_nanos(33_333_334));
         }
@@ -266,7 +267,7 @@ impl LiveState {
             if let Some(effect) = node.looping.as_ref() {
                 *looping = true;
                 let period = f64::from(effect.period_ms) / 1000.0;
-                // 循环相位按 30 Hz 取样，短过渡仍可按 60 Hz 绘制。
+                // 循环相位按 30 Hz 取样，短过渡按屏幕刷新节奏绘制。
                 let phase = (((time * 30.0).floor() / 30.0).rem_euclid(period) / period) as f32;
                 match effect.kind {
                     LoopKind::Pulse => {
