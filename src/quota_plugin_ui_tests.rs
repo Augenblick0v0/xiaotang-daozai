@@ -63,7 +63,8 @@ fn plugin_quota_uses_the_existing_panel_without_changing_builtin_accounts() {
         "example.panel-first",
         "模拟积分源",
         json!({
-            "windows":[{"label":"当月模拟积分","remaining":680,"limit":1000,"unit":"积分"}]
+            "windows":[{"label":"当月模拟积分","remaining":680,"limit":1000,"unit":"积分"},
+                       {"label":"当月费用","used":2.5,"unit":"USD"}]
         }),
     );
     install(
@@ -91,6 +92,7 @@ fn plugin_quota_uses_the_existing_panel_without_changing_builtin_accounts() {
     h.hover(H::local(230.0, 65.0), 0.25);
     assert!(shows(&h, "当月模拟积分"));
     assert!(shows(&h, "680 / 1000 积分"));
+    assert!(shows(&h, "已用 2.5 USD"));
     assert_eq!(h.app.quota.config, original);
     assert_eq!(h.app.quota.rows.len(), 1);
     if let Some(path) = std::env::var_os("DAOZAI_PLUGIN_QUOTA_PREVIEW") {

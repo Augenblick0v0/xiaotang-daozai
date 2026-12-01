@@ -139,48 +139,47 @@
         },
         "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"},
         "sources": {
-          "description": "实验。每个来源的 key 须唯一。URL 占位符只能出现在路径和查询串。",
+          "description": "每个来源的 key 须唯一。URL 路径和查询串可使用 settings 占位符及 UTC 时间占位符。",
           "type": "array", "minItems": 1, "maxItems": 3,
           "items": {
             "type": "object",
             "properties": {
               "key": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
-              "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"}
+              "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"},
+              "credential": {"$ref": "#/$defs/networkCredentialId", "description": "引用 network.credentials 中完全匹配的 ID。使用命名凭据时，省略表示匿名请求。"},
+              "headers": {
+                "type": "object", "maxProperties": 2,
+                "description": "来源的固定公开请求头。名称忽略大小写且须唯一，并与凭据使用的请求头区分。",
+                "propertyNames": {"pattern": "^[Aa][Nn][Tt][Hh][Rr][Oo][Pp][Ii][Cc]-(?:[Vv][Ee][Rr][Ss][Ii][Oo][Nn]|[Bb][Ee][Tt][Aa])$"},
+                "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~](?:[ -~]*[!-~])?$", "not": {"pattern": "[^ -~]"}},
+                "if": {"minProperties": 2},
+                "then": {"not": {"anyOf": [
+                  {"propertyNames": {"pattern": "-[Vv][Ee][Rr][Ss][Ii][Oo][Nn]$"}},
+                  {"propertyNames": {"pattern": "-[Bb][Ee][Tt][Aa]$"}}
+                ]}}
+              }
             },
             "required": ["key", "url"],
             "additionalProperties": false
           }
         },
         "minRefreshSeconds": {"type": "integer", "minimum": 60, "maximum": 86400},
-        "credential": {
-          "type": "object",
-          "properties": {
-            "label": {"type": "string", "minLength": 1, "maxLength": 80},
-            "header": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9!#$%&'*+.^_\u0060|~-]+$"},
-            "prefix": {"type": "string", "maxLength": 80, "pattern": "^[ -~]*$"},
-            "exchange": {
-              "description": "由宿主用已授权凭据换取短效令牌。URL 须使用 network.hosts 中的固定 HTTPS 地址。body 中恰有一个值为 $raw。",
-              "type": "object", "additionalProperties": false,
-              "required": ["url", "method", "body", "token_path", "expires_in_path"],
-              "properties": {
-                "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/?#!@]+(?:/[^?#]*)?$"},
-                "method": {"const": "POST"},
-                "body": {
-                  "type": "object", "minProperties": 1, "maxProperties": 8,
-                  "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,39}$"},
-                  "additionalProperties": {"type": "string", "maxLength": 256, "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"}
-                },
-                "token_path": {"$ref": "#/$defs/credentialExchangePath"},
-                "expires_in_path": {"$ref": "#/$defs/credentialExchangePath"}
-              }
-            }
-          },
-          "required": ["label", "header"],
-          "additionalProperties": false
+        "credential": {"$ref": "#/$defs/networkCredential", "unevaluatedProperties": false},
+        "credentials": {
+          "description": "命名凭据。ID 忽略大小写时也须唯一，来源按 ID 引用。",
+          "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/networkCredential",
+            "properties": {"id": {"$ref": "#/$defs/networkCredentialId"}},
+            "required": ["id"], "unevaluatedProperties": false
+          }
         }
       },
       "required": ["hosts"],
-      "not": {"required": ["url", "sources"]},
+      "dependentRequired": {"credentials": ["sources"]},
+      "not": {"anyOf": [{"required": ["url", "sources"]}, {"required": ["credential", "credentials"]}]},
+      "if": {"required": ["sources"], "properties": {"sources": {"contains": {"required": ["credential"]}}}},
+      "then": {"required": ["credentials"]},
       "additionalProperties": false
     },
     "attribution": {
@@ -546,6 +545,31 @@
           "default": " ",
           "maxLength": 8,
           "not": {"pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"}
+        }
+      }
+    },
+    "networkCredentialId": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,39}$"},
+    "networkCredential": {
+      "type": "object", "required": ["label", "header"],
+      "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": 80},
+        "header": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9!#$%&'*+.^_\u0060|~-]+$"},
+        "prefix": {"type": "string", "maxLength": 80, "pattern": "^[ -~]*$"},
+        "exchange": {
+          "description": "由宿主用已授权凭据换取短效令牌。URL 须使用 network.hosts 中的固定 HTTPS 地址。body 中恰有一个值为 $raw。",
+          "type": "object", "additionalProperties": false,
+          "required": ["url", "method", "body", "token_path", "expires_in_path"],
+          "properties": {
+            "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/?#!@]+(?:/[^?#]*)?$"},
+            "method": {"const": "POST"},
+            "body": {
+              "type": "object", "minProperties": 1, "maxProperties": 8,
+              "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,39}$"},
+              "additionalProperties": {"type": "string", "maxLength": 256, "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"}
+            },
+            "token_path": {"$ref": "#/$defs/credentialExchangePath"},
+            "expires_in_path": {"$ref": "#/$defs/credentialExchangePath"}
+          }
         }
       }
     },
@@ -1045,7 +1069,7 @@
             "capabilities": {"contains": {"const": "action"}},
             "network": {"not": {"anyOf": [
               {"required": ["url"]}, {"required": ["sources"]},
-              {"required": ["credential"]}, {"required": ["minRefreshSeconds"]}
+              {"required": ["credential"]}, {"required": ["credentials"]}, {"required": ["minRefreshSeconds"]}
             ]}}
           }
         }

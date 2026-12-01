@@ -173,7 +173,11 @@ JS 卡片可用空权限，或申请一个本地只读数据源。材质插件�
 - HTTPS 每次请求都按白名单核对地址，只连接解析出的公网地址，使用 443 端口。每个来源禁用代理和重定向，超时 10 秒，响应最多 256 KiB UTF-8。
 - 脚本收到状态和响应文本。路径、地址、密钥及文件和网络操作留在宿主。
 
-需要密钥的清单可声明 `credential`。宿主将密钥保存在 Windows 凭据管理器，按声明的请求头和前缀向每个来源发送。撤销授权或卸载会删除密钥。更新时改动域名白名单、来源或凭据配置，需要重新确认授权。以下是使用 GoldAPI.io 的清单片段。
+每个 HTTPS 来源都可以选择自己的凭据。在 `network.credentials` 声明 1 至 3 个条目，每个条目填写 `id`、给用户看的 `label`、请求头 `header`，有前缀时再填 `prefix`。ID 以英文字母开头，后面可用英文字母、数字、下划线或连字符，最多 40 个字符，忽略大小写后也须唯一。每个 `sources[].credential` 填写大小写完全相同的 ID。多个来源可以复用同一份凭据，省略引用的来源匿名访问。例如一个插件同时展示 DeepSeek 余额与用量时，可让余额来源引用 API Key，用量来源单独引用用户授权的会话令牌。
+
+各凭据由宿主分开保存在 Windows 凭据管理器。用户可以单独填写或更换其中一项，其他来源继续使用自己的凭据。撤销整个数据源授权或卸载会清除插件的凭据。更新改动域名、来源、凭据绑定或公开请求头时，需要重新确认授权。
+
+原有 `network.credential` 继续向所有来源注入同一份凭据。`network.credential` 和 `network.credentials` 只能选一种。命名凭据搭配 `network.sources` 使用。以下是沿用单份凭据的 GoldAPI.io 清单片段。
 
 ```json
 {
@@ -198,11 +202,21 @@ JS 卡片可用空权限，或申请一个本地只读数据源。材质插件�
 
 `network.sources` 按清单中的 key 向脚本提供 `sources`，例如 `sources.gold`。文件、本机 HTTP 和旧版单一 HTTPS 仍使用 `source`。每个来源未授权为 `{status:"unconfigured"}`，无法读取为 `{status:"offline"}`，读取成功为 `{status:"ready",text:"…"}`。校验和打包时传入 `unconfigured`。单个来源失败后独立退避，间隔依次为正常值的 1、2、4、8 倍，退避上限为 30 分钟，并遵守用户设置的正常间隔。成功一次后恢复正常周期。
 
+报表的时间范围可以写在 `sources[].url` 的路径或查询串。同一轮刷新使用同一个 UTC 时刻。Unix 格式是整秒，ISO 格式形如 `2026-12-01T00:00:00Z`。
+
+| 时刻 | Unix 格式 | ISO 格式 |
+| --- | --- | --- |
+| 当天 00:00 UTC | `{time.dayStartUnix}` | `{time.dayStartIso}` |
+| 当月 1 日 00:00 UTC | `{time.monthStartUnix}` | `{time.monthStartIso}` |
+| 本轮刷新时刻 | `{time.nowUnix}` | `{time.nowIso}` |
+
+需要声明 API 版本的来源可填写 `sources[].headers`。目前支持 `anthropic-version` 和 `anthropic-beta` 两个固定公开请求头，只随该来源的 GET 请求发送。头名忽略大小写，同名只能出现一次，并且要与凭据请求头区分。值长 1 至 128 个可见 ASCII 字符，中间可以有空格。密钥和令牌由 `credential` 注入。
+
 `timer` 按 `refreshSeconds` 调度。声明 `minRefreshSeconds` 后，所属插件设置页提供「刷新间隔」，可在该值至 86400 秒之间选择，未设置时使用 `refreshSeconds` 下限校正后的值。清单可选填 `attribution`，宿主在状态页和已安装详情显示来源与最近成功取数时间。
 
 `refreshSeconds` 默认为 60，通常可填 60 至 86400 秒。JS 插件使用 `owner: "status"`、声明 `timer` 并使用 `permissions: {"source.read": "loopback"}` 时，可填 5 至 86400 秒。用户授权本机地址后，该插件的状态页展开且正在显示，或该插件的常驻卡片正在岛上显示时，岛仔才按低于 60 秒的间隔刷新。两个位置均不可见或 Windows 锁屏时，后台刷新间隔至少为 60 秒。连续取数失败时，宿主逐步延长重试间隔。
 
-`network.credential.exchange` 可把用户授权的 API 密钥换成短效令牌。以下是 WPS Agent API 的凭据声明。交换地址和数据源各自使用的域名都要列在 `network.hosts`。岛仔向交换地址发送固定 JSON POST，之后在只读 GET 中填入 `header` 和 `prefix`。令牌只在宿主内存中缓存，到续期时间后随下次读取换取。
+单份凭据和每个命名凭据均可声明 `exchange`，把用户授权的 API 密钥换成短效令牌。以下是 WPS Agent API 的凭据声明。交换地址和数据源各自使用的域名都要列在 `network.hosts`。岛仔向交换地址发送固定 JSON POST，之后在只读 GET 中填入 `header` 和 `prefix`。令牌在宿主内存中按凭据缓存，到续期时间后随下次读取换取。
 
 ```json
 {
@@ -245,10 +259,21 @@ function refresh({ source }) {
 }
 ```
 
-- `windows` 可提供 1 至 3 项，每项填写 `label`。百分比使用 `remaining_pct`，范围为 0 到 100。真实数值使用非负的 `remaining` 和 `unit`，可另填正数 `limit`，保留原单位。
+- `windows` 可提供 1 至 3 项，每项填写 `label`。剩余百分比用 `remaining_pct`（0 至 100），剩余数量用 `remaining` 和 `unit`，已用数量或费用用 `used` 和 `unit`。三种写法每项选一种。`remaining` 和 `used` 均为非负数，可另填正数 `limit`。实际用量可以超过限额。
 - 每项可填 `period_secs` 和 `reset_at`，分别是周期秒数和重置 Unix 时间戳。整份额度可选 `expires_at`，用于显示到期 Unix 时间戳。到期与重置各自独立。
 - 可返回 `quota: null` 撤下当前读数。申请取数权限的插件，在未授权或读取失败时由宿主管理撤下；其他来源的数据和选中设置可继续使用。暂停额度页或停用插件时，该来源会撤下。面板手动刷新会同时触发已启用的额度插件。
 - 额度输出保留在本次运行中。若插件声明了 `storage`，脚本可额外返回自己的私有存储。打包校验时源状态为 `unconfigured`，入口应能处理该状态。
+
+#### OpenAI 和 Claude 的本月 API 费用
+
+[本月 API 费用样例](../../spike/examples/ai-monthly-cost)显示两家组织从 UTC 月初起已报告的 API 费用。打开插件的「授权数据源」，可只填写其中一家的组织管理密钥。
+
+| 来源 | 凭据和时间范围 | 费用字段 |
+| --- | --- | --- |
+| OpenAI `/v1/organization/costs` | OpenAI 组织 Admin API Key，`Authorization: Bearer …`。用 `start_time={time.monthStartUnix}&limit=31` 覆盖本月的每日分桶。 | 将各分桶中以 `usd` 计的 `results[].amount.value` 相加。 |
+| Claude `/v1/organizations/analytics/cost` | Claude Console 组织 Admin API Key，`x-api-key`。用 `starting_at={time.monthStartIso}` 查询本月，另送 `anthropic-version` 与 `anthropic-beta`。 | `data[].cost.amount` 是美元的美分字符串，除以 100 后显示美元。 |
+
+清单为两个来源各自引用一个凭据 ID。脚本只读取 `sources.openai` 和 `sources.claude`，按已收到的完整报表返回 `{label:"OpenAI 本月", used:12.34, unit:"美元"}` 等额度项。来源未就绪、报表仍有下一页，或 Claude 尚未发布该区间的数据时，样例省略对应项。数据更新频率以服务商为准。[完整清单](../../spike/examples/ai-monthly-cost/plugin.json) · [OpenAI 组织费用 API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs) · [Claude 用量与费用 API](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api)
 
 ### 结构化状态卡和详情页
 

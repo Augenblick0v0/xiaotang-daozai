@@ -41,6 +41,12 @@ mod market_state;
 #[cfg(windows)]
 #[path = "source_https.rs"]
 mod source_https;
+#[cfg(windows)]
+#[path = "source_request.rs"]
+mod source_request;
+#[cfg(windows)]
+#[path = "source_secrets.rs"]
+mod source_secrets;
 #[path = "source_read.rs"]
 mod source_read;
 #[path = "script_settings.rs"]
@@ -1850,54 +1856,6 @@ impl LocalPlugins {
         self.records.get(id)?.source_grant()
     }
 
-    #[cfg(windows)]
-    fn set_source_grant(&mut self, id: &str, grant: Option<SourceGrant>) -> Result<()> {
-        self.set_source_grant_with_secret(id, grant, None)
-    }
-
-    #[cfg(windows)]
-    fn set_source_grant_with_secret(&mut self, id: &str, grant: Option<SourceGrant>, secret: Option<&str>) -> Result<()> {
-        let mut record = self.installed(id)?;
-        let kind = record.source_kind().ok_or_else(|| fail("此插件未声明数据源"))?;
-        if grant.as_ref().is_some_and(|grant| grant.kind() != kind) {
-            return Err(fail("数据源类型与插件申请不一致"));
-        }
-        let credential = record.network().and_then(|network| network.credential.as_ref());
-        let previous_secret = if let Some(grant) = grant.as_ref().filter(|grant| grant.kind() == SourceKind::Https) {
-            if !record.network().is_some_and(|network| network.accepts(grant)) {
-                return Err(fail("授权范围与插件的 HTTPS 数据源声明不一致"));
-            }
-            if let Some(config) = credential {
-                let secret = secret.ok_or_else(|| fail("请输入数据源密钥"))?;
-                config.header_value(secret)?;
-                self.forget_view(id);
-                let previous = source_https::load_secret(id)?;
-                source_https::save_secret(id, secret)?;
-                Some(previous)
-            } else {
-                None
-            }
-        } else {
-            if credential.is_some() && grant.is_none() {
-                self.forget_view(id);
-                source_https::delete_secret(id)?;
-            }
-            None
-        };
-        if record.source_grant != grant {
-            record.source_grant = grant;
-            if let Err(error) = self.put(id, record) {
-                match previous_secret {
-                    Some(Some(previous)) => source_https::save_secret(id, &previous)?,
-                    Some(None) => source_https::delete_secret(id)?,
-                    None => {}
-                }
-                return Err(error);
-            }
-            self.forget_view(id);
-        }
-        Ok(())
-    }
     fn save(&mut self, id: &str, v: Values) -> Result<()> {
         let mut r = self.installed(id)?;
         #[cfg(windows)]
@@ -2006,12 +1964,16 @@ impl LocalPlugins {
     }
 
     fn uninstall(&mut self, id: &str, keep: bool) -> Result<()> {
-        let mut r = self.installed(id)?;
+        let record = self.installed(id)?;
         #[cfg(windows)]
-        if r.network().is_some_and(|network| network.credential.is_some()) {
-            self.forget_view(id);
-            source_https::delete_secret(id)?;
-        }
+        return source_secrets::with_changes(id, &source_secrets::cleared(record.network()), || {
+            self.finish_uninstall(id, keep, record)
+        });
+        #[cfg(not(windows))]
+        self.finish_uninstall(id, keep, record)
+    }
+
+    fn finish_uninstall(&mut self, id: &str, keep: bool, mut r: Record) -> Result<()> {
         #[cfg(feature = "sdk-material")]
         if self.selected_material.as_deref() == Some(id) {
             self.activate_material(None, false)?;
