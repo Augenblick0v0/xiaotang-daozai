@@ -152,6 +152,11 @@ class WinHidMcReportTest(unittest.TestCase):
                                input_length=19, output_length=0)
         self.assertIs(self.metadata(rapoo)["rapoo_passive_vt_report_verified"], True)
         self.assertEqual(rapoo.report_calls, [(0, 7, 19)])
+        vt9_mini = FakeHidMetadata(vid=0x24AE, pid=0x1861, page=0xFF00, usage=0x0E,
+                                  input_length=32, output_length=0)
+        self.assertIs(self.metadata(vt9_mini, interface=0)["rapoo_vt9_mini_report_verified"], False)
+        self.assertIs(self.metadata(vt9_mini, interface=1)["rapoo_vt9_mini_report_verified"], True)
+        self.assertEqual(vt9_mini.report_calls, [(0, 0xBB, 32)])
         s9 = FakeHidMetadata(vid=0x372E, pid=0x1026, page=0xFF06, usage=1, feature_length=64)
         self.assertIs(self.metadata(s9)["eweadn_s9_pro_report_verified"], True)
         self.assertEqual(s9.report_calls, [(2, 3, 64)])
