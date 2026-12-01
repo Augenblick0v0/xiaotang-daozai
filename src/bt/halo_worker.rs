@@ -79,8 +79,8 @@ pub(super) struct Reading {
 
 impl Reading {
     fn is_recent_sample(&self, now: Instant) -> bool {
+        // 组件确认型号时也会给出采样时间，设备可能没有电量或充电状态。
         self.online != Some(false)
-            && (self.level.is_some() || self.charging.is_some())
             && self
                 .sampled_at
                 .is_some_and(|at| now.saturating_duration_since(at) <= super::FRESH_FOR)
@@ -780,6 +780,29 @@ mod tests {
             .devices
             .iter()
             .all(|device| device.sampled_at.is_none()));
+    }
+
+    #[test]
+    fn halo_publishes_verified_receiver_identity_without_a_battery_value() {
+        let worker = Worker { shared: Arc::new(Shared::default()), thread: None };
+        let instance = r"USB\VID_05AC&PID_024F\ZH980-RADIO";
+        worker.set_targets(1, vec![Receiver {
+            vid: 0x05AC, pid: 0x024F, usb_instance: instance.into(),
+        }]);
+        let targets = worker.shared.state().targets.as_ref().unwrap().clone();
+        let now = Instant::now();
+        let report = json!({
+            "key":"zh980", "name":"佐赫 ZH980", "kind":"keyboard",
+            "level":null, "charging":null, "online":true,
+            "vid":0x05AC, "pid":0x024F, "usb_instance":instance, "fresh":true, "age_ms":0
+        });
+        let snapshot = validate_reply(reply(vec![report]), 4, &targets, now, now).unwrap();
+        worker.shared.publish(&targets, snapshot);
+        let snapshot = worker.snapshot(now).unwrap();
+        assert_eq!(snapshot.devices.len(), 1);
+        assert_eq!(snapshot.devices[0].name, "佐赫 ZH980");
+        assert_eq!(snapshot.devices[0].level, None);
+        assert_eq!(snapshot.devices[0].charging, None);
     }
 
     #[test]

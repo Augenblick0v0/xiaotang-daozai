@@ -80,6 +80,9 @@ class RapooVt9AirProvider(Provider):
         if (caps["input"], caps["output"]) != (_RAPOO_REPORT_LEN, _RAPOO_REPORT_LEN):
             return None
         connections = [self._connection, *(c for c in _RAPOO_CONNECTIONS if c != self._connection)]
+        # 本轮失败后下次换一个起点；只有收到有效电量才优先复用命中的连接。
+        self._connection = _RAPOO_CONNECTIONS[(_RAPOO_CONNECTIONS.index(self._connection) + 1)
+                                              % len(_RAPOO_CONNECTIONS)]
         index = 0
         for _ in range(6):
             connection = connections[index]
@@ -105,9 +108,6 @@ class RapooVt9AirProvider(Provider):
                 index += 1
                 if index == len(connections):
                     break
-        # 静默固件可能到第六次才回复；本轮仍无读数时，下轮换一个连接起步。
-        self._connection = _RAPOO_CONNECTIONS[(_RAPOO_CONNECTIONS.index(self._connection) + 1)
-                                              % len(_RAPOO_CONNECTIONS)]
         return None
 
     def poll(self):

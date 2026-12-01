@@ -151,6 +151,34 @@ class MouseReceiversTests(unittest.TestCase):
                 self.assertEqual((status.level, status.charging), (100, True))
                 self.assertEqual([frame[1] for frame in device.writes], expected)
 
+    def test_rapoo_retries_another_connection_on_the_next_poll_after_io_failure(self):
+        row = metadata(0x24AE, 0x1200, 0xFF00, 0x000E)
+        for failure in ("read-timeout", "write-error", "short-write"):
+            with self.subTest(failure=failure):
+                class Device(FakeDevice):
+                    def write(self, data):
+                        size = super().write(data)
+                        if data[1] != 0x02 and failure == "write-error":
+                            raise OSError("写入失败")
+                        if data[1] != 0x02 and failure == "short-write":
+                            return size - 1
+                        return size
+
+                    def get_input_report(self, report_id, size):
+                        if self.writes[-1][1] != 0x02:
+                            raise TimeoutError("读取超时")
+                        return RAPOO_REPLY
+
+                device = Device(32, 32, [])
+                hid = SimpleNamespace(enumerate=lambda *_: [row], device=lambda: device)
+                provider = mouse_receivers.RapooVt9AirProvider()
+                with patch.object(mouse_receivers, "hid", hid), patch.object(mouse_receivers, "sleep"):
+                    levels = [[r.level for r in provider.poll()] for _ in range(4)]
+                    self.assertEqual(levels, [[], [], [94], [94]])
+                    self.assertEqual([query[1] for query in device.writes], [0, 0xA5, 2, 2])
+                    self.assertEqual(mouse_receivers.RapooVt9AirProvider().poll(), [])
+                    self.assertEqual(device.writes[-1][1], 0)
+
     def test_cloud_iii_s_only_writes_to_query_collections(self):
         command = metadata(0x03F0, 0x02CC, 0xFF13, 1, "command", 3)
         notice = metadata(0x03F0, 0x02CC, 0x01C0, 1, "notice", 3)
