@@ -14,6 +14,7 @@ class _VerifiedReceiverProvider(Provider):
     identity_string = None
     report_proof = None
     approximate = False
+    confirmed_identity = False
 
     def matches(self, row):
         if ((row.get("vendor_id"), row.get("product_id")) != self.receiver
@@ -50,7 +51,8 @@ class _VerifiedReceiverProvider(Provider):
         level, charging = sample
         return [DeviceStatus(self.name, self.device_name, level=level, charging=charging is True,
                              source=self.name, kind=self.kind, charging_known=charging is not None,
-                             approx=f"about {level}%" if self.approximate and level is not None else "")]
+                             approx=f"about {level}%" if self.approximate and level is not None else "",
+                             ui_params={"daozai_identity_confirmed": True} if self.confirmed_identity else {})]
 
     def read_selected_collection(self, device, _row):
         return self.read_battery(device)
@@ -901,34 +903,143 @@ class VgnF2TurboPlusProvider(_VerifiedReceiverProvider):
         return battery[0], {0: False, 1: True}.get(battery[1])
 
 
-class VgnV87ProV2Provider(_VerifiedReceiverProvider):
-    # VGN HUB 把 2A06 路由到 Bytech V3 的 getBatteryStatus，报告号取自 HID 描述符。
-    # https://drive.vgnlab.com.cn/assets/vendor-bytech-BFFWoupK.js
-    name = "vgn_v87_pro_v2"
-    device_name = "VGN V87 Pro V2"
+class _VgnBytechKeyboardProvider(_VerifiedReceiverProvider):
     kind = "keyboard"
-    receiver = 0x391D, 0x2A06
     usage = 0xFF60, 0x0061
-    interfaces = (3,)
-    identity_string = "product_string", "vgn v87pro v2 2.4g dongle"
     report_lengths = 64, 64, None
+    report_charging = True
+    drain_reports = 4
 
     def matches(self, row):
-        return super().matches(row) and bool(row.get("vgn_v87_pro_v2_report_id"))
+        return super().matches(row) and bool(row.get(self.report_id_key))
 
-    @staticmethod
-    def read_selected_collection(device, row):
-        report_id = row["vgn_v87_pro_v2_report_id"]
+    def read_selected_collection(self, device, row):
+        report_id = row[self.report_id_key]
         request = bytes((report_id, 0x87, 0, 0, 1)).ljust(63, b"\0")
         request += bytes(((255 - sum(request)) & 0xFF,))
 
         def decode(reply):
             if (len(reply) == 64 and reply[:3] == request[:3] and reply[4:6] == b"\x01\x00"
                     and 2 <= reply[6] <= 56 and 1 <= reply[7] <= 100):
-                return reply[7], bool(reply[8] & 0xF0)
+                return reply[7], bool(reply[8] & 0xF0) if self.report_charging else None
             return None
 
-        return _read_interrupt_battery(device, request, decode, timeout=1.0)
+        return _read_interrupt_battery(device, request, decode, drain_reports=self.drain_reports, timeout=1.0)
+
+
+class VgnV87ProV2Provider(_VgnBytechKeyboardProvider):
+    # VGN HUB 把 2A06 路由到 Bytech V3 的 getBatteryStatus，报告号取自 HID 描述符。
+    # https://drive.vgnlab.com.cn/assets/vendor-bytech-BFFWoupK.js
+    name = "vgn_v87_pro_v2"
+    device_name = "VGN V87 Pro V2"
+    receiver = 0x391D, 0x2A06
+    interfaces = (3,)
+    identity_string = "product_string", "vgn v87pro v2 2.4g dongle"
+    report_id_key = "vgn_v87_pro_v2_report_id"
+
+
+class VgnV98ProV4Provider(_VgnBytechKeyboardProvider):
+    # 2A03 已有实测直连回包。2A04 和 TIMI 沿用驱动中的同一只读指令。
+    # https://github.com/wushuai0802/myfinder-device-battery/pull/1333
+    name = "vgn_v98_pro_v4"
+    device_name = "VGN V98 Pro V4"
+    receiver = 0x391D, 0x2A03
+    report_id_key = "vgn_v98_pro_v4_report_id"
+    report_charging = False
+    drain_reports = 64
+
+
+class VgnV98ProV4AlternateProvider(VgnV98ProV4Provider):
+    name = "vgn_v98_pro_v4_alt"
+    receiver = 0x391D, 0x2A04
+
+
+class VgnV98ProV4TimiProvider(VgnV98ProV4Provider):
+    name = "vgn_v98_pro_v4_timi"
+    device_name = "VGN V98 Pro V4 TIMI"
+    receiver = 0x391D, 0x2A0A
+
+
+class _HuafendaDeviceInfoProvider(_VerifiedReceiverProvider):
+    kind = "keyboard"
+    usage = 0xFF60, 0x0061
+    report_lengths = None, None, None
+    report_proof = "huafenda_device_info_verified"
+    confirmed_identity = True
+
+    def matches(self, row):
+        product = (row.get("product_string") or "").strip().casefold()
+        return super().matches(row) and product in self.product_strings
+
+    def read_selected_collection(self, device, row):
+        caps = device.get_report_lengths()
+        size = caps["output"]
+        if size not in (33, 65) or caps["input"] != size:
+            return None
+        chunk = min(self.info_size, size - 9)
+        # 型号和电量都在第一个分包，只需读取地址 0。
+        request = bytes((0, 0xAA, 0x10, chunk, 0, 0, 0, int(chunk == self.info_size))).ljust(size, b"\0")
+
+        def decode(reply):
+            if len(reply) == size and reply[0] == 0:
+                reply = reply[1:]
+            if (len(reply) != size - 1 or reply[:2] != b"\x55\x10"
+                    or not 19 <= reply[2] <= chunk or reply[3:5] != b"\0\0"):
+                return None
+            return self.device_info(reply[8:], row)
+
+        return _read_interrupt_battery(device, request, decode, timeout=0.5)
+
+
+class EweadnX87V2Provider(_HuafendaDeviceInfoProvider):
+    # E HUB 3.0 的 2.4G 设备信息。FEF9 还被 X87 Neon 等型号使用。
+    # https://www.eweadn.com/driveDownload
+    name = "eweadn_x87_v2"
+    device_name = "前行者 X87 V2"
+    receiver = 0x0C45, 0xFEF9
+    product_strings = ("2.4g dongle", "x87 v2")
+    info_size = 56
+
+    def is_model(self, info, row):
+        if info[12:16] == b"\x03\x00\x0a\x00":
+            return False
+        product = (row.get("product_string") or "").strip().casefold()
+        return product == "x87 v2" or info[4:8] == b"\x45\x0c\xbb\x80"
+
+    def device_info(self, info, row):
+        if info[16] != 2 or not self.is_model(info, row):
+            return None
+        level = info[17]
+        charging = {0: False, 1: True, 2: True}.get(info[18])
+        if level > 100 or (level == 0 and charging is not True):
+            return None, None
+        return level, charging
+
+
+class EweadnX87V2OneKProvider(EweadnX87V2Provider):
+    name = "eweadn_x87_v2_1k"
+    device_name = "前行者 X87 V2 (1K)"
+    receiver = 0x0C45, 0xFEFA
+    product_strings = ("eweadn x87",)
+
+    def is_model(self, info, _row):
+        return info[14:16] == b"\x7e\x00" or info[4:8] == b"\x45\x0c\xb3\x80"
+
+
+class ZornherZh980Provider(_HuafendaDeviceInfoProvider):
+    # 佐赫驱动按厂商 10 和产品 2 匹配 ZH980。有线版也使用同一 VID/PID。
+    # https://zuohe.driveall.cn/
+    name = "zornher_zh980"
+    device_name = "佐赫 ZH980"
+    receiver = 0x05AC, 0x024F
+    product_strings = ("2.4g dongle",)
+    info_size = 48
+
+    @staticmethod
+    def device_info(info, _row):
+        if info[12:16] == b"\x0a\x00\x02\x00":
+            return None, None
+        return None
 
 
 class HecateG4mProProvider(_VerifiedReceiverProvider):

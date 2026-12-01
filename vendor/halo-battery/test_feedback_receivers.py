@@ -125,6 +125,75 @@ class FeedbackReceiversTests(unittest.TestCase):
         with patch.object(readers, "hid", hid):
             return provider().poll()
 
+    def test_x87_v2_shared_receiver_uses_inner_model_and_wireless_mode(self):
+        provider = readers.EweadnX87V2Provider
+        selected = row(provider, product_string="2.4G Dongle")
+        request = report("00 AA 10 18", 33)
+        reply = report("55 10 18 00 00 00 00 00 00 00 00 00 45 0C BB 80 "
+                       "00 00 00 00 00 00 00 00 02 4E 01", 32)
+        device = FakeDevice((33, 33, 0), [request[1:], reply])
+        status, = self.poll(provider, device, selected)
+        self.assertEqual((status.name, status.level, status.charging), ("前行者 X87 V2", 78, True))
+        self.assertEqual(device.writes, [("output", request)])
+
+        for changed in (reply[:14] + b"\x06" + reply[15:], reply[:24] + b"\0" + reply[25:],
+                        reply[:20] + b"\x03\0\x0a\0" + reply[24:],
+                        reply[:3] + b"\x18" + reply[4:]):
+            self.assertEqual(self.poll(provider, FakeDevice((33, 33, 0), [changed]), selected), [])
+
+        asleep = reply[:25] + b"\0\0" + reply[27:]
+        status, = self.poll(provider, FakeDevice((33, 33, 0), [asleep]), selected)
+        self.assertIsNone(status.level)
+        self.assertFalse(status.charging_known)
+        self.assertTrue(status.ui_params["daozai_identity_confirmed"])
+
+    def test_x87_v2_1k_accepts_the_official_product_on_65_byte_reports(self):
+        provider = readers.EweadnX87V2OneKProvider
+        request = report("00 AA 10 38 00 00 00 01", 65)
+        reply = report("00 55 10 38 00 00 00 00 00 00 00 00 00 45 0C FA FE "
+                       "00 00 00 00 00 00 7E 00 02 5A 00", 65)
+        selected = row(provider, product_string="EWEADN X87")
+        device = FakeDevice((65, 65, 0), [reply])
+        status, = self.poll(provider, device, selected)
+        self.assertEqual((status.name, status.level, status.charging), ("前行者 X87 V2 (1K)", 90, False))
+        self.assertEqual(device.writes, [("output", request)])
+        different = FakeDevice((65, 65, 0), [reply])
+        self.assertEqual(self.poll(provider, different, {**selected, "product_string": "2.4G Dongle"}), [])
+        self.assertEqual(different.opened, [])
+
+    def test_zh980_reports_identity_only_after_official_model_pair(self):
+        provider = readers.ZornherZh980Provider
+        selected = row(provider, product_string="2.4G Dongle")
+        reply = report("55 10 30 00 00 00 00 00 00 00 00 00 AC 05 4F 02 "
+                       "00 00 00 00 0A 00 02 00 02 54 01", 64)
+        device = FakeDevice((65, 65, 0), [reply])
+        status, = self.poll(provider, device, selected)
+        self.assertEqual((status.name, status.level, status.charging_known), ("佐赫 ZH980", None, False))
+        self.assertTrue(status.ui_params["daozai_identity_confirmed"])
+        self.assertEqual(device.writes, [("output", report("00 AA 10 30 00 00 00 01", 65))])
+        self.assertEqual(self.poll(provider, FakeDevice((65, 65, 0), [reply[:22] + b"\x03" + reply[23:]]),
+                                   selected), [])
+        for changes in ({"product_string": "ZH980"}, {"huafenda_device_info_verified": False}):
+            other = FakeDevice((65, 65, 0), [reply])
+            self.assertEqual(self.poll(provider, other, {**selected, **changes}), [])
+            self.assertEqual(other.opened, [])
+
+    def test_v98_pro_v4_reads_direct_report_for_each_receiver(self):
+        request = report("09 87 00 00 01", 63) + b"\x6e"
+        connected = report("09 87 00 00 01 00 02 60 10", 64)
+        asleep = report("09 87 00 00 01 00 02 00", 64)
+        for provider in (readers.VgnV98ProV4Provider, readers.VgnV98ProV4AlternateProvider,
+                         readers.VgnV98ProV4TimiProvider):
+            with self.subTest(receiver=provider.receiver):
+                selected = row(provider, vgn_v98_pro_v4_report_id=9)
+                device = FakeDevice((64, 64, 0), [request, asleep, connected])
+                status, = self.poll(provider, device, selected)
+                self.assertEqual((status.name, status.level, status.charging_known), (provider.device_name, 96, False))
+                self.assertEqual(device.writes, [("output", request)])
+                unknown = FakeDevice((64, 64, 0), [connected])
+                self.assertEqual(self.poll(provider, unknown, {**selected, "vgn_v98_pro_v4_report_id": None}), [])
+                self.assertEqual(unknown.opened, [])
+
     def test_xiaomi_gaming_mouse_2_rejects_echo_and_uses_wireless_feature(self):
         provider = readers.XiaomiGamingMouse2Provider
         sample = report("05 01 00 16 03 02 4E 1C", 64)

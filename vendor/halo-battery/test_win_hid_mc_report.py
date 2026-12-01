@@ -41,7 +41,8 @@ class FakeHidMetadata:
         self.require_preparsed(preparsed)
         assert bytes(buffer) == bytes(length)
         self.report_calls.append((kind, report_id, length))
-        status, initialized_id = self.report_results.get(kind, (HIDP_STATUS_SUCCESS, report_id))
+        default = self.report_results.get(kind, (HIDP_STATUS_SUCCESS, report_id))
+        status, initialized_id = self.report_results.get((kind, report_id), default)
         buffer[0] = bytes((initialized_id,))
         return status
 
@@ -153,6 +154,7 @@ class WinHidMcReportTest(unittest.TestCase):
                                input_length=19, output_length=0)
         self.assertIs(self.metadata(rapoo)["rapoo_passive_vt_report_verified"], True)
         self.assertEqual(rapoo.report_calls, [(0, 7, 19)])
+
         vt9_mini = FakeHidMetadata(vid=0x24AE, pid=0x1861, page=0xFF00, usage=0x0E,
                                   input_length=32, output_length=0)
         self.assertIs(self.metadata(vt9_mini, interface=0)["rapoo_vt9_mini_report_verified"], False)
@@ -163,6 +165,27 @@ class WinHidMcReportTest(unittest.TestCase):
         self.assertEqual(s9.report_calls, [(2, 3, 64)])
         s9.report_results[2] = HIDP_STATUS_SUCCESS, 4
         self.assertIs(self.metadata(s9)["eweadn_s9_pro_report_verified"], False)
+
+    def test_v98_requires_a_unique_numbered_report_on_the_control_collection(self):
+        results = {1: (0xC011000A, 0), (1, 9): (HIDP_STATUS_SUCCESS, 9)}
+        args = dict(vid=0x391D, pid=0x2A03, page=0xFF60, usage=0x61, report_results=results)
+        self.assertEqual(self.metadata(FakeHidMetadata(**args))["vgn_v98_pro_v4_report_id"], 9)
+        results[0] = 0xC011000A, 0
+        self.assertIsNone(self.metadata(FakeHidMetadata(**args))["vgn_v98_pro_v4_report_id"])
+        del results[0]
+        results[1, 4] = HIDP_STATUS_SUCCESS, 4
+        self.assertIsNone(self.metadata(FakeHidMetadata(**args))["vgn_v98_pro_v4_report_id"])
+        self.assertIsNone(self.metadata(FakeHidMetadata(**{**args, "page": 0xFF61}))["vgn_v98_pro_v4_report_id"])
+
+    def test_huafenda_device_info_requires_unnumbered_input_and_output(self):
+        for vid, pid in ((0x0C45, 0xFEF9), (0x0C45, 0xFEFA), (0x05AC, 0x024F)):
+            for length in (33, 65):
+                with self.subTest(vid=vid, pid=pid, length=length):
+                    dll = FakeHidMetadata(vid=vid, pid=pid, page=0xFF60, usage=0x61,
+                                          input_length=length, output_length=length)
+                    self.assertIs(self.metadata(dll)["huafenda_device_info_verified"], True)
+                    dll.report_results[1] = HIDP_STATUS_SUCCESS, 1
+                    self.assertIs(self.metadata(dll)["huafenda_device_info_verified"], False)
 
     def test_does_not_open_path_under_another_usb_receiver(self):
         dll = FakeHidMetadata()

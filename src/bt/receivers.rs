@@ -25,6 +25,7 @@ use windows::{
 
 const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID::from_u128(0xa5dcbf10_6530_11d2_901f_00c04fb951ed);
 const GANSS_GS3104T_PRO_RECEIVER: &str = "GANSS GS3104T Pro 2.4G 接收器";
+const SONIX_024F_RECEIVER: &str = "Sonix 2.4G 键盘接收器";
 const NUT108_RECEIVER: &str = "维咖 NUT108 2.4G 接收器";
 
 fn receiver_snapshot(
@@ -68,6 +69,8 @@ fn receiver_snapshot_with_product(
                 let product = product.trim();
                 if product.eq_ignore_ascii_case("GS3104T-PRO 2.4G") {
                     GANSS_GS3104T_PRO_RECEIVER
+                } else if product.eq_ignore_ascii_case("2.4G Dongle") {
+                    SONIX_024F_RECEIVER
                 } else if product.eq_ignore_ascii_case("2.4G Wireless Receiver") {
                     "2.4G 键盘接收器"
                 } else {
@@ -84,6 +87,12 @@ fn receiver_snapshot_with_product(
                         .to_ascii_lowercase()
                 };
                 match hardware {
+                    "VID_0C45&PID_FEF9" if read_product() == "x87 v2" => {
+                        "前行者 X87 V2 2.4G 接收器"
+                    }
+                    "VID_0C45&PID_FEFA" if read_product() == "eweadn x87" => {
+                        "前行者 X87 V2 (1K) 2.4G 接收器"
+                    }
                     "VID_04F3&PID_026F" => match read_product().as_str() {
                         "mbf1000 pro" | "mofii mbf1000 pro" => "魔比风 MBF1000 Pro",
                         "x23 pro" | "eweadn x23 pro" => "前行者 X23 Pro 无线接收器",
@@ -406,9 +415,13 @@ fn worker_receiver(id: &str) -> Option<halo_worker::Receiver> {
 
 fn enhancement_receiver(device: &Device) -> Option<halo_worker::Receiver> {
     let target = worker_receiver(&device.id)?;
-    // 通用无线产品名只能证明是接收器，不足以选择一个型号的查询指令。
-    ((target.vid, target.pid) != (0x05AC, 0x024F) || device.name == GANSS_GS3104T_PRO_RECEIVER)
-        .then_some(target)
+    // 05AC:024F 只开放已核对过 HID 接口与只读命令的接收器。
+    ((target.vid, target.pid) != (0x05AC, 0x024F)
+        || matches!(
+            device.name.as_str(),
+            GANSS_GS3104T_PRO_RECEIVER | SONIX_024F_RECEIVER
+        ))
+    .then_some(target)
 }
 
 fn enhanced_icon_kind(kind: &str) -> Option<DeviceKind> {
@@ -664,6 +677,31 @@ mod tests {
     }
 
     #[test]
+    fn verified_receiver_name_is_shown_without_battery_or_charging() {
+        const INSTANCE: &str = r"USB\VID_05AC&PID_024F\ZH980-RADIO";
+        let devices = receiver_snapshot_with_product(None, [INSTANCE], |_| Some("2.4G Dongle".into()));
+        let now = Instant::now();
+        let mut reading: halo_worker::Reading = serde_json::from_value(json!({
+            "key": "zh980", "name": "佐赫 ZH980", "kind": "keyboard",
+            "level": null, "charging": null, "online": true,
+            "vid": 0x05AC, "pid": 0x024F, "usb_instance": INSTANCE,
+            "fresh": true, "age_ms": 0
+        }))
+        .unwrap();
+        reading.sampled_at = Some(now);
+        let snapshot = halo_worker::Snapshot {
+            generation: 1,
+            observed: now,
+            devices: vec![reading],
+        };
+        let merged = merge_enhanced(&devices, &snapshot, now, now).unwrap();
+        assert_eq!(merged[0].name, "佐赫 ZH980");
+        assert_eq!(merged[0].icon_kind(), DeviceKind::Keyboard);
+        assert_eq!(merged[0].battery, None);
+        assert_eq!(merged[0].charging_only, None);
+    }
+
+    #[test]
     fn enhanced_icon_maps_only_known_device_types() {
         for (kind, expected) in [
             ("mouse", Some(DeviceKind::Mouse)),
@@ -868,6 +906,8 @@ mod tests {
                 r"USB\VID_05AC&PID_024F\K99",
                 r"USB\VID_05AC&PID_024F\APPLE",
                 r"USB\VID_05AC&PID_024F\UNKNOWN",
+                r"USB\VID_05AC&PID_024F\ZH980-RADIO",
+                r"USB\VID_05AC&PID_024F\ZH980-WIRED",
                 r"USB\VID_05AC&PID_024F&MI_00\KEYBOARD",
             ],
             |instance| match instance.rsplit('\\').next().unwrap() {
@@ -875,14 +915,46 @@ mod tests {
                 "K99" => Some("2.4G Wireless Receiver".into()),
                 "APPLE" => Some("Apple Keyboard".into()),
                 "UNKNOWN" => None,
+                "ZH980-RADIO" => Some("2.4G Dongle".into()),
+                "ZH980-WIRED" => Some("ZH980".into()),
                 _ => panic!("子接口不应查询产品名"),
             },
         );
-        assert_eq!(devices.len(), 2);
+        assert_eq!(devices.len(), 3);
         assert_eq!(devices[0].name, "GANSS GS3104T Pro 2.4G 接收器");
         assert_eq!(devices[1].name, "2.4G 键盘接收器");
         assert!(enhancement_receiver(&devices[0]).is_some());
         assert!(enhancement_receiver(&devices[1]).is_none());
+        assert_eq!(devices[2].name, SONIX_024F_RECEIVER);
+        assert!(enhancement_receiver(&devices[2]).is_some());
+    }
+
+    #[test]
+    fn x87_v2_shared_ids_require_specific_product_names_for_static_labels() {
+        let devices = receiver_snapshot_with_product(
+            None,
+            [
+                r"USB\VID_0C45&PID_FEF9\GENERIC",
+                r"USB\VID_0C45&PID_FEF9\X87",
+                r"USB\VID_0C45&PID_FEFA\X87",
+                r"USB\VID_0C45&PID_FEFA\GENERIC",
+                r"USB\VID_0C45&PID_80BB\WIRED",
+            ],
+            |instance| match instance {
+                r"USB\VID_0C45&PID_FEF9\X87" => Some("X87 V2".into()),
+                r"USB\VID_0C45&PID_FEFA\X87" => Some("EWEADN X87".into()),
+                _ => Some("2.4G Dongle".into()),
+            },
+        );
+        assert_eq!(
+            devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            [
+                "Sonix 2.4G 键盘接收器",
+                "前行者 X87 V2 2.4G 接收器",
+                "Sonix 2.4G 键盘接收器",
+                "前行者 X87 V2 (1K) 2.4G 接收器",
+            ]
+        );
     }
 
     #[test]

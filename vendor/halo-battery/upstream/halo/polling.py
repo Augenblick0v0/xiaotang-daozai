@@ -408,7 +408,7 @@ class PollingRuntime:
     @staticmethod
     def _observed(status):
         return (status.online and not status.polling_stale and not status.polling_paused
-                and status.level is not None)
+                and (status.level is not None or status.ui_params.get("daozai_identity_confirmed") is True))
 
     @classmethod
     def _recovery_values(cls, previous, values):

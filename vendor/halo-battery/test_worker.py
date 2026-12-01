@@ -8,6 +8,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from worker import Engine, Gateway, Receiver, ScopedDevice, ScopedProvider, read_request, write_reply
+from halo.polling import PollingRuntime
 from providers.base import DeviceStatus
 
 
@@ -136,6 +137,23 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(closed, [dji])
         self.assertFalse(any(value["usb_instance"] == dji.instance for value in
                              engine.project(rows, set())))
+
+    def test_only_confirmed_identity_can_be_fresh_without_a_battery_sample(self):
+        gate = Gateway(FakeTransport(), FakeWindows())
+        gate.update([FIRST])
+        engine = Engine.__new__(Engine)
+        engine.gate, engine.observed = gate, {}
+        measured = {"daozai_instance": FIRST.identity,
+                    "daozai_generation": gate.inventory[0][FIRST.identity].generation,
+                    "daozai_observed": time.monotonic()}
+        identity = DeviceStatus("zh980", "佐赫 ZH980", kind="keyboard", charging_known=False,
+                                ui_params={**measured, "daozai_identity_confirmed": True})
+        unknown = DeviceStatus("unknown", "未知键盘", kind="keyboard", charging_known=False, ui_params=measured)
+        self.assertTrue(PollingRuntime._observed(identity))
+        self.assertFalse(PollingRuntime._observed(unknown))
+        confirmed, placeholder = engine.project([identity, unknown], {"zh980", "unknown"})
+        self.assertEqual((confirmed["fresh"], confirmed["level"], confirmed["charging"]), (True, None, None))
+        self.assertFalse(placeholder["fresh"])
 
     def test_turbo_plus_limits_hid_to_the_verified_physical_interface(self):
         radio = Receiver(0x3837, 0x600A, r"USB\VID_3837&PID_600A\RADIO")

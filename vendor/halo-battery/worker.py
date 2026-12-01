@@ -318,7 +318,8 @@ class Engine:
                      and (not st.approx or coarse) else None)
             charging = st.charging if st.charging_known and type(st.charging) is bool else None
             current_state = level, charging, coarse
-            if st.key in fresh and at is not None and (level is not None or charging is not None):
+            identity_confirmed = st.ui_params.get("daozai_identity_confirmed") is True
+            if st.key in fresh and at is not None and (level is not None or charging is not None or identity_confirmed):
                 measurement = at, current_state
             else:
                 measurement = previous
