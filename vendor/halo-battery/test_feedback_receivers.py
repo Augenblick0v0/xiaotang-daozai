@@ -7,9 +7,9 @@ import unittest
 from unittest.mock import patch
 
 from worker import Engine, Gateway, Receiver, ScopedProvider
-
 with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
     import feedback_receivers as readers
+    from providers import lamzu
 
 
 L8 = readers.MachenikeL8MaxProvider
@@ -77,6 +77,20 @@ class FakeDevice:
 
 
 class FeedbackReceiversTests(unittest.TestCase):
+    def test_lamzu_shared_receiver_does_not_guess_paired_mouse(self):
+        provider = lamzu.LamzuAtlantisProvider()
+        for product, name in (
+            ("LAMZU 8K Dongle", "LAMZU 共用 2.4G 接收器"),
+            ("LAMZU Thorn", "LAMZU Thorn"),
+        ):
+            with self.subTest(product=product):
+                record = {"product_id": 0xF510, "product_string": product, "path": b"receiver"}
+                with patch.object(lamzu.hidlist, "enumerate", return_value=[record]), \
+                     patch.object(lamzu, "compx_output_length", return_value=lamzu.COMPX_PAYLOAD_LEN), \
+                     patch.object(provider, "_query_compx", return_value=([], (78, False))):
+                    status, = provider.poll()
+                    self.assertEqual((status.name, status.level), (name, 78))
+
     def poll(self, provider, device, *rows):
         hid = SimpleNamespace(enumerate=lambda *_: rows, device=lambda: device)
         with patch.object(readers, "hid", hid):
