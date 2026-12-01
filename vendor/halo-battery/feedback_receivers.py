@@ -743,8 +743,9 @@ def _decode_mchose_1015_keyboard(reply):
 
 
 class Mchose1015KeyboardProvider(_VerifiedReceiverProvider):
-    # K87 V3 的 0900 键盘状态页已有实机记录，G98 V3 官方同型号入口使用同一查询。
+    # K87 V3 的 0900 键盘状态页已有实机记录，同系列两个型号使用同一查询。
     # https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/main/src/drivers/mchose_modern.rs
+    # https://github.com/BochengYao/MCHOSE-Keyboard-Battery/blob/main/docs/compatibility.md
     name = "mchose_1015_keyboard"
     kind = "keyboard"
     receiver = target = (0x3837, 0x1015)
@@ -754,6 +755,7 @@ class Mchose1015KeyboardProvider(_VerifiedReceiverProvider):
     models = {
         "mchose k87 v3 2.4g": "迈从 K87 V3",
         "mchose g98 v3 2.4g": "迈从 G98 V3",
+        "mchose g87 v3 2.4g": "迈从 G87 V3",
     }
 
     def matches(self, row):
