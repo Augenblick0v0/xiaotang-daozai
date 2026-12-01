@@ -2928,7 +2928,7 @@ impl App {
                                         });
                                         if self.settings.wechat_wake_method==WechatWakeMethod::Shortcut {
                                             wechat_shortcut_control(ui, &mut self.settings.wechat_wake_shortcut);
-                                            settings_hint(ui,crate::tr!("和微信「设置 → 快捷键」里的「显示/隐藏窗口」保持一致。如果按键时微信先打开，请改用手动输入。", "Match the Show/Hide Window shortcut in WeChat Settings → Shortcuts. If WeChat opens while recording, use manual input."));
+                                            settings_hint(ui,crate::tr!("先在岛仔录入组合键，再到微信「设置 → 快捷键」，把「显示/隐藏窗口」设成同一组键。如果微信已占用这组键，请在岛仔点「手动输入」。", "Record the shortcut in Daozai first, then set the same keys for Show/Hide Window in WeChat Settings → Shortcuts. If WeChat already uses those keys, choose Enter manually in Daozai."));
                                             if !self.settings.wechat_wake_shortcut.trim().is_empty() && WechatWakeShortcut::parse(&self.settings.wechat_wake_shortcut).is_none() {
                                                 ui.add(egui::Label::new(egui::RichText::new(crate::tr!("当前使用系统托盘。组合键需用 Ctrl、Alt 或 Shift 搭配字母、数字、空格或 F1–F12。", "Using the system tray. Use Ctrl, Alt, or Shift with a letter, number, Space, or F1–F12.")).size(11.5).color(Color32::from_rgb(230,150,40))).wrap());
                                             }
