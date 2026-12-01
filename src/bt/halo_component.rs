@@ -18,7 +18,7 @@ const MAX_SIZE: u64 = 96 * 1024 * 1024;
 const RECEIPT: &str = "component.json";
 const CHOICE: &str = "enabled";
 const TEST_FEED: &str = "wireless-battery-test.json";
-const BUNDLED_VERSION: &str = "1.19.6";
+const BUNDLED_VERSION: &str = "1.19.7";
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]

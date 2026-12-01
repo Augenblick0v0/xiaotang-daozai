@@ -10,7 +10,7 @@ from providers import compx
 
 _RAPOO_REPORT_ID = 0xBA
 _RAPOO_REPORT_LEN = 32
-_RAPOO_QUERY = bytes((_RAPOO_REPORT_ID, 0x00, 0xAA, 0x00)) + bytes(_RAPOO_REPORT_LEN - 4)
+_RAPOO_CONNECTIONS = (0x00, 0xA5, 0x02)
 
 
 def _rapoo_battery(report):
@@ -21,29 +21,6 @@ def _rapoo_battery(report):
     if len(data) < 3 or data[0] != 1 or data[1] not in (1, 2) or data[2] > 100:
         return None
     return data[2], data[1] == 2
-
-
-def _read_rapoo(device, caps):
-    # #267 的 VT9 Air 在 MI_01 / FF00:000E 以 BA 00 AA 00 查询，控制输入返回 01 01 5E。
-    # https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-7209848666
-    # https://github.com/OpenMouse-Project/mouse-protocol/blob/main/docs/rapoo-vt9-pro-testing.md
-    if (caps["input"], caps["output"]) != (_RAPOO_REPORT_LEN, _RAPOO_REPORT_LEN):
-        return None
-    for _ in range(6):
-        if device.write(_RAPOO_QUERY) != _RAPOO_REPORT_LEN:
-            return None
-        for _ in range(4):
-            sleep(0.03)
-            try:
-                report = device.get_input_report(_RAPOO_REPORT_ID, _RAPOO_REPORT_LEN)
-            except TimeoutError:
-                return None
-            except OSError:
-                # 控制输入暂时未缓冲时仍可能在下一次读到。
-                continue
-            if (reading := _rapoo_battery(report)) is not None:
-                return reading
-    return None
 
 
 def _read_compx(device, caps):
@@ -96,13 +73,50 @@ def _poll_mouse(vid, pid, matches_channel, source, label, read):
 class RapooVt9AirProvider(Provider):
     name = "rapoo_vt9_air"
 
+    def __init__(self):
+        self._connection = _RAPOO_CONNECTIONS[0]
+
+    def _read(self, device, caps):
+        if (caps["input"], caps["output"]) != (_RAPOO_REPORT_LEN, _RAPOO_REPORT_LEN):
+            return None
+        connections = [self._connection, *(c for c in _RAPOO_CONNECTIONS if c != self._connection)]
+        index = 0
+        for _ in range(6):
+            connection = connections[index]
+            query = bytes((_RAPOO_REPORT_ID, connection, 0xAA, 0)) + bytes(_RAPOO_REPORT_LEN - 4)
+            if device.write(query) != _RAPOO_REPORT_LEN:
+                return None
+            states = set()
+            for _ in range(4):
+                sleep(0.03)
+                try:
+                    report = device.get_input_report(_RAPOO_REPORT_ID, _RAPOO_REPORT_LEN)
+                except TimeoutError:
+                    return None
+                except OSError:
+                    continue
+                if (reading := _rapoo_battery(report)) is not None:
+                    self._connection = connection
+                    return reading
+                if report:
+                    states.add(bytes(report).removeprefix(b"\xBA")[:2])
+            # #432 中未选中的连接返回 00 00；02 00 表示设备忙，保留当前连接重试。
+            if states == {b"\x00\x00"}:
+                index += 1
+                if index == len(connections):
+                    break
+        # 静默固件可能到第六次才回复；本轮仍无读数时，下轮换一个连接起步。
+        self._connection = _RAPOO_CONNECTIONS[(_RAPOO_CONNECTIONS.index(self._connection) + 1)
+                                              % len(_RAPOO_CONNECTIONS)]
+        return None
+
     def poll(self):
         return _poll_mouse(
             0x24AE, 0x1200,
             lambda row: (row["usage_page"], row["usage"]) == (0xFF00, 0x000E)
             and (row.get("vt9_air_report_verified") is True
                  or (row.get("product_string") or "").strip().casefold() == "rapoo gaming device"),
-            self.name, "雷柏 VT9 Air", _read_rapoo,
+            self.name, "雷柏 VT9 Air", self._read,
         )
 
 

@@ -111,6 +111,59 @@ class A7ActivityGateTests(unittest.TestCase):
             self.assertEqual(device.write(mchose_a7.mchose.make_mc_request(), deadline=100.25), 0)
         device.api.create_write.assert_not_called()
 
+    def test_two_1018_receivers_read_their_own_activity_and_battery(self):
+        a7 = Receiver(0x3837, 0x1018, r"USB\VID_3837&PID_1018\A7")
+        k5 = Receiver(0x3837, 0x1018, r"USB\VID_3837&PID_1018\K5")
+        paths = {a7: ("a7-control", "a7-mouse"), k5: ("k5-control", "k5-mouse")}
+        owners = {path: root for root, collections in paths.items() for path in collections}
+        metadata = {
+            "a7-control": CONTROL, "k5-control": {**CONTROL, "product_string": "MCHOSE K5 Ultra"},
+            "a7-mouse": MOUSE, "k5-mouse": MOUSE,
+        }
+        windows = SimpleNamespace(
+            paths_by_receiver=lambda roots: {root.identity: paths[root] for root in roots},
+            parent_for=lambda path: owners[path].identity,
+            metadata=lambda path, root: {**metadata[path], "path": path.encode()},
+        )
+        transport = SimpleNamespace(device=lambda: self.device, invoke=lambda action, _: action())
+        gate = Gateway(transport, windows)
+        gate.install(self.hid)
+        gate.update([a7, k5])
+        job = ScopedProvider(mchose_a7.MchoseA7Provider, gate)
+        job.wake = Mock()
+        self.addCleanup(job.close)
+        engine = Engine.__new__(Engine)
+        engine.gate, engine.observed = gate, {}
+        # #425 公布了帧头和 16 字节载荷，补上各自的 XOR 校验和与 64 字节报告填充。
+        reports = {
+            b"a7-control": bytes.fromhex("4D 01 01 10 00 09 00 00 37 38 26 40 04 00 00 00 00 10 02 00 64 00 08 E4 EF"),
+            b"k5-control": bytes.fromhex("4D 01 01 10 00 09 00 00 37 38 38 40 04 00 00 00 00 10 02 00 5A 00 08 E4 CF"),
+        }
+        self.device.read.side_effect = lambda size, timeout: (
+            reports[self.device.open_path.call_args.args[0]].ljust(size, b"\0") if timeout else b""
+        )
+        activities = {b"a7-mouse": Mock(), b"k5-mouse": Mock()}
+        for activity in activities.values():
+            activity.latest.return_value = None
+        self.activity.subscribe.side_effect = lambda paths, callback: activities[next(iter(paths))]
+
+        self.assertEqual(job.poll(), [])
+        activities[b"a7-mouse"].latest.return_value = self.now
+        a7_status, = job.poll()
+        self.assertEqual(a7_status.level, 100)
+        self.device.open_path.assert_called_once_with(b"a7-control")
+        self.now += 1.0
+        activities[b"k5-mouse"].latest.return_value = self.now
+        statuses = job.poll()
+        with patch("worker.time.monotonic", return_value=self.now):
+            rows = engine.project(statuses, {status.key for status in statuses})
+        self.assertEqual({(r["usb_instance"], r["name"], r["level"], r["age_ms"]) for r in rows},
+                         {(a7.instance, "迈从 A7 V3 Ultra+", 100, 1000), (k5.instance, "迈从 K5 Ultra", 90, 0)})
+        self.assertEqual(len({r["key"] for r in rows}), 2)
+        self.assertTrue(all(r["fresh"] for r in rows))
+        self.assertEqual([call.args[0] for call in self.device.open_path.call_args_list],
+                         [b"a7-control", b"k5-control"])
+
     def test_ambiguous_or_other_1018_products_cannot_use_old_periodic_reader(self):
         self.hid.enumerate = lambda _, pid: self.rows if pid == 0x1018 else []
         provider = MchoseReceiverProvider()

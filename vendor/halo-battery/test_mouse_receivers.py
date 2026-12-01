@@ -132,6 +132,24 @@ class MouseReceiversTests(unittest.TestCase):
             result, = mouse_receivers.RapooVt9AirProvider().poll()
         self.assertEqual(result.level, 94)
         self.assertEqual(len(device.writes), 6)
+        self.assertEqual({frame[1] for frame in device.writes}, {0})
+
+    def test_rapoo_vt9_air_remembers_the_live_connection_and_recovers_after_it_changes(self):
+        row = metadata(0x24AE, 0x1200, 0xFF00, 0x000E)
+        device = FakeDevice(32, 32, [])
+        hid = SimpleNamespace(enumerate=lambda *_: [row], device=lambda: device)
+        provider = mouse_receivers.RapooVt9AirProvider()
+        with patch.object(mouse_receivers, "hid", hid), patch.object(mouse_receivers, "sleep"):
+            for connection, expected in ((0xA5, [0, 0xA5]), (0xA5, [0xA5]),
+                                         (2, [0xA5, 0, 2]), (2, [2]), (0, [2, 0])):
+                device.writes.clear()
+                replies = iter([b"\x02\x00"] * 3 + [b"\x01\x02\x64"])
+                device.get_input_report = lambda *_: (
+                    next(replies) if device.writes[-1][1] == connection else b"\x00\x00"
+                )
+                status, = provider.poll()
+                self.assertEqual((status.level, status.charging), (100, True))
+                self.assertEqual([frame[1] for frame in device.writes], expected)
 
     def test_cloud_iii_s_only_writes_to_query_collections(self):
         command = metadata(0x03F0, 0x02CC, 0xFF13, 1, "command", 3)
