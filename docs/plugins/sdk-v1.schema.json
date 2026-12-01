@@ -309,86 +309,6 @@
       "if": {"required": ["mode"], "properties": {"mode": {"const": "image"}}},
       "then": {"properties": {"extensions": {"items": {"enum": ["png", "jpg", "jpeg", "webp"]}}}}
     },
-    "statusIslandInteraction": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "title",
-        "body",
-        "buttons"
-      ],
-      "properties": {
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "body": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "buttons": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 2,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "id",
-              "label"
-            ],
-            "properties": {
-              "id": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_-]{0,39}$"
-              },
-              "label": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 8
-              }
-            }
-          }
-        }
-      }
-    },
-    "statusIslandInteractionOutcome": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "outcome": {
-              "const": "confirm"
-            },
-            "button": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "outcome",
-            "button"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "outcome": {
-              "enum": [
-                "cancel",
-                "timeout"
-              ]
-            }
-          },
-          "required": [
-            "outcome"
-          ],
-          "additionalProperties": false
-        }
-      ]
-    },
     "actions": {
       "description": "待宿主实现。列出可供用户点击或提交的动作名称。",
       "type": "array", "uniqueItems": true, "maxItems": 32,
@@ -499,6 +419,86 @@
   ],
   "additionalProperties": false,
   "$defs": {
+    "statusIslandInteraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "body",
+        "buttons"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "buttons": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "label"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,39}$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8
+              }
+            }
+          }
+        }
+      }
+    },
+    "statusIslandInteractionOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "const": "confirm"
+            },
+            "button": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "button"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "enum": [
+                "cancel",
+                "timeout"
+              ]
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "settingsInfoText": {
       "type": "string",
       "minLength": 1,
