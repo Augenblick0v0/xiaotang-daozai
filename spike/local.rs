@@ -26,7 +26,8 @@ mod navigation_icon;
 pub(crate) use navigation_icon::NavigationIcon;
 #[path = "pinned.rs"]
 mod pinned;
-pub(crate) use pinned::PinnedDisplay;
+pub(crate) use pinned::{PinnedDisplay, PinnedPrimary};
+pub(crate) use interactions::PinnedActionResult;
 #[path = "cover.rs"]
 mod cover;
 #[cfg(windows)]
@@ -61,7 +62,7 @@ use crate::plugin_canvas::Canvas;
 use crate::quota_plugin::PluginQuota;
 use capabilities::Surface;
 use cover::{CoverPng, COVER_FILE};
-use interactions::{Call, EventName, InteractionState, NoticeHistory, ScriptNotice};
+use interactions::{Call, EventName, InteractionState, NoticeHistory, PinnedEntry, ScriptNotice};
 use script_settings::{valid_field, valid_fields, Choice};
 use package_data::PackageData;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -1115,7 +1116,7 @@ impl Package {
         mock: Option<&devtools::MockInput>,
         logs: &mut Vec<String>,
     ) -> Result<(Output, String)> {
-        self.render_input_with_context(values, storage, today, source, call, mock, None, logs)
+        self.render_input_with_context(values, storage, today, source, call, mock, None, None, logs)
     }
 
     fn render_input_with_context(
@@ -1127,9 +1128,16 @@ impl Package {
         call: Call,
         mock: Option<&devtools::MockInput>,
         codex: Option<&Value>,
+        pinned_entry: Option<&PinnedEntry>,
         logs: &mut Vec<String>,
     ) -> Result<(Output, String)> {
         let mut input = json!({"settings":values,"storage":storage,"today":today});
+        if self.manifest.has_capability("island.pinned") && self.manifest.is_status_page() {
+            input["supports_pinned_primary"] = Value::Bool(true);
+            if let Some(entry) = pinned_entry {
+                input["pinnedEntry"] = serde_json::to_value(entry)?;
+            }
+        }
         if self.manifest.has_capability("island.pinned") && self.manifest.has_capability("status.canvas") {
             input["supports_pinned_side_canvas"] = Value::Bool(true);
         }
@@ -1256,6 +1264,7 @@ impl Package {
         }
         if let Some(pinned) = &output.pinned {
             pinned.validate_canvas(self)?;
+            pinned.validate_primary(self, output.status.as_ref())?;
         }
         if !ready {
             output.status = None;
@@ -1337,6 +1346,8 @@ struct Job {
     cancelled: Arc<AtomicBool>,
     reading_source: bool,
     is_action: bool,
+    is_refresh: bool,
+    pinned_entry: Option<PinnedEntry>,
     settings_refresh: bool,
     keyboard_event: Option<String>,
     #[cfg(windows)]
@@ -2184,6 +2195,10 @@ impl LocalPlugins {
                     && status.state != crate::plugin_status::StatusState::Offline)
             });
             let result = job.result.join().unwrap_or_else(|_| Err("插件线程退出".into()));
+            let stale_view = job.pinned_entry.as_ref() != self.interactions.entry_for(&id);
+            if stale_view && job.is_refresh {
+                continue;
+            }
             #[cfg(windows)]
             if let Ok(Rendered::Output(output, _)) = &result {
                 if let Some(task) = &output.open_codex_task {
@@ -2193,6 +2208,7 @@ impl LocalPlugins {
                         Err("请先授权 Codex 任务")
                     };
                     if let Err(error) = opened {
+                        self.interactions.finish_pinned_action(&id, false);
                         self.errors.insert(id, error.to_owned());
                         continue;
                     }
@@ -2209,6 +2225,9 @@ impl LocalPlugins {
                     }
                     Ok(Some(output))
                 });
+            if job.is_action {
+                self.interactions.finish_pinned_action(&id, matches!(&result, Ok(Some(_))));
+            }
             if let Some(next) = self.next.get_mut(&id) {
                 next.record_result(matches!(&result, Ok(Some(_))));
             }
@@ -2220,13 +2239,15 @@ impl LocalPlugins {
                     if let Some((event, page)) = job.keyboard_event.zip(goto.as_deref().and_then(plugin_keyboard::builtin_page)) {
                         self.keyboard_jump = Some((event, page));
                     }
-                    self.interactions.forms.remove(&id);
                     #[cfg(windows)]
                     if let Some(notice) = notice {
                         self.interactions.notices.insert(id.clone(), notice);
                     }
                     #[cfg(not(windows))]
                     let _ = notice;
+                    // 切页前受理的动作和事件照常生效，页面由新入口的刷新绘制。
+                    if stale_view { continue; }
+                    self.interactions.forms.remove(&id);
                     self.errors.remove(&id);
                     let Some(manifest) = self
                         .records
@@ -2291,6 +2312,7 @@ impl LocalPlugins {
                         }
                     }
                 }
+                _ if stale_view => {}
                 Ok(None) if preserve_status => {}
                 Ok(None) => {
                     self.errors.remove(&id);
@@ -2368,7 +2390,10 @@ impl LocalPlugins {
             #[cfg(not(windows))]
             let settings_refresh = false;
             let call = if settings_refresh { Call::Refresh } else { self.interactions.pop_call(&id) };
+            let pinned_entry = call.pinned_entry(self.interactions.entry_for(&id)).cloned();
+            let worker_entry = pinned_entry.clone();
             let is_action = matches!(&call, Call::Action { .. } | Call::Interaction { .. });
+            let is_refresh = matches!(&call, Call::Refresh);
             let keyboard_event = call.host_event_id(EventName::KeyboardKey).map(str::to_owned);
             let mut r = self.records[&id].clone();
             let today = today.to_owned();
@@ -2449,7 +2474,7 @@ impl LocalPlugins {
                 #[cfg(not(windows))]
                 let codex_input: Option<Value> = None;
                 let output = package.render_input_with_context(
-                    &r.values, &r.storage, &today, source, call, None, codex_input.as_ref(), &mut logs,
+                    &r.values, &r.storage, &today, source, call, None, codex_input.as_ref(), worker_entry.as_ref(), &mut logs,
                 );
                 if worker_cancelled.load(Ordering::Acquire) {
                     return Err("读取已取消".into());
@@ -2484,6 +2509,8 @@ impl LocalPlugins {
                         cancelled,
                         reading_source,
                         is_action,
+                        is_refresh,
+                        pinned_entry,
                         settings_refresh,
                         keyboard_event,
                         #[cfg(windows)]
@@ -2496,6 +2523,7 @@ impl LocalPlugins {
                         next.record_result(false);
                     }
                     let message = if is_action {
+                        self.interactions.finish_pinned_action(&id, false);
                         "暂时无法启动插件操作，请稍后重试"
                     } else {
                         self.status.remove(&id);

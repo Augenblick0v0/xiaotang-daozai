@@ -70,6 +70,93 @@ fn text_y(h: &H, label: &str) -> f32 {
         .unwrap_or_else(|| panic!("未绘制：{label}"))
 }
 
+#[test]
+fn pinned_entry_click_temporarily_opens_its_view_on_every_dock() {
+    use crate::{app::{MUSIC_PAGE, PERFORMANCE_PAGE}, model::Dock, performance::{BarStyle, Metric}, sdk_spike::local::LocalPlugins};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let mut h = H::new();
+    let id = "test.pinned-entry";
+    let profile = crate::model::config_dir();
+    let package = profile.join(id);
+    fs::create_dir_all(&package).unwrap();
+    let manifest = package.join("plugin.json");
+    fs::write(&manifest, json!({
+        "id":id, "name":"快捷待办", "author":"验收", "version":"1.0.0", "api":1,
+        "runtime":"js", "entry":"main.js", "cover":"cover.png", "owner":"status",
+        "capabilities":["status.page","island.pinned"], "dataVersion":1, "permissions":{}, "settings":[]
+    }).to_string()).unwrap();
+    fs::write(package.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
+    fs::write(package.join("main.js"), r#"
+function refresh({pinnedEntry}) {
+    const label = pinnedEntry?.view === "tasks" && pinnedEntry.item === "today" ? "今日待办" : "全部待办";
+    return {status:{state:"idle",label}, pinned:{text:"待办",value:"2 项",primary:{view:"tasks",item:"today"}}};
+}"#).unwrap();
+    h.app.plugins.install(&manifest).unwrap();
+    h.app.plugins.enable(id, true).unwrap();
+    let records = profile.join("local-plugins");
+    fs::write(records.join("island-pinned.json"), json!([id]).to_string()).unwrap();
+    h.app.plugins = LocalPlugins::open(records);
+    h.app.set_page_visible(PERFORMANCE_PAGE, true);
+    h.app.settings.performance_bar = BarStyle::Custom;
+    h.app.settings.performance_temperature = true;
+    h.app.settings.performance_metrics = Metric::ALL.iter().fold(0, |mask, metric| mask | metric.bit()) & !Metric::POWER_MASK;
+    let frame = |h:&mut H, cursor, events| {
+        if h.app.side() { side_frame_events(h, cursor, events).hit }
+        else { h.cursor=cursor; h.frame(events); h.hit }
+    };
+    for dock in [Dock::Top, Dock::Bottom, Dock::Left, Dock::Right] {
+        h.app.settings.dock = dock;
+        h.app.go(MUSIC_PAGE, 1.0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.app.pinned_entry_rects.iter().all(|(edge,_)| *edge != dock) {
+            frame(&mut h, None, vec![]);
+            assert!(Instant::now() < deadline, "{dock:?} 常驻未显示");
+            std::thread::yield_now();
+        }
+        let mut hit = Rect::NOTHING;
+        for _ in 0..45 {hit=frame(&mut h, None, vec![]);}
+        let entry = h.app.pinned_entry_rects[0].1;
+        let point = if dock.is_side() { entry.center_bottom()-Vec2::Y*2.0 }
+                    else { entry.right_center()-Vec2::X*2.0 };
+        for _ in 0..40 {frame(&mut h, Some(point), vec![egui::Event::PointerMoved(point)]);}
+        assert!(!h.app.open && h.app.page == MUSIC_PAGE, "{dock:?} 悬停胶囊时保留音乐页");
+        for manually_switch in [false, true] {
+            for pressed in [true,false] {
+                frame(&mut h, Some(point), vec![egui::Event::PointerButton {
+                    pos:point, button:egui::PointerButton::Primary, pressed, modifiers:egui::Modifiers::NONE
+                }]);
+            }
+            assert!(h.app.open && h.app.is_plugin_status_page(), "{dock:?} 点击应打开插件");
+            for _ in 0..70 {frame(&mut h, Some(point), vec![egui::Event::PointerMoved(point)]);}
+            assert!(h.app.open, "{dock:?} 鼠标仍停在原胶囊时应能继续浏览");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !h.app.plugins.status_page(id).and_then(|(_,status,_)|status)
+                .is_some_and(|status|status.label=="今日待办")
+            {
+                assert!(Instant::now() < deadline, "{dock:?} 临时页未收到指定的视图和分组");
+                frame(&mut h, Some(point), vec![]);
+                std::thread::yield_now();
+            }
+            let expected = if manually_switch {
+                let body = frame(&mut h, Some(point), vec![]).center();
+                frame(&mut h, Some(body), vec![egui::Event::Key {key:egui::Key::ArrowLeft,
+                    physical_key:None, pressed:true, repeat:false, modifiers:egui::Modifiers::NONE}]);
+                assert!(!h.app.is_plugin_status_page(), "{dock:?} 应能主动切页");
+                h.app.page
+            } else { MUSIC_PAGE };
+            for _ in 0..90 {frame(&mut h, None, vec![egui::Event::PointerGone]);}
+            assert!(!h.app.open && h.app.page == expected, "{dock:?} 收起后应回到用户选择的页面");
+            frame(&mut h, Some(point), vec![egui::Event::PointerMoved(point)]);
+        }
+        let other = if dock.is_side() {hit.center_top()+Vec2::Y*2.0}
+                    else {hit.left_center()+Vec2::X*2.0};
+        assert!(!entry.contains(other));
+        for _ in 0..60 {frame(&mut h, Some(other), vec![egui::Event::PointerMoved(other)]);}
+        assert!(h.app.open, "{dock:?} 岛体其他区域仍应悬停展开");
+        for _ in 0..90 {frame(&mut h, None, vec![egui::Event::PointerGone]);}
+    }
+}
+
 fn render_settings(h: &mut H, size: egui::Vec2, events: Vec<egui::Event>) -> egui::FullOutput {
     h.ctx.set_embed_viewports(false);
     h.t += 1.0 / 60.0;
