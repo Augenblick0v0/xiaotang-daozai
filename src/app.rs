@@ -1013,6 +1013,7 @@ pub struct App {
     pub(crate) history: std::collections::VecDeque<Alert>,
     pub(crate) pending: Vec<Cmd>,
     pub(crate) todo_first: usize,
+    pub(crate) todo_scroll_max: usize,
     pub(crate) todo_choosing: bool,
     pub(crate) pet: crate::pet::Pet,
     pub(crate) last_drink: Option<(u32, usize)>,
@@ -1234,7 +1235,7 @@ impl App {
             plugin_notice_ui: Default::default(),
             #[cfg(windows)]
             plugin_notice_host: Default::default(),
-            todo_first: 0, todo_choosing: false, pet: Default::default(), last_drink: None,
+            todo_first: 0, todo_scroll_max: 0, todo_choosing: false, pet: Default::default(), last_drink: None,
             toast: None, toast_below: false,
             last_input: 0.0, system_idle: None,
             last_cursor: None,
@@ -2727,7 +2728,7 @@ impl App {
                         let list=match self.page {
                             CALENDAR_PAGE=>self.calendar_scroll(cursor,env),
                             4 if Rect::from_min_max(Pos2::new(196.0,31.0),Pos2::new(377.0,124.0)).contains(cursor)
-                                =>Some((&mut self.todo_first,self.todos.items.len().saturating_sub(3))),
+                                =>Some((&mut self.todo_first,self.todo_scroll_max)),
                             3 if clipboard_body
                                 =>Some((&mut self.clip_first,self.clipboard.lock().items.len().saturating_sub(crate::pages::CLIP_ROWS))),
                             3 if !clipboard_tab && Rect::from_min_max(Pos2::new(36.0,28.0),Pos2::new(383.0,128.0)).contains(cursor)
