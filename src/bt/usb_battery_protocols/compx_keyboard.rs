@@ -45,9 +45,8 @@ pub(super) fn read(instance: &str) -> Option<(u8, Option<bool>)> {
             Some(true) => {}
             None if instance.starts_with(r"USB\VID_3554&PID_FA09\")
                 && !any_keyboard_key_pressed() => {
-                // A75 的原厂驱动按配对型号区分共用接收器，并用 0x4A 查询电量。
-                // 在线查询未回应时，须先收到 A75 的型号回包。
-                query(&mut handle, CMD_IDENTITY, ONLINE_TIMEOUT, parse_a75_identity)?;
+                // 在线查询未回应时，先用原厂型号码确认已知的共用接收器。
+                query(&mut handle, CMD_IDENTITY, ONLINE_TIMEOUT, parse_shared_keyboard_identity)?;
                 charging_verified = false;
             }
             _ => return None,
@@ -95,13 +94,15 @@ fn parse_online(report: &[u8]) -> Option<bool> {
     Some(frame[5] != 0)
 }
 
-fn parse_a75_identity(report: &[u8]) -> Option<()> {
+fn parse_shared_keyboard_identity(report: &[u8]) -> Option<()> {
     // LEOBOG ONE 的 Dev/kb/A75/KB.ini 中定义的 Psd。
     // https://www.leobog.com/drive/
+    // 迈从旧款型号表中的 Z75 Psd。Z75S 的型号码不同。
+    // https://github.com/BochengYao/MCHOSE-Keyboard-Battery/blob/main/src/ModelTable.h
     let frame = valid_frame(report, CMD_IDENTITY)?;
     (frame[1..4] == [CMD_IDENTITY, 1, 0]
         && (frame[4] & 0x0f) >= 6
-        && frame[5..11] == [3, 0, 0, 0, 0, 0x65])
+        && matches!(&frame[5..11], [3, 0, 0, 0, 0, 0x65] | [0x0a, 0, 0, 0, 0, 1]))
         .then_some(())
 }
 
@@ -157,23 +158,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a75_requires_the_driver_model_code_in_a_valid_identity_reply() {
+    fn shared_keyboard_requires_an_a75_or_z75_model_code() {
         let mut frame = [0; REPORT_LEN];
         // 按 LEOBOG ONE 的 A75 型号指纹组装的回包夹具。
         frame[..11].copy_from_slice(&[0x13, 0x05, 1, 0, 10, 3, 0, 0, 0, 0, 0x65]);
         frame[19] = checksum(&frame[..19]);
-        assert_eq!(parse_a75_identity(&frame), Some(()));
-        assert_eq!(parse_a75_identity(&frame[..19]), None);
-        assert_eq!(parse_a75_identity(&request(0x05)), None);
+        assert_eq!(parse_shared_keyboard_identity(&frame), Some(()));
+        assert_eq!(parse_shared_keyboard_identity(&frame[..19]), None);
+        assert_eq!(parse_shared_keyboard_identity(&request(0x05)), None);
 
         for (index, value) in [(1, 0x4a), (2, 0x81), (3, 1), (4, 5), (10, 0xca)] {
             let mut other = frame;
             other[index] = value;
             other[19] = checksum(&other[..19]);
-            assert_eq!(parse_a75_identity(&other), None);
+            assert_eq!(parse_shared_keyboard_identity(&other), None);
         }
         frame[19] ^= 1;
-        assert_eq!(parse_a75_identity(&frame), None);
+        assert_eq!(parse_shared_keyboard_identity(&frame), None);
+        frame[5..11].copy_from_slice(&[0x0a, 0, 0, 0, 0, 1]);
+        frame[19] = checksum(&frame[..19]);
+        assert_eq!(parse_shared_keyboard_identity(&frame), Some(()));
+        frame[10] = 9;
+        frame[19] = checksum(&frame[..19]);
+        assert_eq!(parse_shared_keyboard_identity(&frame), None);
     }
 
     #[test]
