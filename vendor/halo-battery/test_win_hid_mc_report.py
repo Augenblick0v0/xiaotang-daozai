@@ -78,6 +78,13 @@ class WinHidMcReportTest(unittest.TestCase):
         self.assertEqual(dll.report_calls, [(0, 0x4D, 64), (1, 0x4D, 64)])
         self.assertEqual(metadata["product_string"], "MCHOSE A7 V3 Ultra+")
 
+    def test_verified_a7_pro_and_k5_share_the_same_descriptor_requirements(self):
+        for product in ("MCHOSE A7 V3 Pro", "MCHOSE K5 Ultra"):
+            with self.subTest(product=product):
+                dll = FakeHidMetadata()
+                self.assertIs(self.metadata(dll, product=product)["mc_report_verified"], True)
+                self.assertEqual(dll.report_calls, [(0, 0x4D, 64), (1, 0x4D, 64)])
+
     def test_both_status_and_report_id_must_match(self):
         for report_type, result in (
             (0, (0xC011000A, 0x4D)),
@@ -93,7 +100,7 @@ class WinHidMcReportTest(unittest.TestCase):
         for caps, metadata in (
             ({"pid": 0x100A}, {}),
             ({"vid": 0x5253}, {}),
-            ({}, {"product": "MCHOSE A7 V3 Pro"}),
+            ({}, {"product": "MCHOSE A7 V3 Pro Max"}),
             ({}, {"product": "MCHOSE K7 V2 Ultra+"}),
             ({}, {"product": "MCHOSE A7 V3 Ultra+ unverified variant"}),
             ({}, {"interface": 1}),

@@ -347,6 +347,33 @@ class XiaomiMouse4ProProvider(_VerifiedReceiverProvider):
         return _read_interrupt_battery(device, b"\x00\x00\x16" + bytes(30), _decode_xiaomi_mouse_4_pro)
 
 
+def _decode_xiaomi_gaming_mouse_2(reply):
+    if (len(reply) != 64 or reply[0] != 5 or reply[2] not in (0, 1, 60)
+            or reply[3] != 0x16 or not 1 <= reply[6] <= 100):
+        return None
+    charging = {1: False, 2: True}.get(reply[5])
+    return reply[6], charging
+
+
+class XiaomiGamingMouse2Provider(_VerifiedReceiverProvider):
+    # 小米 M002 网页驱动的 2.4G 电量查询。Feature 5 的载荷首字节 1 选无线模式。
+    # https://web.mieco.net/yuemi--manual/mouse/h/p/
+    name = "xiaomi_gaming_mouse_2"
+    device_name = "小米电竞鼠标 2"
+    kind = "mouse"
+    receiver = (0x2717, 0x5111)
+    usage = (0xFFEF, 0)
+    report_lengths = (None, None, 64)
+    report_proof = "xiaomi_gaming_mouse_2_report_verified"
+
+    def read_battery(self, device):
+        request = b"\x05\x01\x16" + bytes(61)
+        if device.send_feature_report(request) != len(request):
+            return None
+        time.sleep(0.1)
+        return _decode_xiaomi_gaming_mouse_2(device.get_feature_report(5, 64))
+
+
 class EweadnS9ProProvider(_VerifiedReceiverProvider):
     # 厂商驱动的电量页使用 Feature 03，报告可能出现在两个不同的厂商集合。
     # https://github.com/wushuai0802/myfinder-device-battery/issues/315
@@ -538,12 +565,7 @@ class MchoseK7UltraProvider(_VerifiedReceiverProvider):
         return None
 
 
-class InphicIn9NearlinkProvider(Provider):
-    # 642C 实机每约 30 秒推送一次，保持只读句柄以便 Windows 缓存报告。
-    # https://github.com/wushuai0802/myfinder-device-battery/issues/959
-    name = "inphic_in9_nearlink"
-    target = (0x7768, 0x642C)
-
+class _PassiveBatteryProvider(Provider):
     def __init__(self, _receiver):
         self._reader = self._path = self._reading = None
 
@@ -555,7 +577,7 @@ class InphicIn9NearlinkProvider(Provider):
 
     def poll(self):
         paths = [row["path"] for row in hid.enumerate(*self.target)
-                 if row.get("inphic_in9_report_verified") is True]
+                 if row.get(self.report_proof) is True]
         if len(paths) != 1:
             self.close()
             return []
@@ -564,7 +586,8 @@ class InphicIn9NearlinkProvider(Provider):
             self._reader = hid.device()
             try:
                 self._reader.open_path(paths[0], read_only=True)
-                if self._reader.get_report_lengths()["input"] != 64:
+                self._size = self._reader.get_report_lengths()["input"]
+                if self._size not in self.input_lengths:
                     self.close()
                     return []
                 self._reader.set_nonblocking(True)
@@ -575,20 +598,55 @@ class InphicIn9NearlinkProvider(Provider):
 
         try:
             for _ in range(64):
-                reply = bytes(self._reader.read(64, 0))
+                reply = bytes(self._reader.read(self._size, 0))
                 if not reply:
                     break
-                # 链路切换会推送临时 0%；第八字节的充电语义尚未确认。
-                if len(reply) == 64 and reply.startswith(b"\x06\xFA\x03\x00\x00\x03") and 1 <= reply[6] <= 100:
-                    self._reading = reply[6], time.monotonic()
+                level = self.decode(reply)
+                if level is not None:
+                    self._reading = level, time.monotonic()
         except OSError:
             self.close()
             return []
         if self._reading is None:
             return []
         level, observed = self._reading
-        return [DeviceStatus(self.name, "英菲克 IN9 星闪版", level, source=self.name,
-                             kind="mouse", charging_known=False, ui_params={"daozai_observed": observed})]
+        return [DeviceStatus(self.name, self.device_name, level, source=self.name,
+                             kind=self.kind, charging_known=False, ui_params={"daozai_observed": observed})]
+
+
+class InphicIn9NearlinkProvider(_PassiveBatteryProvider):
+    # 642C 实机每约 30 秒推送一次，保持只读句柄以便 Windows 缓存报告。
+    # https://github.com/wushuai0802/myfinder-device-battery/issues/959
+    name = "inphic_in9_nearlink"
+    device_name = "英菲克 IN9 星闪版"
+    kind = "mouse"
+    target = (0x7768, 0x642C)
+    report_proof = "inphic_in9_report_verified"
+    input_lengths = (64,)
+
+    @staticmethod
+    def decode(reply):
+        # 链路切换会推送临时 0%；第八字节的充电语义尚未确认。
+        if len(reply) == 64 and reply.startswith(b"\x06\xFA\x03\x00\x00\x03") and 1 <= reply[6] <= 100:
+            return reply[6]
+        return None
+
+
+class AjazzAk820MaxPlusProvider(_PassiveBatteryProvider):
+    # 唤醒时主动上报。电量字节为 0x4E 时原厂界面显示约 80%。
+    # https://github.com/Renly1994/xiaotang-daozai/issues/267#issuecomment-7278965135
+    name = "ajazz_ak820_max_plus"
+    device_name = "黑爵 AK820 MAX PLUS"
+    kind = "keyboard"
+    target = (0x1A2C, 0x8FFF)
+    report_proof = "ajazz_ak820_max_plus_report_verified"
+    input_lengths = (8, 9)
+
+    @staticmethod
+    def decode(reply):
+        if len(reply) == 8 and reply.startswith(b"\xAA\x55\xCC\x33\x0E") and 1 <= reply[5] <= 100:
+            return reply[5]
+        return None
 
 
 class AulaF87ProV2DProvider(_VerifiedReceiverProvider):
@@ -666,9 +724,45 @@ class MchoseK7V2UltraPlusProvider(_VerifiedReceiverProvider):
     report_lengths = 64, 64, None
     report_proof = "mchose_k7_1014_verified"
 
+    def matches(self, row):
+        # 1014 也有 A7 V3 Ultra+ 的反馈，避免在鼠标上运行键盘定时查询。
+        product = (row.get("product_string") or "").strip().casefold()
+        return not product.startswith("mchose a7 ") and super().matches(row)
+
     @staticmethod
     def read_battery(device):
         return _read_interrupt_battery(device, mchose.make_mc_request(), mchose.parse_mc_info)
+
+
+def _decode_mchose_1015_keyboard(reply):
+    payload = mchose.mc_payload(reply)
+    if (payload is None or len(payload) < 20 or payload[:4] != b"\x37\x38\x23\x20"
+            or payload[10] == 0):
+        return None
+    return mchose.parse_mc_info(reply)
+
+
+class Mchose1015KeyboardProvider(_VerifiedReceiverProvider):
+    # K87 V3 的 0900 键盘状态页已有实机记录，G98 V3 官方同型号入口使用同一查询。
+    # https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/main/src/drivers/mchose_modern.rs
+    name = "mchose_1015_keyboard"
+    kind = "keyboard"
+    receiver = target = (0x3837, 0x1015)
+    usage = (0xFF80, 1)
+    report_lengths = (64, 64, None)
+    report_proof = "mchose_1015_keyboard_report_verified"
+    models = {
+        "mchose k87 v3 2.4g": "迈从 K87 V3",
+        "mchose g98 v3 2.4g": "迈从 G98 V3",
+    }
+
+    def matches(self, row):
+        product = (row.get("product_string") or "").strip().casefold()
+        return product in self.models and super().matches(row)
+
+    def read_selected_collection(self, device, row):
+        self.device_name = self.models[row["product_string"].strip().casefold()]
+        return _read_interrupt_battery(device, mchose.make_mc_request(), _decode_mchose_1015_keyboard)
 
 
 class _SonixKeyboardStatusProvider(_VerifiedReceiverProvider):

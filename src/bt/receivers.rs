@@ -25,6 +25,7 @@ use windows::{
 
 const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID::from_u128(0xa5dcbf10_6530_11d2_901f_00c04fb951ed);
 const GANSS_GS3104T_PRO_RECEIVER: &str = "GANSS GS3104T Pro 2.4G 接收器";
+const NUT108_RECEIVER: &str = "维咖 NUT108 2.4G 接收器";
 
 fn receiver_snapshot(
     pack: Option<&Package>,
@@ -48,7 +49,20 @@ fn receiver_snapshot_with_product(
                 return None;
             }
             // 只匹配完整 USB 设备的硬件 ID，复合设备的 MI_* 子接口不会单独出现。
-            let name = if hardware == "VID_05AC&PID_024F" {
+            let is_haute_4ds = hardware == "VID_054C&PID_0CE6";
+            let name = if is_haute_4ds {
+                if !super::usb_battery_protocols::haute_4ds_present(&instance) {
+                    return None;
+                }
+                "DualSense（Haute 4DS）"
+            } else if hardware == "VID_342D&PID_E554" {
+                // NUT108 有线和 2.4G 使用同一个 ID，产品字符串明确区分连接方式。
+                let product = product_name(&instance)?;
+                if !product.trim().eq_ignore_ascii_case("NUT108 2.4G WIRELESS") {
+                    return None;
+                }
+                NUT108_RECEIVER
+            } else if hardware == "VID_05AC&PID_024F" {
                 // 苹果有线键盘也使用这个 ID，只接纳已核对的无线产品名。
                 let product = product_name(&instance)?;
                 let product = product.trim();
@@ -60,14 +74,56 @@ fn receiver_snapshot_with_product(
                     return None;
                 }
             } else {
-                builtin
+                let listed = builtin
                     .receiver_name(hardware)
-                    .or_else(|| pack?.receiver_name(hardware))?
+                    .or_else(|| pack?.receiver_name(hardware))?;
+                let read_product = || {
+                    product_name(&instance)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                };
+                match hardware {
+                    "VID_04F3&PID_026F" => match read_product().as_str() {
+                        "mbf1000 pro" | "mofii mbf1000 pro" => "魔比风 MBF1000 Pro",
+                        "x23 pro" | "eweadn x23 pro" => "前行者 X23 Pro 无线接收器",
+                        _ => "04F3:026F 2.4G 鼠标接收器",
+                    },
+                    "VID_3554&PID_FB3E" => match read_product().as_str() {
+                        "vgn y2 pro+" => "VGN Y2 Pro+ 2.4G 接收器",
+                        "vgn dragonfly f2 pro max" | "vgn f2 pro max" => "VGN 蜻蜓 F2 Pro Max 2.4G 接收器",
+                        _ => "VGN 2.4G 鼠标接收器",
+                    },
+                    "VID_3837&PID_1014" => match read_product().as_str() {
+                        "mchose k7 v2 ultra+" => "迈从 K7 V2 Ultra+ 2.4G 接收器",
+                        "mchose a7 v3 ultra+" => "迈从 A7 V3 Ultra+ 2.4G 接收器",
+                        _ => "迈从 2.4G 接收器",
+                    },
+                    "VID_3837&PID_1015" => {
+                        let product = read_product();
+                        match product.trim_end_matches(" 2.4g") {
+                            "mchose k87 v3" => "迈从 K87 V3 2.4G 接收器",
+                            "mchose g87 v3" => "迈从 G87 V3 2.4G 接收器",
+                            "mchose g98 v3" => "迈从 G98 V3 2.4G 接收器",
+                            _ => "迈从 2.4G 键盘接收器",
+                        }
+                    }
+                    "VID_258A&PID_01BB" => match read_product().trim_end_matches(" 2.4g") {
+                        "rk r87 pro" => "RK R87 Pro 2.4G 接收器",
+                        "mchose g98 pro" => "迈从 G98 Pro 2.4G 接收器",
+                        _ => listed,
+                    },
+                    "VID_046D&PID_C53F" => match read_product().as_str() {
+                        "hw098sc-2" | "bow hw098sc-2" | "航世 hw098sc-2" => "航世 HW098SC-2 2.4G 接收器",
+                        _ => listed,
+                    },
+                    _ => listed,
+                }
             };
             Some(Device {
                 id: format!("usb:{instance}"),
                 name: name.into(),
-                kind: DeviceKind::Receiver24G,
+                kind: if is_haute_4ds { DeviceKind::Gamepad } else { DeviceKind::Receiver24G },
                 ..Default::default()
             })
         })
@@ -847,6 +903,28 @@ mod tests {
             receiver_snapshot(None, [r"USB\VID_046D&PID_C548\A"])[0].name,
             "罗技 Bolt 接收器"
         );
+    }
+
+    #[test]
+    fn nut108_snapshot_accepts_only_the_wireless_product() {
+        let devices = receiver_snapshot_with_product(
+            None,
+            [
+                r"USB\VID_342D&PID_E554\WIRELESS",
+                r"USB\VID_342D&PID_E554\WIRED",
+                r"USB\VID_342D&PID_E554\UNKNOWN",
+                r"USB\VID_342D&PID_E554&MI_00\WIRELESS",
+            ],
+            |instance| match instance.rsplit('\\').next().unwrap() {
+                "WIRELESS" => Some(" NUT108 2.4G WIRELESS ".into()),
+                "WIRED" => Some("NUT108".into()),
+                "UNKNOWN" => None,
+                _ => unreachable!(),
+            },
+        );
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, NUT108_RECEIVER);
+        assert!(devices[0].id.ends_with(r"\WIRELESS"));
     }
 
     #[test]

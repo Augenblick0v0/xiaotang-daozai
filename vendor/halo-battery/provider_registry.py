@@ -95,13 +95,15 @@ from providers import beitong, eightbitdo_ultimate2, flydigi, gamesir, raikiri
 from providers.base import DeviceStatus, Provider
 
 from feedback_receivers import (
-    AjazzAk980V2Provider, AtkN9V2UltraProvider, AtkNanoMProvider, AulaF87ProV2DProvider,
+    AjazzAk820MaxPlusProvider, AjazzAk980V2Provider, AtkN9V2UltraProvider, AtkNanoMProvider,
+    AulaF87ProV2DProvider,
     DareuEk87ProProvider, EweadnS9ProProvider, FlydigiApex5Provider, GanssGs3104tProProvider,
     HecateG4mProProvider, HyperXStingerCoreProvider, InphicIn9NearlinkProvider, IpiQiProProvider,
-    MachenikeL8MaxProvider, MchoseK7UltraProvider, MchoseK7V2UltraPlusProvider, NuphyWh80Provider,
+    MachenikeL8MaxProvider, Mchose1015KeyboardProvider, MchoseK7UltraProvider,
+    MchoseK7V2UltraPlusProvider, NuphyWh80Provider,
     RogCetraSpeedNovaProvider, RogDeltaIiProvider, VgnDragonfly3ProProvider, VgnDragonfly3SeProvider,
     VgnDragonfly3TurboPlusProvider, VgnF1V5TurboPlusProvider, VgnF2TurboPlusProvider,
-    VgnS99Provider, VgnV87ProV2Provider, XiaomiMouse4ProProvider,
+    VgnS99Provider, VgnV87ProV2Provider, XiaomiGamingMouse2Provider, XiaomiMouse4ProProvider,
 )
 from mchose_a7 import PID as MC_PID, MchoseA7Provider, control_collections, product_name
 from mchose_feedback import MchoseG3V2Provider, MchoseV9Pro2Provider
@@ -305,12 +307,15 @@ PROVIDERS = (
     VgnF2TurboPlusProvider,
     NuphyWh80Provider,
     MchoseK7V2UltraPlusProvider,
+    Mchose1015KeyboardProvider,
     AjazzAk980V2Provider,
+    AjazzAk820MaxPlusProvider,
     GanssGs3104tProProvider,
     FlydigiApex5Provider,
     RogDeltaIiProvider,
     RogCetraSpeedNovaProvider,
     XiaomiMouse4ProProvider,
+    XiaomiGamingMouse2Provider,
     EweadnS9ProProvider,
     AtkN9V2UltraProvider,
     AtkNanoMProvider,

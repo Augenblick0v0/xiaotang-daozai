@@ -1,4 +1,4 @@
-"""仅在 A7 V3 Ultra+ 自身刚产生鼠标输入时采集电量。"""
+"""共用 1018 的迈从鼠标仅在自身刚产生输入时读取电量。"""
 
 import threading
 import time
@@ -6,10 +6,10 @@ import time
 from mouse_activity import MouseActivity
 from providers import mchose
 from providers.base import DeviceStatus, Provider
+from win_hid import MCHOSE_MOUSE_1018_NAMES
 
 
 PID = 0x1018
-PRODUCT = "mchose a7 v3 ultra+"
 CONTROL = (2, 0xFF01, 0x0001)
 ACTIVE_WINDOW = 0.25
 REFRESH_INTERVAL = 60.0
@@ -70,8 +70,8 @@ class MchoseA7Provider(Provider):
         hid = mchose.hid
         rows = hid.enumerate(mchose.NEW_VID, PID)
         controls = control_collections(rows)
-        if (len(controls) != 1 or product_name(controls[0]) != PRODUCT
-                or controls[0].get("mc_report_verified") is not True):
+        name = MCHOSE_MOUSE_1018_NAMES.get(product_name(controls[0])) if len(controls) == 1 else None
+        if name is None or controls[0].get("mc_report_verified") is not True:
             self._bind(frozenset())
             self._sample = None
             return []
@@ -86,7 +86,7 @@ class MchoseA7Provider(Provider):
         if self._sample is None:
             return []
         level, charging, measured = self._sample
-        return [DeviceStatus(self.name, "迈从 A7 V3 Ultra+", level, charging,
+        return [DeviceStatus(self.name, name, level, charging,
                              source=self.name, kind="mouse", ui_params={"daozai_observed": measured})]
 
     def _read(self, path, deadline):

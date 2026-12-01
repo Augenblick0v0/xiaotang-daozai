@@ -116,9 +116,14 @@ impl Poller {
             else {
                 continue;
             };
-            let protocol = builtin_receivers()
-                .battery_protocol(hardware)
-                .or_else(|| pack?.battery_protocol(hardware));
+            let protocol = if hardware == "VID_054C&PID_0CE6" {
+                // 枚举已校验过该物理实例是 Haute 4DS，原装有线手柄不会进入此处。
+                Some(BatteryProtocol::Haute4ds)
+            } else {
+                builtin_receivers()
+                    .battery_protocol(hardware)
+                    .or_else(|| pack?.battery_protocol(hardware))
+            };
             let Some(protocol) = protocol else { continue };
             // FA65 是共用接收器。增强组件已经按本体报告区分了其他型号，优先让它采集。
             if enhancement_available && protocol == BatteryProtocol::InphicIn10 {
