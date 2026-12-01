@@ -70,6 +70,30 @@ fn allowance<'a>(host: &'a LocalPlugins, id: &str) -> Option<(Option<f64>, Optio
     Some((window.remaining, window.unit.as_deref()))
 }
 
+#[cfg(windows)]
+#[test]
+fn monthly_cost_source_keeps_complete_reports_and_converts_cents() -> Result<()> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/ai-monthly-cost/plugin.json");
+    let package = Package::read(&path)?;
+    let ready = |report: Value| SourceInput::Ready { text: report.to_string() };
+    let openai = ready(json!({"has_more":false,"data":[{"results":[{"amount":{"value":1.25,"currency":"usd"}}]}]}));
+    let claude = ready(json!({"has_more":false,"data_refreshed_at":"2026-11-22T01:00:00Z",
+        "data":[{"cost":{"amount":"425.000000","currency":"USD"}}]}));
+    let partial = ready(json!({"has_more":true,"data":[]}));
+    for (first, second, expected) in [
+        (openai.clone(), claude.clone(), vec![1.25, 4.25]),
+        (SourceInput::Unconfigured, claude, vec![4.25]),
+        (openai, SourceInput::Offline, vec![1.25]),
+        (partial, SourceInput::Offline, vec![]),
+    ] {
+        let input = SourceInput::Multiple(BTreeMap::from([("openai".into(), first), ("claude".into(), second)]));
+        let output = package.render_input(&Values::new(), &Value::Null, TODAY, input, Call::Refresh)?;
+        let used: Vec<_> = output.quota.iter().flat_map(|quota| &quota.windows).filter_map(|window| window.used).collect();
+        assert_eq!(used, expected);
+    }
+    Ok(())
+}
+
 #[test]
 fn quota_sources_keep_independent_results_and_follow_the_module_switch() -> Result<()> {
     let fixture = Fixture::new()?;

@@ -303,7 +303,8 @@ fn draw_plugin_quota(c:&Card,name:&str,quota:&crate::quota_plugin::PluginQuota){
         let value=if *percent>0.0&&*percent<1.0{"<1".into()}else{format!("{percent:.0}")};
         quota_ring_number(c,103.0,105.0,&value);
     }else{
-        c.centered_text(103.0,105.0,crate::tr!("额度", "Quota"),12.0,W::Semibold,theme::GRAY,H::Center);
+        let label=if quota.windows.iter().all(|w|w.used.is_some()){crate::tr!("用量", "Usage")}else{crate::tr!("额度", "Quota")};
+        c.centered_text(103.0,105.0,label,12.0,W::Semibold,theme::GRAY,H::Center);
     }
     c.text(157.0,64.0,&c.fit(&crate::tr!("{name} · 插件", "{name} · Plugin";),12.0,W::Semibold,197.0),12.0,W::Semibold,theme::WHITE,H::Left);
     let now=chrono::Local::now();

@@ -17,6 +17,7 @@ pub(crate) struct PluginQuotaWindow {
     pub label: String,
     pub remaining_pct: Option<f64>,
     pub remaining: Option<f64>,
+    pub used: Option<f64>,
     pub limit: Option<f64>,
     pub unit: Option<String>,
     pub period_secs: Option<i64>,
@@ -41,13 +42,14 @@ impl PluginQuotaWindow {
         {
             return false;
         }
-        match (self.remaining_pct, self.remaining, self.unit.as_deref()) {
-            (Some(percent), None, None) => self.limit.is_none() && (0.0..=100.0).contains(&percent),
-            (None, Some(remaining), Some(unit)) => {
+        match (self.remaining_pct, self.remaining, self.used, self.unit.as_deref()) {
+            (Some(percent), None, None, None) => self.limit.is_none() && (0.0..=100.0).contains(&percent),
+            (None, Some(value), None, Some(unit)) | (None, None, Some(value), Some(unit)) => {
                 valid_text(unit, 12)
-                    && (0.0..=MAX_AMOUNT).contains(&remaining)
+                    && (0.0..=MAX_AMOUNT).contains(&value)
                     && self.limit.is_none_or(|limit| {
-                        (0.0..=MAX_AMOUNT).contains(&limit) && limit > 0.0 && remaining <= limit
+                        (0.0..=MAX_AMOUNT).contains(&limit) && limit > 0.0
+                            && self.remaining.is_none_or(|remaining| remaining <= limit)
                     })
             }
             _ => false,
@@ -55,15 +57,13 @@ impl PluginQuotaWindow {
     }
 
     pub(crate) fn value_text(&self) -> String {
-        if let Some(remaining) = self.remaining {
+        if let Some(value) = self.remaining.or(self.used) {
             let amount = match self.limit {
-                Some(limit) => format!("{} / {}", number_text(remaining), number_text(limit)),
-                None => number_text(remaining),
+                Some(limit) => format!("{} / {}", number_text(value), number_text(limit)),
+                None => number_text(value),
             };
-            return format!(
-                "{amount} {}",
-                self.unit.as_deref().unwrap_or_default().trim()
-            );
+            let value = format!("{amount} {}", self.unit.as_deref().unwrap_or_default().trim());
+            return if self.used.is_some() { crate::tr!("已用 {value}", "Used {value}";) } else { value };
         }
         match self.remaining_pct {
             Some(percent) if (0.0..1.0).contains(&percent) && percent > 0.0 => "<1%".into(),
@@ -132,8 +132,24 @@ mod tests {
     }
 
     #[test]
+    fn plugin_quota_reports_usage_even_without_a_budget_or_after_overspending() {
+        let quota: PluginQuota = serde_json::from_value(json!({"windows":[
+            {"label":"今日用量","used":0,"unit":"tokens"},
+            {"label":"本月费用","used":12.5,"limit":10,"unit":"USD"}
+        ]})).unwrap();
+        assert!(quota.valid());
+        assert_eq!(quota.windows[0].value_text(), "已用 0 tokens");
+        assert_eq!(quota.windows[1].value_text(), "已用 12.5 / 10 USD");
+        assert_eq!(quota.windows[1].percent(), None);
+    }
+
+    #[test]
     fn plugin_quota_rejects_invalid_numbers_labels_and_dates() {
         for window in [
+            json!({"label":"用量","used":2,"remaining":4,"unit":"点"}),
+            json!({"label":"用量","used":2,"remaining_pct":50,"unit":"点"}),
+            json!({"label":"用量","used":2}),
+            json!({"label":"用量","used":-1,"unit":"点"}),
             json!({"label": "本周", "remaining_pct": 101}),
             json!({"label": "本周", "remaining_pct": 50, "remaining": 10, "unit": "点"}),
             json!({"label": "本周", "remaining": 8, "limit": 7, "unit": "点"}),

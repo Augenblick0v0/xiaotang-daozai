@@ -1,0 +1,39 @@
+{
+  "id": "example.ai-monthly-cost",
+  "name": "本月 API 费用",
+  "author": "岛仔",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "quota",
+  "capabilities": ["quota.source", "timer"],
+  "dataVersion": 1,
+  "permissions": {"source.read": "https"},
+  "refreshSeconds": 3600,
+  "network": {
+    "hosts": ["api.openai.com", "api.anthropic.com"],
+    "credentials": [
+      {"id": "openai", "label": "OpenAI 组织 Admin API Key", "header": "Authorization", "prefix": "Bearer "},
+      {"id": "claude", "label": "Claude Console 组织 Admin API Key", "header": "x-api-key"}
+    ],
+    "sources": [
+      {
+        "key": "openai",
+        "url": "https://api.openai.com/v1/organization/costs?start_time={time.monthStartUnix}&limit=31",
+        "credential": "openai"
+      },
+      {
+        "key": "claude",
+        "url": "https://api.anthropic.com/v1/organizations/analytics/cost?starting_at={time.monthStartIso}",
+        "credential": "claude",
+        "headers": {
+          "anthropic-version": "2026-10-21",
+          "anthropic-beta": "analytics-usage-cost-2026-08-24"
+        }
+      }
+    ]
+  },
+  "settings": []
+}

@@ -358,3 +358,85 @@ fn https_credential_is_external_and_revoke_stops_reads() -> Result<()> {
     assert!(host.source_grant(&id).is_none());
     Ok(())
 }
+
+#[test]
+fn named_source_credentials_are_independent_and_revoked_together() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let id = format!("example.https-{}", fixture.0.file_name().unwrap().to_string_lossy());
+    let path = fixture.plugin(&id, json!({"source.read":"https"}), "function refresh() { return {card:'测试'}; }")?;
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    manifest["network"] = json!({
+        "hosts": ["example.com"],
+        "sources": [
+            {"key":"balance","url":"https://example.com/balance","credential":"api"},
+            {"key":"usage","url":"https://example.com/usage","credential":"web"}
+        ],
+        "credentials": [
+            {"id":"api","label":"余额密钥","header":"Authorization"},
+            {"id":"web","label":"网页登录令牌","header":"Authorization"}
+        ]
+    });
+    fs::write(&path, serde_json::to_vec(&manifest)?)?;
+    let api = source_https::secret_key(&id, "api");
+    let web = source_https::secret_key(&id, "web");
+    struct Cleanup([String; 2]);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for key in &self.0 { let _ = source_https::delete_secret(key); }
+        }
+    }
+    let _cleanup = Cleanup([api.clone(), web.clone()]);
+    let change = |slot: &str, value: Option<&str>| {
+        source_secrets::Changes::from([(slot.to_owned(), value.map(str::to_owned))])
+    };
+    source_https::save_secret(&web, "synthetic-leftover")?;
+    let mut host = fixture.host();
+    host.install(&path)?;
+    let grant = Some(host.records[&id].network().unwrap().grant("")?);
+    host.set_source_secrets(&id, grant.clone(), change("api", Some("synthetic-api")))?;
+    assert_eq!(source_https::load_secret(&web)?, None);
+    assert_eq!(source_https::load_secret(&api)?.as_deref(), Some("synthetic-api"));
+    let mut host = fixture.host();
+    assert_eq!(host.source_grant(&id), grant.as_ref());
+    host.set_source_secrets(&id, grant.clone(), change("web", Some("synthetic-web")))?;
+    let mut fetch = source_https::FetchState::default();
+    fetch.seed_ready_for_test("balance", Instant::now(), Duration::from_secs(600), "42");
+    fetch.seed_ready_for_test("usage", Instant::now(), Duration::from_secs(600), "15");
+    host.source_fetch.insert(id.clone(), fetch);
+    host.set_source_secrets(&id, grant.clone(), change("web", Some("synthetic-new")))?;
+    assert_eq!(source_https::load_secret(&api)?.as_deref(), Some("synthetic-api"));
+    assert_eq!(source_https::load_secret(&web)?.as_deref(), Some("synthetic-new"));
+    let cached = host.records[&id].network().unwrap().cached_sources(&host.source_fetch[&id]);
+    assert!(matches!(cached, Some(SourceInput::Multiple(values))
+        if matches!(&values["balance"], SourceInput::Ready { text } if text == "42") && !values["usage"].ready()));
+    assert!(!fs::read_to_string(host.path(&id))?.contains("synthetic-"));
+    let mut both = change("api", None);
+    both.extend(change("web", None));
+    assert!(source_secrets::with_changes(&id, &both, || Err(fail("模拟快照写入失败"))).is_err());
+    assert_eq!(source_https::load_secret(&api)?.as_deref(), Some("synthetic-api"));
+    assert_eq!(source_https::load_secret(&web)?.as_deref(), Some("synthetic-new"));
+    host.set_source_secrets(&id, grant.clone(), change("web", None))?;
+    assert_eq!(source_https::load_secret(&web)?, None);
+    assert_eq!(source_https::load_secret(&api)?.as_deref(), Some("synthetic-api"));
+    host.set_source_grant(&id, None)?;
+    assert_eq!(source_https::load_secret(&api)?, None);
+    assert!(host.source_grant(&id).is_none());
+    let mut both = change("api", Some("synthetic-api"));
+    both.extend(change("web", Some("synthetic-new")));
+    host.set_source_secrets(&id, grant, both.clone())?;
+    let mut updated = host.installed(&id)?;
+    let network = updated.package.as_mut().unwrap().manifest.network.as_mut().unwrap();
+    let sources = network.sources.as_mut().unwrap();
+    sources[0].credential = Some("web".into());
+    sources[1].credential = Some("api".into());
+    host.put_source_update(&id, updated)?;
+    assert!(host.source_grant(&id).is_none());
+    assert_eq!(source_https::load_secret(&api)?, None);
+    assert_eq!(source_https::load_secret(&web)?, None);
+    let grant = Some(host.records[&id].network().unwrap().grant("")?);
+    host.set_source_secrets(&id, grant, both)?;
+    host.uninstall(&id, true)?;
+    assert_eq!(source_https::load_secret(&api)?, None);
+    assert_eq!(source_https::load_secret(&web)?, None);
+    Ok(())
+}
