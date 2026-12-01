@@ -24,7 +24,7 @@
   { "vid": "046D", "pid": "C537", "name": "罗技 Nano 接收器" },
   { "vid": "373B", "pid": "12E9", "name": "ATK A9 Mini+ 2.4G 接收器" },
   { "vid": "258A", "pid": "01BB", "name": "2.4G 键盘接收器", "battery_protocol": "compx-keyboard" },
-  { "vid": "373B", "pid": "11D9", "name": "ATK 8K 2.4G 接收器", "battery_protocol": "compx" },
+  { "vid": "373B", "pid": "11D9", "name": "ATK/VXE 8K Dongle-L 接收器", "battery_protocol": "compx" },
   { "vid": "373B", "pid": "1278", "name": "ATK 8K 2.4G 接收器", "battery_protocol": "compx" },
   { "vid": "391D", "pid": "1A01", "name": "VGN 蜻蜓 3 SE 2.4G 接收器" },
   { "vid": "37D7", "pid": "2501", "name": "飞智 APEX5" },
@@ -60,7 +60,6 @@
   { "vid": "3837", "pid": "1015", "name": "迈从 2.4G 键盘接收器" },
   { "vid": "3837", "pid": "3033", "name": "迈从 2.4G 键盘接收器" },
   { "vid": "41E4", "pid": "2004", "name": "迈从 G98 Pro / G98 V2 2.4G 接收器" },
-  { "vid": "373B", "pid": "11D9", "name": "ATK/VXE 8K Dongle-L 接收器" },
   { "vid": "24AE", "pid": "1861", "name": "雷柏 VT9 Pro Mini 2.4G 接收器" },
   { "vid": "24AE", "pid": "407B", "name": "雷柏 V500 Pro 2.4G 接收器" }
 ]
