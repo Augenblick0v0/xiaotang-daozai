@@ -30,9 +30,8 @@ _TIMEOUTS = {"logitech": 45.0, "xinput": 35.0, "razer": 25.0,
              "turtlebeach": 30.0, "jbl": 15.0, "dji": 15.0, "discovery": 10.0}
 _CIRCUIT_COOLDOWN = 60.0
 _MAX_PROVIDER_STATUSES = 256
-# Admission bound, not a reserved allocation: allow Phone Link alongside
-# additional composed providers while keeping the two existing workers.
-_MAX_PROVIDERS = 128
+# 容纳岛仔的完整驱动目录，采集仍由下方两个固定线程执行。
+_MAX_PROVIDERS = 256
 
 
 @dataclass
