@@ -21,6 +21,9 @@ pub(super) fn read(instance: &str) -> Option<(u8, Option<bool>)> {
     // 01BB 的实测样本仅确认直接读电量及校验和，保留充电状态未知。
     // https://github.com/wushuai0802/myfinder-device-battery/blob/main/engine/tests/test_vgn_beiying.py
     let shared_by = instance.starts_with(r"USB\VID_258A&PID_01BB\");
+    // V98 Pro V3 的接收器仅使用 VGN HUB 的直接电量查询。
+    // https://github.com/RIVERCROFT111/wdbattery
+    let vgn_v98_pro_v3 = instance.starts_with(r"USB\VID_258A&PID_024F\");
     if any_keyboard_key_pressed() {
         return None;
     }
@@ -37,7 +40,7 @@ pub(super) fn read(instance: &str) -> Option<(u8, Option<bool>)> {
     }
     let mut handle = collection.open()?;
     let mut charging_verified = !shared_by;
-    if !shared_by {
+    if !shared_by && !vgn_v98_pro_v3 {
         match query(&mut handle, CMD_ONLINE, ONLINE_TIMEOUT, parse_online) {
             Some(true) => {}
             None if instance.starts_with(r"USB\VID_3554&PID_FA09\")

@@ -48,7 +48,57 @@ pub(super) fn read(instance: &str, protocol: BatteryProtocol) -> Option<(u8, Opt
         BatteryProtocol::Vaxee4k => feature_mice::read_vaxee(instance),
         BatteryProtocol::MchoseM7Ultra => mchose::read_m7_ultra(instance),
         BatteryProtocol::MchoseA5ProMax => mchose::read_a5_pro_max(instance),
+        BatteryProtocol::Haute4ds => {
+            let mut handle = haute_4ds_collection(instance)?.open_read_only()?;
+            let reply = handle.get_feature(0xf9, Instant::now() + Duration::from_millis(350))?;
+            parse_haute_4ds(&reply)
+        }
     }
+}
+
+pub(super) fn haute_4ds_present(instance: &str) -> bool {
+    haute_4ds_collection(instance).is_some()
+}
+
+fn haute_4ds_collection(instance: &str) -> Option<usb_hid::Collection> {
+    // 4DS 的网页配置器使用 F8/F9/FA。原装有线 DualSense 描述符没有这些报告。
+    // https://engine.haute42.com/
+    // https://github.com/nondebug/dualsense/blob/main/report-descriptor-usb.txt
+    let mut matches = usb_hid::collections(instance).into_iter().filter(|c| {
+        (c.usage_page, c.usage) == (1, 5)
+            && c.feature_len >= 14
+            && [0xf8, 0xf9, 0xfa].iter().all(|&id| c.supports_feature(id))
+    });
+    let collection = matches.next()?;
+    matches.next().is_none().then_some(collection)
+}
+
+fn parse_haute_4ds(reply: &[u8]) -> Option<(u8, Option<bool>)> {
+    let (&level, &charge) = (reply.get(12)?, reply.get(13)?);
+    if reply[0] != 0xf9 || level > 100 {
+        return None;
+    }
+    Some(match charge & 0x0f {
+        0 => (level, Some(false)),
+        1 => (level, Some(true)),
+        2 => (100, Some(false)),
+        _ => (level, None),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn haute_4ds_status_rejects_empty_controller_and_other_reports() {
+    let mut reply = [0u8; 64];
+    reply[0] = 0xf9;
+    reply[12] = 70;
+    reply[13] = 1;
+    assert_eq!(parse_haute_4ds(&reply), Some((70, Some(true))));
+    reply[12] = 0xff;
+    assert_eq!(parse_haute_4ds(&reply), None);
+    reply[0] = 0xf8;
+    reply[12] = 70;
+    assert_eq!(parse_haute_4ds(&reply), None);
 }
 
 fn read_vendor_collection(

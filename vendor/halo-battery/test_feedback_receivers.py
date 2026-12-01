@@ -82,6 +82,46 @@ class FeedbackReceiversTests(unittest.TestCase):
         with patch.object(readers, "hid", hid):
             return provider().poll()
 
+    def test_xiaomi_gaming_mouse_2_rejects_echo_and_uses_wireless_feature(self):
+        provider = readers.XiaomiGamingMouse2Provider
+        sample = report("05 01 00 16 03 02 4E 1C", 64)
+        device = FakeDevice((64, 64, 64), [sample])
+        with patch.object(readers.time, "sleep"):
+            status, = self.poll(provider, device, row(provider))
+            self.assertEqual((status.level, status.charging), (78, True))
+            self.assertEqual(device.writes, [("feature", report("05 01 16", 64))])
+            echo = FakeDevice((64, 64, 64), [report("05 01 16", 64)])
+            self.assertEqual(self.poll(provider, echo, row(provider)), [])
+
+    def test_ak820_max_plus_passively_keeps_last_real_sample(self):
+        records = ({"path": b"passive", "ajazz_ak820_max_plus_report_verified": True},)
+        device = FakeDevice((9, 0, 0), pending=[
+            bytes.fromhex("AA 55 CC 33 0E 4E 01 00"),
+            bytes.fromhex("AA 55 CC 33 0E FF 01 00"),
+        ])
+        with patch.object(device, "open_path") as opened:
+            hid = SimpleNamespace(enumerate=lambda *_: records, device=lambda: device)
+            with patch.object(readers, "hid", hid):
+                provider = readers.AjazzAk820MaxPlusProvider(None)
+                status, = provider.poll()
+                same, = provider.poll()
+                self.assertEqual((status.level, status.charging_known), (78, False))
+                self.assertEqual(same.ui_params, status.ui_params)
+                opened.assert_called_once_with(b"passive", read_only=True)
+                self.assertEqual(device.writes, [])
+
+    def test_mchose_1015_names_verified_keyboard_and_rejects_other_models(self):
+        provider = readers.Mchose1015KeyboardProvider
+        payload = bytes.fromhex("37 38 23 20 00 00 00 00 00 00 01 00 55") + bytes(7)
+        frame = bytes.fromhex("4D 01 01 14 00 09 00 00") + payload
+        reply = (frame + bytes((readers.mchose._mc_xor(frame[2:]),))).ljust(64, b"\0")
+        device = FakeDevice((64, 64, 0), [reply])
+        status, = self.poll(provider, device, row(provider, product_string="MCHOSE K87 V3 2.4G"))
+        self.assertEqual((status.name, status.level), ("迈从 K87 V3", 85))
+        wrong = FakeDevice((64, 64, 0), [reply])
+        self.assertEqual(self.poll(provider, wrong, row(provider, product_string="MCHOSE G87 V3 2.4G")), [])
+        self.assertEqual(wrong.writes, [])
+
     def test_wh80_uses_active_profile_and_keeps_charging_unknown(self):
         reader = readers.NuphyWh80Provider
         # 按 FerrisPulse 的字段布局构造 2 号配置与 57% 回包，覆盖 Windows 移除零 Report ID。

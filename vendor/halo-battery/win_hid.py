@@ -14,6 +14,11 @@ USB_INSTANCE = re.compile(r"USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})\\[^\\\x00]+
 HID_PATH = re.compile(r"\\\\\?\\(hid)\#([^#\\]+)\#([^#\\]+)\#\{[0-9a-f-]{36}\}", re.IGNORECASE)
 INTERFACE = re.compile(r"&mi_([0-9a-f]{2})(?:&|#)", re.IGNORECASE)
 HIDP_STATUS_SUCCESS = 0x00110000
+MCHOSE_MOUSE_1018_NAMES = {
+    "mchose a7 v3 ultra+": "迈从 A7 V3 Ultra+",
+    "mchose a7 v3 pro": "迈从 A7 V3 Pro",
+    "mchose k5 ultra": "迈从 K5 Ultra",
+}
 
 
 def _report_verified(dll, preparsed, report_type, report_id, size):
@@ -121,10 +126,10 @@ class WindowsHid:
                         strings[key] = None
                 match = INTERFACE.search(path)
                 interface = int(match[1], 16) if match else -1
-                # 共享 3837:1018 的不同型号不能借用 Ultra+ 的报告证明。
+                # 只接纳分别验证过 0900 查询的鼠标，其他共用 1018 的设备另行处理。
                 mc_report_verified = (
                     (attributes.vendor, attributes.product) == (0x3837, 0x1018)
-                    and strings["product_string"] == "MCHOSE A7 V3 Ultra+"
+                    and (strings["product_string"] or "").strip().casefold() in MCHOSE_MOUSE_1018_NAMES
                     and (interface, caps.UsagePage, caps.Usage) == (2, 0xFF01, 0x0001)
                     and (caps.InputReportByteLength, caps.OutputReportByteLength) == (64, 64)
                     and _report_pair_verified(dll, preparsed, 0x4D, 64)
@@ -156,6 +161,10 @@ class WindowsHid:
                 )
                 mchose_k7_1014_verified = (
                     vid_pid == (0x3837, 0x1014) and interface == 2 and usage == (0xFF01, 1)
+                    and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0x4D, 64)
+                )
+                mchose_1015_keyboard_report_verified = (
+                    vid_pid == (0x3837, 0x1015) and usage == (0xFF80, 1)
                     and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0x4D, 64)
                 )
                 sonix_keyboard_status_verified = (
@@ -200,6 +209,15 @@ class WindowsHid:
                 xiaomi_mouse_4_pro_report_verified = (
                     vid_pid == (0x2717, 0x50FC) and interface == 2 and usage == (0xFF03, 0)
                     and io_lengths == (33, 33) and _report_pair_verified(dll, preparsed, 0, 33)
+                )
+                xiaomi_gaming_mouse_2_report_verified = (
+                    vid_pid == (0x2717, 0x5111) and usage == (0xFFEF, 0)
+                    and feature_len == 64 and _report_verified(dll, preparsed, 2, 5, 64)
+                )
+                ajazz_ak820_max_plus_report_verified = (
+                    vid_pid == (0x1A2C, 0x8FFF) and usage == (0xFF02, 2)
+                    and ((in_len == 9 and _report_verified(dll, preparsed, 0, 0, 9))
+                         or (in_len == 8 and _report_verified(dll, preparsed, 0, 0xAA, 8)))
                 )
                 eweadn_s9_pro_report_verified = (
                     vid_pid == (0x372E, 0x1026) and usage in ((0xFF00, 1), (0xFF06, 1))
@@ -270,6 +288,7 @@ class WindowsHid:
                 "mchose_g98_report_verified": mchose_g98_report_verified,
                 "nuphy_wh80_verified": nuphy_wh80_verified,
                 "mchose_k7_1014_verified": mchose_k7_1014_verified,
+                "mchose_1015_keyboard_report_verified": mchose_1015_keyboard_report_verified,
                 "sonix_keyboard_status_verified": sonix_keyboard_status_verified,
                 "vgn_turbo_plus_kc2_verified": vgn_turbo_plus_kc2_verified,
                 "vgn_f2_turbo_plus_verified": vgn_f2_turbo_plus_verified,
@@ -283,6 +302,8 @@ class WindowsHid:
                 "rapoo_passive_vt_report_verified": rapoo_passive_vt_report_verified,
                 "rog_cetra_report_verified": rog_cetra_report_verified,
                 "xiaomi_mouse_4_pro_report_verified": xiaomi_mouse_4_pro_report_verified,
+                "xiaomi_gaming_mouse_2_report_verified": xiaomi_gaming_mouse_2_report_verified,
+                "ajazz_ak820_max_plus_report_verified": ajazz_ak820_max_plus_report_verified,
                 "eweadn_s9_pro_report_verified": eweadn_s9_pro_report_verified,
                 "atk_n9_v2_ultra_report_verified": atk_n9_v2_ultra_report_verified,
                 "atk_nano_m_report_verified": atk_nano_m_report_verified,

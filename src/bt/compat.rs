@@ -25,6 +25,7 @@ pub(super) enum BatteryProtocol {
     Vaxee4k,
     MchoseM7Ultra,
     MchoseA5ProMax,
+    Haute4ds,
 }
 
 #[derive(Deserialize)]

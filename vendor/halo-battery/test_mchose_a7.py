@@ -84,6 +84,23 @@ class A7ActivityGateTests(unittest.TestCase):
         self.assertEqual(provider.poll(), [])
         self.hid.device.assert_not_called()
 
+    def test_k5_ultra_and_a7_v3_pro_read_only_after_their_own_mouse_input(self):
+        for product, name in (
+            ("MCHOSE K5 Ultra", "迈从 K5 Ultra"),
+            ("MCHOSE A7 V3 Pro", "迈从 A7 V3 Pro"),
+        ):
+            with self.subTest(product=product):
+                self.device.reset_mock()
+                self.rows = [{**CONTROL, "product_string": product}, MOUSE]
+                self.input.latest.return_value = None
+                provider = mchose_a7.MchoseA7Provider()
+                self.assertEqual(provider.poll(), [])
+                self.device.write.assert_not_called()
+                self.input.latest.return_value = self.now
+                status, = provider.poll()
+                self.assertEqual((status.name, status.level), (name, 84))
+                self.device.write.assert_called_once()
+
     def test_packet_is_not_dispatched_when_native_queue_passes_deadline(self):
         device = HidDevice.__new__(HidDevice)
         device._require_open = Mock()
