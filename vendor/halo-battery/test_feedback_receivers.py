@@ -77,6 +77,17 @@ class FakeDevice:
 
 
 class FeedbackReceiversTests(unittest.TestCase):
+    def test_falchion_reads_percent_instead_of_ten_step_gauge(self):
+        provider = readers.RogFalchionWirelessProvider
+        request = report("00 12 01", 65)
+        reply = report("00 12 01 00 00 00 08 00 00 01 00 4E", 65)
+        selected = row(provider, usage_page=0xFF00)
+        device = FakeDevice((65, 65, 0), replies=[request[1:], reply[1:]])
+        status, = self.poll(provider, device, selected)
+        self.assertEqual((status.level, status.charging), (78, True))
+        self.assertEqual(device.writes, [("output", request)])
+        self.assertEqual(self.poll(provider, device, {**selected, "interface_number": 0}), [])
+
     def test_rapoo_vt9_mini_only_listens_on_verified_vendor_collection(self):
         provider = rapoo.RapooProvider()
         record = {

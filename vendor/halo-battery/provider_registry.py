@@ -101,7 +101,8 @@ from feedback_receivers import (
     HecateG4mProProvider, HyperXStingerCoreProvider, InphicIn9NearlinkProvider, IpiQiProProvider,
     MachenikeL8MaxProvider, Mchose1015KeyboardProvider, MchoseK7UltraProvider,
     MchoseK7V2UltraPlusProvider, NuphyWh80Provider,
-    RogCetraSpeedNovaProvider, RogDeltaIiProvider, VgnDragonfly3ProProvider, VgnDragonfly3SeProvider,
+    RogCetraSpeedNovaProvider, RogDeltaIiProvider, RogFalchionWirelessProvider,
+    VgnDragonfly3ProProvider, VgnDragonfly3SeProvider,
     VgnDragonfly3TurboPlusProvider, VgnF1V5TurboPlusProvider, VgnF2TurboPlusProvider,
     VgnS99Provider, VgnV87ProV2Provider, XiaomiGamingMouse2Provider, XiaomiMouse4ProProvider,
 )
@@ -313,6 +314,7 @@ PROVIDERS = (
     GanssGs3104tProProvider,
     FlydigiApex5Provider,
     RogDeltaIiProvider,
+    RogFalchionWirelessProvider,
     RogCetraSpeedNovaProvider,
     XiaomiMouse4ProProvider,
     XiaomiGamingMouse2Provider,

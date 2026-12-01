@@ -196,6 +196,10 @@ class WindowsHid:
                     vid_pid == (0x0B05, 0x1AFA) and interface == 3 and usage == (0xFF00, 0x0001)
                     and io_lengths == (64, 64) and _report_pair_verified(dll, preparsed, 0xCC, 64)
                 )
+                rog_falchion_wireless_report_verified = (
+                    vid_pid == (0x0B05, 0x193E) and interface == 1 and usage[0] >= 0xFF00
+                    and io_lengths == (65, 65) and _report_pair_verified(dll, preparsed, 0, 65)
+                )
                 in_len, out_len = io_lengths
                 rapoo_passive_vt_report_verified = (
                     attributes.vendor == 0x24AE and attributes.product in (0x1411, 0x1417, 0x1466) and usage == (0xFF00, 2)
@@ -303,6 +307,7 @@ class WindowsHid:
                 "dragonfly_3_se_report_verified": dragonfly_3_se_report_verified,
                 "flydigi_apex5_report_verified": flydigi_apex5_report_verified,
                 "rog_delta_ii_report_verified": rog_delta_ii_report_verified,
+                "rog_falchion_wireless_report_verified": rog_falchion_wireless_report_verified,
                 "rapoo_passive_vt_report_verified": rapoo_passive_vt_report_verified,
                 "rapoo_vt9_mini_report_verified": rapoo_vt9_mini_report_verified,
                 "rog_cetra_report_verified": rog_cetra_report_verified,

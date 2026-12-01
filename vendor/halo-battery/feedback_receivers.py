@@ -286,6 +286,32 @@ class _RogHeadsetProvider(_VerifiedReceiverProvider):
         return level, charging
 
 
+class RogFalchionWirelessProvider(_VerifiedReceiverProvider):
+    # G-Helper 在 193E 的 MI_01 读取电量，魔导士系列的精确百分比位于第 11 字节。
+    # https://github.com/seerge/g-helper/blob/main/app/Peripherals/Keyboard/Models/Falchion.cs
+    name = "rog_falchion_wireless"
+    device_name = "ROG 魔导士"
+    kind = "keyboard"
+    receiver = (0x0B05, 0x193E)
+    interfaces = (1,)
+    report_lengths = (65, 65, None)
+    report_proof = "rog_falchion_wireless_report_verified"
+
+    @staticmethod
+    def read_battery(device):
+        def decode(reply):
+            if len(reply) == 64:
+                reply = b"\0" + reply
+            if len(reply) != 65 or not reply.startswith(b"\x00\x12\x01"):
+                return None
+            level, charging = reply[11], reply[9]
+            if level > 100 or (level == 0 and charging != 1):
+                return None
+            return level, charging == 1 if charging in (0, 1) else None
+
+        return _read_interrupt_battery(device, b"\x00\x12\x01".ljust(65, b"\0"), decode)
+
+
 class RogDeltaIiProvider(_RogHeadsetProvider):
     # 2.4 GHz 接收器的查询走中断收发，电量和充电状态分别查询。
     # https://github.com/measureer/ROGDeltaTray/blob/main/docs/protocol.md
