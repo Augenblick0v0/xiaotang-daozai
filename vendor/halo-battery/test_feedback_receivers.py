@@ -147,11 +147,13 @@ class FeedbackReceiversTests(unittest.TestCase):
         payload = bytes.fromhex("37 38 23 20 00 00 00 00 00 00 01 00 55") + bytes(7)
         frame = bytes.fromhex("4D 01 01 14 00 09 00 00") + payload
         reply = (frame + bytes((readers.mchose._mc_xor(frame[2:]),))).ljust(64, b"\0")
-        device = FakeDevice((64, 64, 0), [reply])
-        status, = self.poll(provider, device, row(provider, product_string="MCHOSE K87 V3 2.4G"))
-        self.assertEqual((status.name, status.level), ("迈从 K87 V3", 85))
+        for model in ("K87 V3", "G98 V3", "G87 V3"):
+            with self.subTest(model=model):
+                device = FakeDevice((64, 64, 0), [reply])
+                status, = self.poll(provider, device, row(provider, product_string=f"MCHOSE {model} 2.4G"))
+                self.assertEqual((status.name, status.level), (f"迈从 {model}", 85))
         wrong = FakeDevice((64, 64, 0), [reply])
-        self.assertEqual(self.poll(provider, wrong, row(provider, product_string="MCHOSE G87 V3 2.4G")), [])
+        self.assertEqual(self.poll(provider, wrong, row(provider, product_string="MCHOSE G87 V2 2.4G")), [])
         self.assertEqual(wrong.writes, [])
 
     def test_wh80_uses_active_profile_and_keeps_charging_unknown(self):
