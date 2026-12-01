@@ -1,4 +1,8 @@
 //! 按显示屏的物理坐标居中岛体，透明画布的额外宽度不参与居中。
+use std::time::Duration;
+
+pub const DEFAULT_INTERACTION_INTERVAL:Duration=Duration::from_nanos(16_666_667);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds { pub left:i32, pub top:i32, pub right:i32, pub bottom:i32 }
 
@@ -6,7 +10,7 @@ pub struct Bounds { pub left:i32, pub top:i32, pub right:i32, pub bottom:i32 }
 pub struct Display { pub id:String, pub label:String, pub bounds:Bounds,
     pub work:Bounds,
     /// 本屏底边注册的自动隐藏栏窗口句柄，0 表示没有。
-    pub auto_bottom:usize, pub primary:bool, pub dpi:u32 }
+    pub auto_bottom:usize, pub primary:bool, pub dpi:u32, pub refresh_millihertz:u32 }
 
 /// 岛体摆放用的屏幕范围：开启「避开顶栏」时顶边换成工作区顶边。
 /// 只认屏幕上方三分之一以内的占用，异常的工作区不会把岛推到屏幕中间。
@@ -46,6 +50,11 @@ pub(crate) fn drag_target<'a>(displays:&'a [Display],active:&'a Display,point:(i
 }
 
 impl Display {
+    pub fn interaction_interval(&self)->Duration {
+        // Windows 用 0 和 1 表示显示驱动采用默认刷新率。
+        if self.refresh_millihertz<=1000 {DEFAULT_INTERACTION_INTERVAL} else {Duration::from_secs_f64(1000.0/f64::from(self.refresh_millihertz))}
+    }
+
     /// 常显任务栏以本屏工作区为准。自动隐藏时，留出系统唤出热区。
     pub fn bottom_edge(&self)->i32 {
         let resting=self.resting_bottom_edge();
@@ -101,6 +110,46 @@ impl Display {
 }
 
 #[cfg(windows)]
+thread_local! {
+    static REFRESH_RATES: std::cell::RefCell<Option<Vec<([u16;32],u32)>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(windows)]
+pub fn invalidate_refresh_rates() {
+    REFRESH_RATES.with_borrow_mut(|rates| *rates=None);
+}
+
+#[cfg(any(windows,test))]
+fn current_rate(precise:Option<u32>,mode_hz:u32)->u32 {
+    // 部分驱动切换刷新率时不会广播分辨率变化，周期检查仍以当前模式为准。
+    let nominal=mode_hz.saturating_mul(1000);
+    precise.filter(|mhz|mode_hz<=1 || mhz.abs_diff(nominal)<=1000).unwrap_or(nominal)
+}
+
+#[cfg(windows)]
+fn active_refresh_rates() -> Vec<([u16;32],u32)> {
+    use windows_sys::Win32::{Devices::Display::*,Foundation::ERROR_SUCCESS};
+    // DEVMODE 只有整数 Hz。活动显示路径能区分 59.94/60、143.97/144 等模式。
+    unsafe {
+        let (mut path_count,mut mode_count)=(0,0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&mut path_count,&mut mode_count)!=ERROR_SUCCESS {return Vec::new();}
+        let mut paths=vec![DISPLAYCONFIG_PATH_INFO::default();path_count as usize];
+        let mut modes=vec![DISPLAYCONFIG_MODE_INFO::default();mode_count as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&mut path_count,paths.as_mut_ptr(),&mut mode_count,modes.as_mut_ptr(),std::ptr::null_mut())!=ERROR_SUCCESS {return Vec::new();}
+        paths[..path_count as usize].iter().filter_map(|path| {
+            let rate=path.targetInfo.refreshRate;
+            let denominator=u64::from(rate.Denominator);
+            let mhz=u32::try_from((u64::from(rate.Numerator)*1000+denominator/2).checked_div(denominator)?).ok()?;
+            if mhz<=1000 {return None;}
+            let mut source=DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            source.header=DISPLAYCONFIG_DEVICE_INFO_HEADER{r#type:DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size:std::mem::size_of_val(&source) as u32,adapterId:path.sourceInfo.adapterId,id:path.sourceInfo.id};
+            (DisplayConfigGetDeviceInfo(&mut source.header)==0).then_some((source.viewGdiDeviceName,mhz))
+        }).collect()
+    }
+}
+
+#[cfg(windows)]
 pub fn connected()->Vec<Display>{
     use windows::{core::PCWSTR,Win32::{Foundation::{BOOL,LPARAM,RECT},Graphics::Gdi::*,UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME}};
     fn text(value:&[u16])->String {String::from_utf16_lossy(&value[..value.iter().position(|c|*c==0).unwrap_or(value.len())])}
@@ -125,7 +174,13 @@ pub fn connected()->Vec<Display>{
             let mut data=APPBARDATA{cbSize:std::mem::size_of::<APPBARDATA>() as u32,uEdge:ABE_BOTTOM,rc:r,..Default::default()};
             let auto_bottom=SHAppBarMessage(ABM_GETAUTOHIDEBAREX,&mut data);
             let work=info.monitorInfo.rcWork;
-            displays.push(Display{id:if stable_id.is_empty(){device}else{stable_id},label,bounds:Bounds{left:r.left,top:r.top,right:r.right,bottom:r.bottom},work:Bounds{left:work.left,top:work.top,right:work.right,bottom:work.bottom},auto_bottom,primary,dpi});
+            let precise=REFRESH_RATES.with_borrow_mut(|cache| {
+                cache.get_or_insert_with(active_refresh_rates).iter().find(|(name,_)|*name==info.szDevice).map(|entry|entry.1)
+            });
+            let mut mode=DEVMODEW{dmSize:std::mem::size_of::<DEVMODEW>() as u16,..Default::default()};
+            let mode_hz=if EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()),ENUM_CURRENT_SETTINGS,&mut mode).as_bool(){mode.dmDisplayFrequency}else{0};
+            let refresh_millihertz=current_rate(precise,mode_hz);
+            displays.push(Display{id:if stable_id.is_empty(){device}else{stable_id},label,bounds:Bounds{left:r.left,top:r.top,right:r.right,bottom:r.bottom},work:Bounds{left:work.left,top:work.top,right:work.right,bottom:work.bottom},auto_bottom,primary,dpi,refresh_millihertz});
         }
         BOOL(1)
     }
@@ -302,7 +357,7 @@ mod bottom_dock_tests {
     use crate::model::Dock;
 
     fn screen(bounds:Bounds, work:Bounds, auto_bottom:usize)->Display {
-        Display{id:"屏幕".into(),label:String::new(),bounds,work,auto_bottom,primary:bounds.left==0,dpi:144}
+        Display{id:"屏幕".into(),label:String::new(),bounds,work,auto_bottom,primary:bounds.left==0,dpi:144,refresh_millihertz:60_000}
     }
 
     #[test]
@@ -374,7 +429,7 @@ mod bottom_dock_tests {
 #[cfg(test)]
 mod top_bar_tests {
     use super::*;
-    fn display(bounds:Bounds,work_top:i32)->Display {Display{id:"d".into(),label:"d".into(),bounds,work:Bounds{top:work_top,..bounds},auto_bottom:0,primary:true,dpi:96}}
+    fn display(bounds:Bounds,work_top:i32)->Display {Display{id:"d".into(),label:"d".into(),bounds,work:Bounds{top:work_top,..bounds},auto_bottom:0,primary:true,dpi:96,refresh_millihertz:60_000}}
     #[test]
     fn avoiding_the_top_bar_starts_below_it_and_keeps_other_edges(){
         for (m,bar) in [(Bounds{left:0,top:0,right:1920,bottom:1080},28),(Bounds{left:-2560,top:-400,right:0,bottom:1040},42)] {
@@ -499,16 +554,29 @@ mod tests {
         if !displays.is_empty(){assert_eq!(displays.iter().filter(|d|d.primary).count(),1);}
     }
     #[test] fn display_selection_survives_reordering_disconnect_and_reconnect(){
-        let primary=Display{id:"internal".into(),label:"内屏".into(),bounds:Bounds{left:0,top:0,right:1920,bottom:1080},work:Bounds{left:0,top:0,right:1920,bottom:1080},auto_bottom:0,primary:true,dpi:96};
-        let external=Display{id:"external".into(),label:"外屏".into(),bounds:Bounds{left:-2560,top:-400,right:0,bottom:1040},work:Bounds{left:-2560,top:-400,right:0,bottom:1040},auto_bottom:0,primary:false,dpi:144};
+        let primary=Display{id:"internal".into(),label:"内屏".into(),bounds:Bounds{left:0,top:0,right:1920,bottom:1080},work:Bounds{left:0,top:0,right:1920,bottom:1080},auto_bottom:0,primary:true,dpi:96,refresh_millihertz:60_000};
+        let external=Display{id:"external".into(),label:"外屏".into(),bounds:Bounds{left:-2560,top:-400,right:0,bottom:1040},work:Bounds{left:-2560,top:-400,right:0,bottom:1040},auto_bottom:0,primary:false,dpi:144,refresh_millihertz:144_000};
         for displays in [vec![primary.clone(),external.clone()],vec![external.clone(),primary.clone()]] {
             assert_eq!(selected(&displays,"").unwrap().id,"internal");
             let target=selected(&displays,"external").unwrap();assert_eq!(target.id,"external");
+            assert_eq!(target.interaction_interval(),Duration::from_nanos(6_944_444));
             assert_eq!(island_origin(target.bounds,640.0,1.5),Some((-1760,-400)));
         }
         assert_eq!(selected(&[primary.clone()],"external").unwrap().id,"internal");
         assert_eq!(selected(&[primary,external],"external").unwrap().id,"external");
         assert!(selected(&[],"external").is_none());
+    }
+    #[test] fn current_display_mode_sets_interaction_interval(){
+        assert_eq!(current_rate(Some(59_940),59),59_940);
+        assert_eq!(current_rate(Some(59_940),144),144_000);
+        assert_eq!(current_rate(Some(143_970),0),143_970);
+        assert_eq!(current_rate(None,120),120_000);
+        let b=Bounds{left:0,top:0,right:1920,bottom:1080};
+        let mut display=Display{id:"external".into(),label:String::new(),bounds:b,work:b,auto_bottom:0,primary:true,dpi:96,refresh_millihertz:0};
+        for (mhz,nanos) in [(0,16_666_667),(1_000,16_666_667),(59_940,16_683_350),(60_000,16_666_667),(120_000,8_333_333),(144_000,6_944_444),(240_000,4_166_667)] {
+            display.refresh_millihertz=mhz;
+            assert_eq!(display.interaction_interval(),Duration::from_nanos(nanos),"{mhz} mHz");
+        }
     }
     #[test] fn real_origins_and_dpi_center_only_the_island(){
         for (m,scale,want) in [

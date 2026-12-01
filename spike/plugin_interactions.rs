@@ -500,6 +500,7 @@ impl LocalPlugins {
         id: &str,
         backdrop: plugin_status_ui::StatusBackdrop,
         privacy_blocked: bool,
+        interaction_interval: std::time::Duration,
     ) -> InteractionResponse {
         if c.live && self.interactions.prompt.is_some() {
             self.draw_plugin_prompt(c, id, privacy_blocked);
@@ -524,6 +525,7 @@ impl LocalPlugins {
             let ctx = card.ui.ctx();
             let options = LiveOptions {
                 now: chrono::Utc::now(),
+                interaction_interval,
                 revision,
                 allow_action: enabled,
                 interactive: card.live,
