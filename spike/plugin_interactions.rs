@@ -232,6 +232,9 @@ impl InteractionState {
         if self.browser_link.as_ref().is_some_and(|request| request.plugin_id == id) {
             self.browser_link = None;
         }
+        if self.prompt.as_ref().is_some_and(|prompt| prompt.plugin_id == id) {
+            self.prompt = None;
+        }
     }
 
     pub(super) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
@@ -240,6 +243,9 @@ impl InteractionState {
         self.notices.retain(|id, _| keep(id));
         if self.browser_link.as_ref().is_some_and(|request| !keep(&request.plugin_id)) {
             self.browser_link = None;
+        }
+        if self.prompt.as_ref().is_some_and(|prompt| !keep(&prompt.plugin_id)) {
+            self.prompt = None;
         }
     }
 }

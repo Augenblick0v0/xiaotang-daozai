@@ -747,6 +747,20 @@ fn status_click_opens_only_declarative_prompt_and_finishes_once() -> Result<()> 
     assert!(host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
     host.clear_island_prompts();
     assert!(!host.interactions.has_call(ID), "privacy cancellation never runs plugin code");
+
+    for forget in [true, false] {
+        assert!(host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+        host.interactions.forget("another.plugin");
+        host.interactions.retain(|id| id == ID);
+        assert!(host.island_prompt_pending());
+        if forget {
+            host.interactions.forget(ID);
+        } else {
+            host.interactions.retain(|id| id != ID);
+        }
+        assert!(!host.island_prompt_pending());
+        assert!(!host.interactions.has_call(ID));
+    }
     Ok(())
 }
 

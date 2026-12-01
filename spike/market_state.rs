@@ -514,7 +514,7 @@ impl LocalPlugins {
                 let version = catalog.is_official().then_some(entry.version);
                 let mut record = record;
                 record.presentation = entry.presentation.filter(|_| official);
-                let result = prepare_record(record, package).map_err(market_prepare_error);
+                let result = prepare_record(record, package, &catalog.path).map_err(market_prepare_error);
                 (version, result)
             }),
         });
@@ -693,6 +693,54 @@ fn market_prepare_error(error: Box<dyn std::error::Error>) -> String {
 
 #[cfg(test)]
 #[test]
+fn legacy_preview_update_checks_current_revocations_and_saves_stable_origin() -> Result<()> {
+    const ID: &str = "example.payday";
+    let dir = std::env::temp_dir().join(format!("daozai-migrate-pending-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json");
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&sample)?;
+    let stable_url = market::official_index_url()?;
+    let preview_url = url::Url::parse(&stable_url.as_str().replace("/stable/", "/preview/"))?;
+    let stable = market::official_cache_path(&dir, &stable_url);
+    let preview = market::official_cache_path(&dir, &preview_url);
+    let archive = dir.join("fixture.zip");
+    market::pack(&sample, &archive)?;
+    market::submit(&archive, &stable)?;
+    let catalog = market::Catalog::restore_official(stable.clone(), stable_url)?;
+
+    let mut old = host.records[ID].clone();
+    old.from_market = true;
+    old.official_market = true;
+    old.origin = preview.clone();
+    old.enabled = true;
+    old.package.as_mut().unwrap().manifest.version = "0.9.0".into();
+    let mut results = Vec::new();
+    for revoked in [true, false] {
+        host.put(ID, old.clone())?;
+        let candidate = prepare_record(old.clone(), Package::read(&sample)?, &stable)?;
+        host.market_job = Some(MarketJob {
+            id: ID.into(), update: true, cancelled: false,
+            result: std::thread::spawn(move || (None, Ok(candidate))),
+        });
+        let mut latest = catalog.clone();
+        if revoked { latest.entries[0].revoked.insert("1.0.0".into()); }
+        host.official_market.catalog = Some(Arc::new(latest));
+        while host.market_busy() {
+            host.poll_market();
+            std::thread::yield_now();
+        }
+        let record = &LocalPlugins::open(dir.clone()).records[ID];
+        assert!(record.enabled);
+        results.push((record.package.as_ref().unwrap().manifest.version.clone(), record.origin.clone()));
+    }
+    fs::remove_dir_all(&dir)?;
+    assert_eq!(results, [("0.9.0".into(), preview), ("1.0.0".into(), stable)]);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn market_install_explains_real_script_timeout_without_masking_other_errors() {
     let run = |source: &str| {
         devtools::run_script(
@@ -713,7 +761,7 @@ fn market_install_explains_real_script_timeout_without_masking_other_errors() {
     assert_eq!(market_prepare_error(fail("插件 ZIP 格式无效")), "插件 ZIP 格式无效");
 }
 
-fn prepare_record(mut record: Record, package: Package) -> Result<Record> {
+fn prepare_record(mut record: Record, package: Package, origin: &Path) -> Result<Record> {
     let manifest = &package.manifest;
     if let Some(old) = &record.package {
         let old = &old.manifest;
@@ -760,5 +808,6 @@ fn prepare_record(mut record: Record, package: Package) -> Result<Record> {
     record.device_use_granted &= package.manifest.declares_device_use();
     record.codex_tasks_granted &= package.manifest.has_capability("codex.tasks");
     record.package = Some(package);
+    record.origin = origin.to_path_buf();
     Ok(record)
 }
