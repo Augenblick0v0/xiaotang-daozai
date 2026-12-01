@@ -4,6 +4,7 @@ import json
 import sys
 import time
 import unittest
+from contextlib import nullcontext
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
@@ -37,6 +38,21 @@ class FakeTransport:
 
 
 class WorkerTests(unittest.TestCase):
+    def test_complete_provider_catalogue_can_start_worker(self):
+        with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
+            from provider_registry import PROVIDERS
+            from dji_winusb import DjiWinUsbProvider
+            from sony_serial import SonySerialProvider
+
+        transport = SimpleNamespace(provider_scope=lambda _owner: nullcontext(),
+                                    transport_idle=lambda _owner: True,
+                                    cancel_owner=lambda _owner: None, close=lambda: True)
+        engine = Engine(Gateway(transport, FakeWindows()), (*PROVIDERS, DjiWinUsbProvider, SonySerialProvider))
+        try:
+            self.assertEqual(engine.poll([]), [])
+        finally:
+            self.assertTrue(engine.close())
+
     def test_requires_explicit_parent_identity(self):
         request = {"version": 1, "id": 42, "command": "poll", "receivers": [
             {"vid": FIRST.vid, "pid": FIRST.pid, "usb_instance": FIRST.instance}]}
