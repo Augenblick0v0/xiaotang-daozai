@@ -31,12 +31,17 @@ fn display_text(value: &Value) -> Option<&str> {
         .then_some(text)
 }
 
-fn known_bucket(id: &str) -> Option<(&'static str, i64)> {
+fn known_bucket<'a>(id: &str, group_name: Option<&'a str>) -> Option<(&'a str, i64)> {
+    let partner = match group_name {
+        Some(name) if name.eq_ignore_ascii_case("Claude models") => "Claude",
+        Some(name) if !name.eq_ignore_ascii_case("Claude and GPT models") => name,
+        _ => "Claude/GPT",
+    };
     match id {
         "gemini-5h" => Some(("Gemini", FIVE_HOURS)),
         "gemini-weekly" => Some(("Gemini", WEEKLY)),
-        "3p-5h" => Some(("Claude/GPT", FIVE_HOURS)),
-        "3p-weekly" => Some(("Claude/GPT", WEEKLY)),
+        "3p-5h" => Some((partner, FIVE_HOURS)),
+        "3p-weekly" => Some((partner, WEEKLY)),
         "gemini-argon-5h" => Some(("Argon", FIVE_HOURS)),
         "gemini-argon-wtu-weekly" | "gemini-argon-weekly" => Some(("Argon", WEEKLY)),
         _ => None,
@@ -61,7 +66,7 @@ pub(super) fn usage(report: &Value) -> Result<Usage, String> {
             let Some(id) = display_text(&bucket["id"]) else {
                 continue;
             };
-            let known = known_bucket(id);
+            let known = known_bucket(id, group_name);
             let cadence = display_text(&bucket["window"]);
             let seconds = match cadence {
                 Some("5h") => Some(FIVE_HOURS),
@@ -188,6 +193,28 @@ mod tests {
         assert_eq!(result.windows[1].remaining, 87.5);
         assert_eq!(result.windows[1].reset, Some(1_795_731_397));
         assert!(result.unavailable.is_empty());
+    }
+
+    #[test]
+    fn third_party_windows_follow_the_reported_group_name() {
+        for (name, expected) in [
+            (Some("Claude models"), "Claude"),
+            (Some("Partner pool"), "Partner pool"),
+            (None, "Claude/GPT"),
+        ] {
+            let result = usage(&report(
+                "usage",
+                json!({
+                    "groups": [{"name": name, "buckets": [
+                        {"id": "3p-5h", "remaining_fraction": 0.5},
+                        {"id": "3p-weekly", "disabled": true}
+                    ]}]
+                }),
+            ))
+            .unwrap();
+            assert_eq!(result.windows[0].label, format!("{expected} 5 小时"));
+            assert_eq!(result.unavailable[0].label, format!("{expected} 本周"));
+        }
     }
 
     #[test]
