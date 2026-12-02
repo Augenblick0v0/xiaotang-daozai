@@ -1,29 +1,20 @@
 {
   "id": "daozai.input-status",
   "name": "输入状态灯",
-  "titleAccent": "状态灯",
   "author": "岛仔",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
   "runtime": "js",
   "entry": "main.js",
   "cover": "cover.png",
-  "owner": "status",
-  "capabilities": ["status.page", "status.canvas", "island.pinned", "settings", "input.state"],
-  "navigationIcon": {
-    "path": "M4 11L12 3L20 11H15V16.5Q15 17 14.5 17H9.5Q9 17 9 16.5V11Z M8.8 19H15.2Q16 19 16 19.8V20.2Q16 21 15.2 21H8.8Q8 21 8 20.2V19.8Q8 19 8.8 19Z",
-    "background": "#31845B"
-  },
+  "owner": "pages",
+  "capabilities": ["island.pinned", "settings", "input.state"],
   "permissions": {},
   "dataVersion": 1,
   "settings": [
-    {"key":"language","label":"常驻输入模式","type":"switch","default":"true"},
-    {"key":"caps","label":"大写锁定开启时常驻","type":"switch","default":"true"},
-    {"key":"num","label":"数字锁定常驻","type":"choice","default":"off","choices":[{"value":"off","label":"关闭时显示"},{"value":"on","label":"开启时显示"},{"value":"always","label":"始终显示"},{"value":"never","label":"隐藏"}]},
-    {"key":"scroll","label":"滚动锁定开启时常驻","type":"switch","default":"true"}
-  ],
-  "statusLayout": {
-    "components": [{"type":"canvas"}],
-    "style": {"surface":"plain","accent":"#30D158"}
-  }
+    {"key":"language","label":"显示输入模式（未知时显示 —）","type":"switch","default":"true"},
+    {"key":"caps","label":"大写锁定开启时显示","type":"switch","default":"true"},
+    {"key":"num","label":"数字锁定","type":"choice","default":"off","choices":[{"value":"off","label":"关闭时显示"},{"value":"on","label":"开启时显示"},{"value":"always","label":"始终显示"},{"value":"never","label":"隐藏"}]},
+    {"key":"scroll","label":"滚动锁定开启时显示","type":"switch","default":"true"}
+  ]
 }

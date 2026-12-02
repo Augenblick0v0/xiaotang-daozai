@@ -2080,6 +2080,10 @@ impl App {
 
     #[cfg(feature="sdk-js")]
     pub(crate) fn show_status_page(&mut self, id: &str) {
+        if self.plugins.is_pinned_component(id) {
+            self.open_plugin_settings(id);
+            return;
+        }
         self.sync_status_pages();
         if let Some(index)=self.status_pages.iter().position(|(source,_)|source==id) {
             self.show_page(PAGE_NAMES.len()+index);

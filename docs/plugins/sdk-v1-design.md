@@ -56,7 +56,7 @@ action 接收按钮 ID 和表单值，event 接收事件名和事件数据。两
 
 ## 3. 用户去哪里用，去哪里调
 
-岛仔用一张能力表核对清单（[能力表](../../spike/capabilities.rs)）。每种能力写明需要的运行环境、落在哪里，以及能否和别的能力同时声明。`owner` 只决定插件设置放在哪个设置页，以及哪个模块关掉时整个插件暂停。脚本插件的归属可选 tasks、calendar、quota、status，并且至少要带上这个归属自己的输出：tasks 带 card，calendar 带 card 或 calendar.marker，quota 带 quota.source，status 带 status.page。材质、皮肤、图标、表情、快捷切换和无线设备兼容包各自独占一个包。外观资源包只声明一种能力，`permissions` 填 `{}`，`settings` 填 `[]`。
+岛仔用一张能力表核对清单（[能力表](../../spike/capabilities.rs)）。每种能力写明需要的运行环境、落在哪里，以及能否和别的能力同时声明。`owner` 只决定插件设置放在哪个设置页，以及哪个模块关掉时整个插件暂停。脚本插件的归属可选 tasks、calendar、quota、status、pages，并且至少要带上这个归属自己的输出：tasks 带 card，calendar 带 card 或 calendar.marker，quota 带 quota.source，status 带 status.page，pages 带 island.pinned。材质、皮肤、图标、表情、快捷切换和无线设备兼容包各自独占一个包。外观资源包只声明一种能力，`permissions` 填 `{}`，`settings` 填 `[]`。
 
 外观资源包由 `plugin.json`、入口文件和 `cover.png` 组成，本地开发目录也可带说明文件。皮肤、图标、表情和吉祥物角色的集市 ZIP 上限为 832 KiB，字体包另有文件限制。各类入口使用 UTF-8 JSON。
 
@@ -129,7 +129,7 @@ action 接收按钮 ID 和表单值，event 接收事件名和事件数据。两
 
 ### 岛上常驻位（实验）
 
-插件保留原有归属和对应输出能力，并在清单增加 `island.pinned`。`pinned.text` 最长 12 字，`value` 可用数字、最多 24 字的文字、`{counter:{…}}` 或 `{countdown:{…}}`。实时参数与状态页共用，由宿主按需重绘。`icon` 可选 `clock`、`chart`、`coin`、`calendar`、`cup`、`cloud`。通过 `pinned.sensitive:true` 隐藏值，计数器自身的 `sensitive:true` 也会生效。
+纯常驻插件使用 `owner:"pages"` 和 `island.pinned`，设置放在「页面管理 → 岛上显示」，启用时直接显示。它可以直接返回常驻画布和侧边画布。其他插件保留原有归属和对应输出能力，并在清单增加 `island.pinned`。`pinned.text` 最长 12 字，`value` 可用数字、最多 24 字的文字、`{counter:{…}}` 或 `{countdown:{…}}`。实时参数与状态页共用，由宿主按需重绘。`icon` 可选 `clock`、`chart`、`coin`、`calendar`、`cup`、`cloud`。通过 `pinned.sensitive:true` 隐藏值，计数器自身的 `sensitive:true` 也会生效。
 
 在插件所属设置页开启「在岛上常驻显示」，再到岛的设置调整顺序。各插件随收起的岛一起显示，上下停靠时横向并排，左右停靠时纵向排列。多个内容按各自宽度排布，空间不足时由岛体统一适配。通知弹窗（含接入为通知的来电）和岛上歌词优先显示。展开、锁屏、全屏隐藏或极简模式时让出位置。关闭插件或其所属模块会立即撤下内容。
 
@@ -572,12 +572,12 @@ function refresh({settings}) {
 清单声明 `event` 并列出 `"events":["focus.finished"]`。每次专注计时结束只投递一次。同一个插件已有调用时，事件按顺序等候。插件停用或所属模块关闭期间的事件不补发。全局函数 `event(input)` 收到与 `refresh` 相同的通用字段及 `event:{name, id, at, minutes}`，`at` 为 Unix 秒，`minutes` 为本轮配置的专注分钟数。
 
 - **设备占用**。Windows 独立状态页可把 `device.use` 加入 `events`。用户在所属设置页打开「设备占用」后，收到 `event:{name,id,at,kind,devices}`。`kind` 可为 `snapshot`、`changed` 或 `unavailable`。`devices` 是 `{camera:[应用名],microphone:[应用名]}`，每次包含当前所有占用项。Windows 记录不可用时 `devices` 为 `null`。宿主提供 Windows 实际记录的当前用户活动，密集变更合并为最新快照。
-- **输入状态**。Windows 独立状态页声明 `input.state` 后，各脚本入口可读 `input.inputState`。首次采样前为 `null`。快照中的 `capsLock`、`numLock`、`scrollLock` 是布尔值。`language` 是当前输入布局的语言标记（如 `zh-CN`），`method` 是输入法显示名，`mode` 的 `native` 和 `alphanumeric` 分别表示本地文字和字母数字模式。这三个字段各自可能为 `null`。
+- **输入状态**。Windows 的独立状态页或纯常驻插件声明 `input.state` 后，各脚本入口可读 `input.inputState`。首次采样前为 `null`。快照中的 `capsLock`、`numLock`、`scrollLock` 是布尔值。`language` 是当前输入布局的语言标记（如 `zh-CN`），`method` 是输入法显示名，`mode` 的 `native` 和 `alphanumeric` 分别表示本地文字和字母数字模式。这三个字段各自可能为 `null`。
   - 插件启用时取当前快照，前台输入状态或锁定灯变化后自动刷新，连续变化合并成最新值。单独展示输入状态时无需定时器，可搭配 `island.pinned` 常驻。同时声明外部数据源的插件随原有取数节奏读取最新快照。
   - `--plugin-test` 的模拟 JSON 可给出顶层 `inputState` 字段，例如 `{"inputState":{"capsLock":false,"numLock":true,"scrollLock":false,"language":"zh-CN","mode":"alphanumeric","method":"微软拼音"}}`。未提供模拟值时按尚未采样处理。
 - **数字键切页**。独立状态页同时声明 `event`、`navigation.goto`、`events: ["keyboard.key"]` 和 `keyboardKeys: ["1","2"]`。用户点击插件页标题旁的「键盘切页」，岛仔获得焦点后才发送声明过的单个数字 `event:{name,id,at,key}`。收起、失焦、编辑输入、锁屏或按 Esc 时退出。事件可返回 `{goto:"music"}`，只跳到已开启的内置页面。页面键与 `navigation.shortcuts` 一致。
-- **拖放并另存**。Windows 独立状态页声明 `file.drop` 和 `fileDrop: {extensions:["xml","srt","csv"]}`。用户把文件放到展开的插件页，宿主将本次文本文件交给 `fileDrop({files,settings})`。每项为 `{name,text}`，不含文件路径。输入最多 8 项，单文件 128 KiB，合计 512 KiB，仅 UTF-8。返回 `{files:[{source:0,text,extension:"xml"}]}`，`source` 按输入从 0 编号。每个输入最多对应一个输出，省略 `extension` 沿用源扩展名。用户确认保存后，岛仔在源文件旁创建新文件，遇到重名自动加入序号。
-- **Codex 任务**。 Windows 独立状态页声明 `codex.tasks`，向用户申请本机任务状态。接入 Hook、读取快照和点击回到会话见 [Codex 任务插件](codex-tasks.md)。
+- **拖放并另存**。Windows 的独立状态页或纯常驻插件声明 `file.drop` 和 `fileDrop: {extensions:["xml","srt","csv"]}`。用户把文件放到展开的插件页，宿主将本次文本文件交给 `fileDrop({files,settings})`。每项为 `{name,text}`，不含文件路径。输入最多 8 项，单文件 128 KiB，合计 512 KiB，仅 UTF-8。返回 `{files:[{source:0,text,extension:"xml"}]}`，`source` 按输入从 0 编号。每个输入最多对应一个输出，省略 `extension` 沿用源扩展名。用户确认保存后，岛仔在源文件旁创建新文件，遇到重名自动加入序号。
+- **Codex 任务**。 Windows 的独立状态页或纯常驻插件声明 `codex.tasks`，向用户申请本机任务状态。接入 Hook、读取快照和点击回到会话见 [Codex 任务插件](codex-tasks.md)。
 - **DeepSeek Harness**。通过本机通知来源接入，支持完成提醒、状态卡、审批和答题。[DeepSeek Harness 接入说明](deepseek-harness.md)
 - **图片拖放**。将 `fileDrop` 写为 `{mode:"image",extensions:["png","jpg","jpeg","webp"]}`。每项输入为 `{name,width,height,format}`。脚本可返回 `{files:[{source:0,format:"jpeg",maxSide:1600,quality:82}]}`，由岛仔等比缩小、转码并在用户确认后另存。可输出 `png`、`jpeg` 或无损 `webp`。`quality` 仅适用于 JPEG，范围 1 至 100，默认 82。输入支持最多 8 张静态图片，单张 8 MiB，最长边 8192 像素，每张最多 16,777,216 像素。单批输入和输出各最多 24 MiB。[图片压缩与转码样例](../../spike/examples/image-file-drop/plugin.json)
 

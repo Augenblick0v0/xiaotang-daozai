@@ -338,7 +338,7 @@ impl Record {
                 && package_data::valid_snapshot(&manifest.data, &package.data)
                 && package.settings_info_rows().is_ok()
                 && (package.canvas_images.is_empty()
-                    || manifest.has_capability("status.canvas") && canvas_images::valid_snapshot(&package.canvas_images))
+                    || manifest.supports_canvas_images() && canvas_images::valid_snapshot(&package.canvas_images))
                 && package.validate_mail_view().is_ok()
                 && package.validate_page_shortcut_colors().is_ok()
                 && package.validate_appearance().is_ok()
@@ -517,6 +517,14 @@ impl Manifest {
         self.runtime == "assets" && self.capabilities.as_slice() == ["navigation.shortcuts"]
     }
 
+    fn is_pinned_component(&self) -> bool {
+        self.owner == "pages" && self.runtime == "js" && self.has_capability("island.pinned")
+    }
+
+    fn supports_canvas_images(&self) -> bool {
+        self.is_pinned_component() || self.has_capability("status.canvas")
+    }
+
     fn appearance_kind(&self) -> Option<appearance_assets::Kind> {
         appearance_assets::Kind::of(self)
     }
@@ -637,8 +645,8 @@ impl Manifest {
         if (m.has_capability("codex.tasks") || m.has_capability("file.drop")) && (!cfg!(windows) || m.owner != "status") {
             return Err(fail("Codex 任务与文件拖放需要 Windows 独立状态页"));
         }
-        if m.has_capability("input.state") && (!cfg!(windows) || m.owner != "status") {
-            return Err(fail("输入状态需要 Windows 独立状态页"));
+        if m.has_capability("input.state") && (!cfg!(windows) || m.owner != "status" && !m.is_pinned_component()) {
+            return Err(fail("输入状态需要 Windows 状态页或页面管理中的常驻组件"));
         }
         #[cfg(windows)]
         {
@@ -902,7 +910,7 @@ impl Package {
         if let Some(entry) = package.font_entry() {
             package.font_assets = font_assets::read_local(entry, &base, package.font_base_size()?)?;
         }
-        if package.manifest.has_capability("status.canvas") {
+        if package.manifest.supports_canvas_images() {
             package.canvas_images = canvas_images::read(&base)?;
         }
         Ok(package)
@@ -1134,7 +1142,7 @@ impl Package {
         logs: &mut Vec<String>,
     ) -> Result<(Output, String)> {
         let mut input = json!({"settings":values,"storage":storage,"today":today});
-        if self.manifest.has_capability("island.pinned") && self.manifest.has_capability("status.canvas") {
+        if self.manifest.has_capability("island.pinned") && self.manifest.supports_canvas_images() {
             input["supports_pinned_side_canvas"] = Value::Bool(true);
         }
         if let Some(codex) = codex.filter(|_| self.manifest.has_capability("codex.tasks")) {
@@ -1568,7 +1576,18 @@ impl LocalPlugins {
         if !r.enabled || r.package.is_none() {
             self.forget_appearance(id)?;
         }
-        crate::model::atomic_write(&self.path(id), &serde_json::to_vec(&r)?)?;
+        let encoded = serde_json::to_vec(&r)?;
+        let pin_on_install = r.package.as_ref().is_some_and(|pkg| pkg.manifest.is_pinned_component())
+            && !self.is_pinned_component(id) && !self.pinned.order.iter().any(|item| item == id);
+        if pin_on_install {
+            let mut order = self.pinned.order.clone();
+            order.push(id.to_owned());
+            self.pinned.save(&self.dir, order)?;
+        }
+        if let Err(error) = crate::model::atomic_write(&self.path(id), &encoded) {
+            if pin_on_install { self.set_pinned(id, false)?; }
+            return Err(error.into());
+        }
         self.records.insert(id.into(), r);
         self.restore_pins();
         if shortcuts_changed {
@@ -1582,6 +1601,10 @@ impl LocalPlugins {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn is_pinned_component(&self, id: &str) -> bool {
+        self.records.get(id).and_then(|r| r.package.as_ref()).is_some_and(|pkg| pkg.manifest.is_pinned_component())
     }
 
     fn refresh_page_shortcuts(&mut self) {

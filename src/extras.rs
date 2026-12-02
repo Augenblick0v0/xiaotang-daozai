@@ -2433,6 +2433,7 @@ impl App {
                                 self.module_on(crate::app::QUOTA_PAGE),&mut self.quota.config.compact);
                             if before!=self.quota.config.compact {self.quota.config.save();}
                         });
+                        #[cfg(feature="sdk-js")] self.plugins.settings(ui,"pages",true);
                         settings_label(ui,crate::tr!("功能页面", "Feature Pages"));
                         settings_card(ui,|ui|{
                             #[cfg(feature = "sdk-js")]

@@ -1137,9 +1137,13 @@
     {
       "if": {"anyOf": [
         {"required": ["events"], "properties": {"events": {"contains": {"const": "device.use"}}}},
-        {"properties": {"capabilities": {"contains": {"enum": ["file.drop", "codex.tasks", "input.state"]}}}}
+        {"properties": {"capabilities": {"contains": {"enum": ["file.drop", "codex.tasks"]}}}}
       ]},
       "then": {"properties": {"runtime": {"const": "js"}, "owner": {"const": "status"}}}
+    },
+    {
+      "if": {"properties": {"capabilities": {"contains": {"const": "input.state"}}}},
+      "then": {"properties": {"runtime": {"const": "js"}, "owner": {"enum": ["pages", "status"]}}}
     },
     {
       "if": {"properties": {"capabilities": {"contains": {"enum": ["action", "event", "notice"]}}}},
@@ -1263,7 +1267,7 @@
     {
       "if": {
         "anyOf": [
-          {"properties": {"owner": {"const": "pages"}}},
+          {"properties": {"owner": {"const": "pages"}, "runtime": {"const": "assets"}}},
           {"properties": {"capabilities": {"contains": {"const": "navigation.shortcuts"}}}}
         ]
       },
@@ -1344,6 +1348,16 @@
         "not": {"anyOf": [{"required": ["assets"]}, {"required": ["actions"]}]},
         "if": {"properties": {"settings": {"minItems": 1}}},
         "then": {"properties": {"capabilities": {"contains": {"const": "settings"}}}}
+      }
+    },
+    {
+      "if": {"properties": {"owner": {"const": "pages"}, "runtime": {"const": "js"}}},
+      "then": {
+        "properties": {"capabilities": {
+          "items": {"enum": ["island.pinned", "input.state", "settings", "timer", "storage"]},
+          "contains": {"const": "island.pinned"}
+        }},
+        "not": {"anyOf": [{"required": ["navigationIcon"]}, {"required": ["statusLayout"]}]}
       }
     },
     {

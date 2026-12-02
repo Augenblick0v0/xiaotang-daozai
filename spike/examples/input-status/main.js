@@ -1,117 +1,70 @@
 const GREEN = "#30D158";
 const ORANGE = "#FF8A3D";
-const LANGUAGES = {zh:"中文", en:"英语", ja:"日语", ko:"韩语"};
-const NATIVE = {zh:"中", ja:"日", ko:"한"};
 
-function textNode(text, x, baseline, size, color, align, weight, maxWidth) {
-    return {text, at:[x, baseline], size, color, align, weight, max_width:maxWidth};
-}
-
-function inputMode(state) {
-    const tag = state.language || "";
-    const lang = tag.split("-")[0].toLowerCase();
-    const layout = LANGUAGES[lang] || tag;
-    if (NATIVE[lang]) {
-        if (state.mode === "native") return {badge:NATIVE[lang], label:layout + "输入"};
-        if (state.mode === "alphanumeric") return {badge:"EN", label:"英文输入"};
-        return {badge:null, label:"模式未知"};
+function modeLabel(state) {
+    const lang = (state.language || "").split("-")[0].toLowerCase();
+    const native = {zh:"中", ja:"日", ko:"한"}[lang];
+    if (native) {
+        if (state.mode === "native") return native;
+        if (state.mode === "alphanumeric") return "EN";
+        return null;
     }
-    if (lang) return {badge:lang.toUpperCase(), label:layout + "布局"};
-    return {badge:null, label:"模式未知"};
+    return /^[a-z]{2,3}$/.test(lang) && lang !== "und" ? lang.toUpperCase() : null;
 }
 
-function lockLabel(on) {
-    return on === true ? "已开启" : on === false ? "已关闭" : "未知";
-}
-
-function capsIcon(x, y, size, color) {
-    return {icon:"caps-lock", rect:[x, y, size, size], fill:color};
-}
-
-function details(state, mode) {
-    const nodes = [
-        {rect:[0, 0, 387, 66], r:13, fill:"$card"},
-        {rect:[12, 12, 53, 42], r:9, stroke:"$muted", width:1.4},
-        textNode(mode.badge || "—", 38.5, 42, 22, "$text", "center", 700, 49),
-        textNode(mode.label, 78, 28, 16, "$text", "left", 650, 298),
-        textNode(state.method || state.language || "输入法未报告", 78, 49, 12, "$muted", "left", 450, 298)
-    ];
-    const keys = [
-        {key:"caps", name:"大写锁定", value:state.capsLock},
-        {key:"num", name:"数字锁定", value:state.numLock},
-        {key:"scroll", name:"滚动锁定", value:state.scrollLock}
-    ];
-    keys.forEach((key, index) => {
-        const x = 131 * index;
-        nodes.push({rect:[x, 73, 125, 66], r:11, fill:"$card"});
-        const tone = key.value === true ? GREEN : "$muted";
-        if (key.key === "caps") nodes.push(capsIcon(x + 10, 85, 16, tone));
-        else nodes.push({circle:[x + 17, 93, 3.2], fill:tone});
-        nodes.push(textNode(key.name, x + 32, 97, 13, "$text", "left", 550, 85));
-        nodes.push(textNode(lockLabel(key.value), x + 12, 125, 16, "$text", "left", 650, 104));
-    });
-    return {height:139, nodes};
-}
-
-function indicators(state, mode, settings) {
-    const enabled = key => settings[key] !== "false" && settings[key] !== false;
+function lightsFor(state, settings) {
     const lights = [];
-    if (enabled("language") && mode.badge) {
-        lights.push({type:"language", label:mode.badge, compact:mode.badge, color:"$text", width:mode.badge.length > 2 ? 31 : 25});
-    }
-    if (enabled("caps") && state.capsLock === true) {
-        lights.push({type:"caps", color:GREEN, width:18});
-    }
+    const enabled = key => settings[key] !== "false" && settings[key] !== false;
+    const mode = modeLabel(state);
+    if (enabled("language")) lights.push({label:mode || "—", muted:!mode, width:mode && mode.length > 2 ? 30 : 20});
+    if (enabled("caps") && state.capsLock === true) lights.push({icon:"caps-lock", width:16});
+
     const num = settings.num || "off";
     if (typeof state.numLock === "boolean" && (num === "always" || num === (state.numLock ? "on" : "off"))) {
-        lights.push({type:"num", label:state.numLock ? "Num 开" : "Num 关", compact:state.numLock ? "N+" : "N−", color:state.numLock ? "$text" : ORANGE, width:43});
+        lights.push({label:"Num", short:"N", on:state.numLock, width:36});
     }
-    if (enabled("scroll") && state.scrollLock === true) {
-        lights.push({type:"scroll", label:"Scr", compact:"S", color:"$text", width:24});
-    }
+    if (enabled("scroll") && state.scrollLock === true) lights.push({label:"Scr", short:"S", on:true, width:29});
     return lights;
 }
 
-function pinned(lights, hasSide) {
-    if (!lights.length) return null;
-    let width = 0;
-    const nodes = [];
-    for (const light of lights) {
-        const center = width + light.width / 2;
-        if (light.type === "caps") nodes.push(capsIcon(center - 9, 2, 18, light.color));
-        else {
-            if (light.type === "language") nodes.push({rect:[width + 1, 2.5, light.width - 2, 17], r:4, stroke:"$muted", width:1.2});
-            nodes.push(textNode(light.label, center, 15.5, 11, light.color, "center", 650, light.width));
-        }
-        width += light.width + 3;
+function drawLight(nodes, light, x, y, width, height) {
+    if (light.icon) {
+        const size = Math.min(width, height, 18);
+        nodes.push({icon:light.icon, rect:[x + (width - size)/2, y + (height - size)/2, size, size], fill:GREEN});
+        return;
     }
-    const result = {canvas:{width:width - 3, nodes}};
-    if (hasSide) {
-        const count = lights.length;
-        const columns = Math.min(count, 2);
-        const cellWidth = 32 / columns;
-        const cellHeight = count > 2 ? 11 : 22;
-        const side = [];
-        lights.forEach((light, index) => {
-            const x = (index % columns + 0.5) * cellWidth;
-            const y = (Math.floor(index / columns) + 0.5) * cellHeight;
-            const size = Math.min(cellWidth - 1, cellHeight - 1, 18);
-            if (light.type === "caps") side.push(capsIcon(x - size / 2, y - size / 2, size, light.color));
-            else {
-                const font = count > 2 || light.compact.length > 2 ? 9 : count === 2 ? 10 : 13;
-                side.push(textNode(light.compact, x, y + font * 0.34, font, light.color, "center", 650, cellWidth));
-            }
-        });
-        result.side_canvas = {width:32, nodes:side};
+    const narrow = width <= 16;
+    const hasDot = light.short !== undefined;
+    const label = narrow && hasDot ? light.short : light.label;
+    const size = height === 11 || (narrow && label.length >= 3) ? 9 : narrow ? 10 : 12;
+    const centerY = y + height/2;
+    const lead = hasDot ? (narrow ? 5 : 7) : 0;
+    if (hasDot) {
+        const circle = [x + lead/2, centerY, narrow ? 1.8 : 2.25];
+        nodes.push(light.on ? {circle, fill:GREEN} : {circle, stroke:ORANGE, width:1.2});
     }
-    return result;
+    nodes.push({text:label, at:[x + (width + lead)/2, centerY + size*0.34], align:"center",
+        size, weight:600, fill:light.muted ? "$muted" : "$text", max_width:width - lead});
 }
 
 function refresh(input) {
-    const state = input.inputState || {};
-    const mode = inputMode(state);
-    return {
-        canvas:details(state, mode),
-        pinned:pinned(indicators(state, mode, input.settings || {}), input.supports_pinned_side_canvas)
-    };
+    const lights = lightsFor(input.inputState || {}, input.settings || {});
+    if (!lights.length) return {pinned:null};
+
+    let width = 0;
+    const nodes = [];
+    for (const light of lights) {
+        drawLight(nodes, light, width, 0, light.width, 22);
+        width += light.width + 4;
+    }
+    const pinned = {canvas:{width:width - 4, nodes}};
+    if (input.supports_pinned_side_canvas) {
+        const side = [];
+        const columns = Math.min(2, lights.length);
+        const w = 32 / columns;
+        const h = lights.length > 2 ? 11 : 22;
+        lights.forEach((light, i) => drawLight(side, light, (i % columns)*w, Math.floor(i / columns)*h, w, h));
+        pinned.side_canvas = {width:32, nodes:side};
+    }
+    return {pinned};
 }

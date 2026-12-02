@@ -290,6 +290,37 @@ fn duplicate_focus_event_is_discarded_and_disabled_plugins_do_not_replay_it() ->
 
 #[cfg(windows)]
 #[test]
+fn input_status_component_defaults_to_pinned_without_a_page_and_keeps_unpin() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let dir = fixture.root.join("component");
+    let mut host = LocalPlugins::open(dir.clone());
+    let id = "daozai.input-status";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/input-status/plugin.json");
+    host.install(&path)?;
+    host.enable(id, true)?;
+    host.set_input_state(crate::input::PluginInputState {caps_lock:true, ..Default::default()});
+    settle(&mut host);
+    assert_eq!(host.pinned_displays(false).0.len(), 1);
+    assert!(host.status_pages().next().is_none());
+    assert!(host.independent_status_page_preferences().next().is_none());
+    assert!(host.standalone_settings_pages().next().is_none());
+    assert_eq!(host.settings_destination(id), Some(crate::extras::SETTINGS_TAB_PAGES));
+
+    host.set_pinned(id, false)?;
+    host.enable(id, false)?;
+    drop(host);
+    let mut host = LocalPlugins::open(dir);
+    host.enable(id, true)?;
+    host.set_input_state(crate::input::PluginInputState {caps_lock:true, ..Default::default()});
+    settle(&mut host);
+    assert!(host.pinned_displays(false).0.is_empty(), "重新启用应保留取消常驻的选择");
+    host.set_pinned(id, true)?;
+    assert_eq!(host.pinned_displays(false).0.len(), 1);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
 fn input_state_refreshes_subscribers_with_the_latest_snapshot() -> Result<()> {
     let fixture = Fixture::new()?;
     fs::write(fixture.root.join("main.js"), r#"
