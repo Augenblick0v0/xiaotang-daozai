@@ -654,6 +654,26 @@ mod test_market {
             Some(Ok(_))
         ));
         assert_eq!(host.official_cover_is_material(&remote.entries[0]), Some(false));
+        // Freshly reopened client must not send a second request for the index,
+        // avatar or cover. The mock server's next request is reserved for install.
+        let mut reopened = LocalPlugins::open(storage.clone());
+        reopened.set_official_test_index(index_url.clone());
+        reopened.ensure_official_catalog();
+        assert!(!reopened.market_view_syncing(market_state::MarketView::Online));
+        let cached = reopened.market_catalog(true).unwrap();
+        assert!(reopened.official_avatar(&cached, &cached.entries[0]).is_none());
+        settle_market(&mut reopened);
+        assert_eq!(
+            reopened.official_avatar(&cached, &cached.entries[0]).unwrap().unwrap().bytes(),
+            avatar.as_slice()
+        );
+        assert!(reopened.official_cover(&cached, &cached.entries[0]).is_none());
+        settle_market(&mut reopened);
+        assert!(matches!(
+            reopened.official_cover(&cached, &cached.entries[0]),
+            Some(Ok(_))
+        ));
+        assert_eq!(reopened.official_cover_is_material(&cached.entries[0]), Some(false));
         host.market_action(true, ID)?;
         settle_market(&mut host);
         assert!(host.records[ID].official_market);

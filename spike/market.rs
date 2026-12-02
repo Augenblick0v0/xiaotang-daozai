@@ -219,7 +219,12 @@ impl Catalog {
     pub(super) fn sync_official(path: PathBuf, index: Url) -> Result<Self> {
         let bytes = download(&index, CATALOG_LIMIT)?;
         let mut catalog = Self::parse(path, Some(index.clone()), &bytes)?;
-        crate::model::atomic_write(&catalog.path, &bytes)?;
+        // Keep the existing cache when the official index has not changed.
+        if !bounded(&catalog.path, CATALOG_LIMIT)
+            .is_ok_and(|cached| cached.as_bytes() == bytes)
+        {
+            crate::model::atomic_write(&catalog.path, &bytes)?;
+        }
         if official_channel(&index).is_some()
             && catalog.entries.iter().any(|entry| catalog.published_at(&entry.id).is_none())
         {
@@ -237,7 +242,25 @@ impl Catalog {
                 }
             }
         }
+        if let Some(path) = catalog.sync_stamp_path() {
+            let _ = crate::model::atomic_write(&path, b"");
+        }
         Ok(catalog)
+    }
+
+    fn sync_stamp_path(&self) -> Option<PathBuf> {
+        self.official_index.as_ref()?;
+        let name = self.path.file_name()?.to_str()?;
+        Some(self.path.with_file_name(format!("{name}.last-sync")))
+    }
+
+    pub(super) fn recently_synced(&self, interval: Duration) -> bool {
+        self.sync_stamp_path()
+            .and_then(|path| fs::symlink_metadata(path).ok())
+            .filter(|info| info.is_file())
+            .and_then(|info| info.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|elapsed| elapsed < interval)
     }
 
     pub(super) fn published_at(&self, id: &str) -> Option<DateTime<Utc>> {
@@ -335,11 +358,27 @@ impl Catalog {
         CoverPng::decode(bytes).ok()
     }
 
+    pub(super) fn image_cache_prefix(&self) -> Option<String> {
+        self.official_index.as_ref()?;
+        Some(format!("{}.image-v1-", self.path.file_name()?.to_str()?))
+    }
+
+    pub(super) fn image_cache_path(&self, key: &str) -> Option<PathBuf> {
+        if !valid_image_cache_key(key) {
+            return None;
+        }
+        Some(self.path.with_file_name(format!("{}{key}.cache", self.image_cache_prefix()?)))
+    }
+
     pub(super) fn has_image(&self, key: &str) -> bool {
         self.entries
             .iter()
             .any(|entry| entry.sha256 == key || entry.avatar_name() == Some(key))
     }
+}
+
+pub(super) fn valid_image_cache_key(key: &str) -> bool {
+    (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())) || valid_avatar_name(key)
 }
 
 fn download_catalog_asset(index: &Url, name: &str, limit: u64) -> Result<Vec<u8>> {
