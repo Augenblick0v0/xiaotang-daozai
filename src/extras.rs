@@ -3368,6 +3368,18 @@ impl App {
                                 ui.add_space(8.0);
                                 ui.vertical(|ui|self.updates.ui(ui));
                             });
+                            let before_update = self.settings.auto_update;
+                            let description = if crate::updates::AUTO_UPDATE_AVAILABLE {
+                                crate::tr!("后台下载新版本，从托盘退出岛仔时安装，下次打开即生效。", "Download updates in the background and install when you quit from the tray. The new version takes effect on the next launch.")
+                            } else {
+                                crate::tr!("自动更新仅在 Windows 正式版中可用。", "Automatic updates are available in Windows release builds.")
+                            };
+                            ui.add_enabled_ui(crate::updates::AUTO_UPDATE_AVAILABLE, |ui| {
+                                setting_row(ui, crate::tr!("自动更新", "Automatic updates"), description, &mut self.settings.auto_update);
+                            });
+                            if self.settings.auto_update != before_update {
+                                self.updates.set_auto_update(self.settings.auto_update);
+                            }
                             ui.label(egui::RichText::new(crate::tr!("桌面顶部的音乐、专注、提醒与日程小助手。", "Music, focus timers, alerts, and your calendar at the top of your desktop.")).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
                             ui.horizontal_wrapped(|ui|{
                                 if ui.button(crate::tr!("打开本地数据目录", "Open Data Folder")).clicked(){self.pending.push(Cmd::Open(crate::model::config_dir()));}
