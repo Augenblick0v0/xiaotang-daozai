@@ -1,10 +1,10 @@
 //! 和风天气：凭据保存在系统凭据库，所有出站请求先持久化计数。
-use crate::weather::{Day,Position,Snapshot,SunTimes};
+use crate::weather::{Day,Hour,Position,Snapshot,SunTimes};
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
 use std::{path::Path,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver}}};
 #[cfg(not(test))]use std::{io::Read,time::Duration};
-use chrono::{Datelike,TimeZone};
+use chrono::{Datelike,TimeZone,Timelike};
 
 pub(crate) const LIMIT:u32=5000;
 pub(crate) const CURRENT_INTERVAL:i64=3600;
@@ -117,6 +117,10 @@ impl Client {
         let mut params=vec![("localTime","true"),("lang","zh")];if daily{params.push(("days","7"));}
         self.request(&format!("/weather/v1/{}/{:.2}/{:.2}",if daily{"daily"}else{"current"},p.lat,p.lon),&params)
     }
+    fn hourly(&self,location:&Location)->Result<Value,Error> {
+        let p=&location.position;
+        self.request(&format!("/weather/v1/hourly/{:.2}/{:.2}",p.lat,p.lon),&[("localTime","true"),("lang","zh"),("hours","24")])
+    }
     pub fn test(&self)->Result<(),Error> {
         let location=self.search("北京","")?.locations.into_iter().next().ok_or(Error::Response)?;
         parse_current(&self.weather(&location,false)?,&location,chrono::Utc::now().timestamp())?;
@@ -143,10 +147,12 @@ impl Client {
 pub(crate) fn spawn<T:Send+'static>(work:impl FnOnce()->Result<T,Error>+Send+'static)->Receiver<Result<T,Error>> {let(tx,rx)=mpsc::channel();std::thread::spawn(move||{let _=tx.send(work());});rx}
 
 #[derive(Clone,Default,Serialize,Deserialize)]
-struct Cache {host:String,location:Option<Location>,current:Option<Value>,daily:Option<Value>,current_at:i64,daily_at:i64}
+struct Cache {host:String,location:Option<Location>,current:Option<Value>,daily:Option<Value>,current_at:i64,daily_at:i64,
+    #[serde(default)]hourly:Option<Value>,#[serde(default)]hourly_at:i64}
 #[derive(Default)]
 pub(crate) struct Runtime {
     cache:Cache,current:Option<Receiver<Result<Value,Error>>>,daily:Option<Receiver<Result<Value,Error>>>,
+    hourly:Option<Receiver<Result<Value,Error>>>,hourly_retry_at:i64,
     last_current:i64,last_daily:i64,pub error:Option<Error>,errors:[Option<Error>;2],paused:bool,current_failures:u32,
     snapshot_second:Option<i64>,snapshot_date:Option<chrono::NaiveDate>,limit_check_minute:Option<i64>,
 }
@@ -169,6 +175,14 @@ impl Runtime {
     /// 连续实况失败，或凭据、额度等错误已暂停刷新。
     pub fn current_refresh_failed(&self)->bool {self.current_failures>=2||(self.paused&&self.error.is_some())}
     pub fn can_refresh(&self,now:i64)->bool {!self.loading()&&now-self.last_current.max(self.last_daily)>=30}
+    /// 小时预报独立计费，仅在用户查看时请求；同一城市一小时内复用结果。
+    pub fn refresh_hourly(&mut self,client:&Client,now:i64){
+        if !client.gate.load(Ordering::SeqCst)||self.paused||self.hourly.is_some()||now<self.hourly_retry_at
+            ||self.cache.hourly.is_some()&&now-self.cache.hourly_at<CURRENT_INTERVAL {return;}
+        let Some(location)=self.cache.location.clone() else{return;};
+        let client=client.clone();
+        self.hourly=Some(spawn(move||client.hourly(&location)));
+    }
     pub fn refresh(&mut self,client:&Client,now:i64,manual:bool){
         if !client.gate.load(Ordering::SeqCst){self.current=None;self.daily=None;return;}
         if manual&&!self.can_refresh(now){return;}
@@ -187,7 +201,7 @@ impl Runtime {
         if daily_due&&self.daily.is_none()&&now-self.last_daily>=minimum {self.last_daily=now;let c=client.clone();let l=location.clone();self.daily=Some(spawn(move||c.weather(&l,true)));}
     }
     pub fn poll(&mut self,enabled:bool,now:i64)->bool {
-        if !enabled {self.current=None;self.daily=None;return false;}
+        if !enabled {self.current=None;self.daily=None;self.hourly=None;return false;}
         let mut changed=false;
         for daily in [false,true]{
             let slot=if daily{&mut self.daily}else{&mut self.current};
@@ -198,18 +212,31 @@ impl Runtime {
                 Err(e)=>{self.errors[daily as usize]=Some(e);self.paused|=e.pauses();if !daily{self.current_failures=self.current_failures.saturating_add(1);}},
             }
         }
+        if let Some(result)=self.hourly.as_ref().and_then(|rx|rx.try_recv().ok()){
+            self.hourly=None;
+            let checked=result.and_then(|v|{
+                let location=self.cache.location.as_ref().ok_or(Error::Response)?;
+                if parse_hourly(&v,location,self.cache.daily.as_ref()).iter().any(|h|h.at>now-3600){Ok(v)}else{Err(Error::Response)}
+            });
+            match checked{
+                Ok(value)=>{self.cache.hourly=Some(value);self.cache.hourly_at=now;self.hourly_retry_at=0;changed=true;}
+                Err(e)=>{self.hourly_retry_at=now+if e.pauses(){CURRENT_INTERVAL}else{300};}
+            }
+        }
         self.error=self.errors.iter().flatten().copied().next();
         if changed {let _=crate::model::atomic_write(&crate::model::config_dir().join("qweather-cache.json"),&serde_json::to_vec(&self.cache).unwrap_or_default());}
         self.day_changed(now)||changed
     }
     pub fn snapshot(&self)->Option<Snapshot> {
         let l=self.cache.location.as_ref()?;let mut s=parse_current(self.cache.current.as_ref()?,l,self.cache.current_at).ok()?;
-        if let Some(daily)=&self.cache.daily {if let Ok((days,sun))=parse_daily(daily,l){s.days=days;s.sun_times=sun;s.attributions.extend(attributions(daily));}}
+        if let Some(daily)=&self.cache.daily {if let Ok((days,sun,next_sun))=parse_daily(daily,l){s.days=days;s.sun_times=sun;s.next_sun_times=next_sun;s.attributions.extend(attributions(daily));}}
+        if let Some(hourly)=&self.cache.hourly {s.hourly=parse_hourly(hourly,l,self.cache.daily.as_ref());s.attributions.extend(attributions(hourly));}
         if let Some(today)=s.days.first(){s.high=Some(today.high);s.low=Some(today.low);}
         if let Some(sun)=&s.sun_times {s.sunrise=Some(sun.clock(sun.sunrise));s.sunset=Some(sun.clock(sun.sunset));let now=chrono::Utc::now().timestamp();s.day=now>=sun.sunrise&&now<sun.sunset;}
         s.attributions.sort();s.attributions.dedup();Some(s)
     }
     pub fn stamps(&self)->(i64,i64){(self.cache.current_at,self.cache.daily_at)}
+    pub(crate) fn hourly_at(&self)->i64 {self.cache.hourly_at}
 }
 
 #[cfg(test)]
@@ -249,7 +276,7 @@ mod tests {
     #[test]
     fn maps_units_codes_timezone_solar_probability_and_credits_without_inventing_missing_times(){
         let mut s=parse_current(&current(),&location(),chrono::Utc::now().timestamp()).unwrap();assert_eq!(s.humidity,Some(68));assert_eq!(s.wind,Some(16.2));assert_eq!(s.feels,Some(20.0));assert_eq!(s.code,61);assert_eq!(s.description(),"小雨");assert_eq!(s.attributions.len(),1);
-        let(days,sun)=parse_daily(&daily(),&location()).unwrap();assert_eq!(days[0].rain,80);let sun=sun.unwrap();assert_eq!(sun.clock(sun.sunrise),"06:10");assert_eq!(sun.timezone,"Asia/Shanghai");
+        let(days,sun,_)=parse_daily(&daily(),&location()).unwrap();assert_eq!(days[0].rain,80);let sun=sun.unwrap();assert_eq!(sun.clock(sun.sunrise),"06:10");assert_eq!(sun.timezone,"Asia/Shanghai");
         let mut no_sun=daily();no_sun["days"][0]["astro"]=json!({});assert!(parse_daily(&no_sun,&location()).unwrap().1.is_none());
         let mut invalid=current();invalid["temperature"]["unit"]=json!("unknown");assert!(parse_current(&invalid,&location(),1).is_err());s.at=123;assert_eq!(s.at,123);
     }
@@ -280,8 +307,49 @@ mod tests {
         let mut v=current();v["validTime"]=json!("2026-11-14T18:00+08:00");assert!(parse_current(&v,&location(),1794650500).is_ok());
     }
     #[test]
+    fn hourly_maps_city_time_night_showers_optional_metrics_and_forecast_order(){
+        let data=json!({"hours":[
+            {"forecastTime":"2026-11-10T01:00+08:00","condition":{"code":"999"}},
+            {"forecastTime":"2026-11-09T16:00Z","condition":{"code":"350"},"temperature":{"value":32,"unit":"°F"},
+                "precipitation":{"probability":0.42},"wind":{"scale":3,"direction":{"degree":225}}},
+            {"forecastTime":"2026-11-10T00:00+08:00"},{"forecastTime":"invalid"}]});
+        let h=parse_hourly(&data,&location(),None);
+        assert_eq!(h.len(),2);
+        assert_eq!((h[0].hour,h[0].day,h[0].code,h[0].temp),(0,false,Some(80),Some(0.0)));
+        assert_eq!((h[0].rain,h[0].wind_scale,h[0].wind_dir),(Some(42),Some(3),Some(225)));
+        assert_eq!((h[1].hour,h[1].code,h[1].wind_dir,h[1].rain),(1,None,None,None));
+    }
+
+    #[test]
+    fn hourly_requests_use_the_existing_budget_and_fail_independently(){
+        let dir=directory();
+        let mut client=Client::new("example.re.qweatherapi.com","test",Arc::new(AtomicBool::new(true))).unwrap();
+        client.budget=Some(dir.join("usage.json"));
+        client.mock=Some(Arc::new(|url,_|{
+            assert_eq!(url.path(),"/weather/v1/hourly/30.27/120.15");
+            assert!(url.query_pairs().any(|(k,v)|k=="hours"&&v=="24"));
+            Err(Error::Auth)
+        }));
+        let now=chrono::Utc::now().timestamp();
+        let mut r=Runtime::default();
+        r.cache=Cache{location:Some(location()),current:Some(current()),daily:Some(daily()),current_at:now,daily_at:now,..Default::default()};
+        r.refresh(&client,now,false);
+        assert!(r.hourly.is_none(),"首页不产生逐小时请求");
+        r.refresh_hourly(&client,now);
+        let err=r.hourly.take().unwrap().recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let (tx,rx)=mpsc::channel();tx.send(err).unwrap();r.hourly=Some(rx);
+        r.poll(true,now);
+        assert!(!r.current_refresh_failed() && r.error.is_none());
+        assert!(!r.snapshot().unwrap().days.is_empty());
+        r.refresh_hourly(&client,now+5);
+        assert!(r.hourly.is_none());
+        let usage:Usage=serde_json::from_slice(&std::fs::read(dir.join("usage.json")).unwrap()).unwrap();
+        assert_eq!(usage.attempts,1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn cache_is_host_and_location_scoped_and_module_off_discards_inflight_results(){
-        let mut r=Runtime::default();r.cache=Cache{host:"example.re.qweatherapi.com".into(),location:Some(location()),current:Some(current()),current_at:123,daily:Some(daily()),daily_at:120};
+        let mut r=Runtime::default();r.cache=Cache{host:"example.re.qweatherapi.com".into(),location:Some(location()),current:Some(current()),current_at:123,daily:Some(daily()),daily_at:120,..Default::default()};
         let(tx,rx)=mpsc::channel();r.current=Some(rx);tx.send(Ok(current())).unwrap();r.poll(false,999);assert_eq!(r.stamps(),(123,120));assert!(!r.loading());
         let(tx,rx)=mpsc::channel();r.current=Some(rx);tx.send(Err(Error::Auth)).unwrap();r.poll(true,999);assert!(r.paused);assert_eq!(r.stamps(),(123,120));
         r.reset("different.re.qweatherapi.com",Some(location()));assert!(r.snapshot().is_none());
@@ -314,7 +382,31 @@ fn attributions(v:&Value)->Vec<String> {v["metadata"]["attributions"].as_array()
 fn timestamp(v:&Value)->Option<i64>{let text=v.as_str()?;chrono::DateTime::parse_from_rfc3339(text).or_else(|_|chrono::DateTime::parse_from_str(text,"%Y-%m-%dT%H:%M%#z")).ok().map(|t|t.timestamp())}
 fn temperature(v:&Value)->Option<f32>{let n=v["value"].as_f64()?;match v["unit"].as_str()?{"°C"=>Some(n as f32),"K"=>Some((n-273.15)as f32),"°F"=>Some(((n-32.0)/1.8)as f32),_=>None}}
 /// 和风天气代码单独转换为现有绘图代码；原始天气文字随实况保留。
-fn icon_code(code:&str)->u8 {match code.parse::<u16>().unwrap_or(999){100|150=>0,101|102|103|151|152|153=>2,104=>3,300=>80,301=>81,302=>95,303=>97,304=>99,305|314|399=>61,306|315=>63,307|308|310..=312|316..=318=>65,309=>51,313=>66,400|408|499=>71,401|409=>73,402|403|410=>75,404..=406=>77,407=>85,500..=515=>45,_=>3}}
+fn icon_code(code:&str)->u8 {match code.parse::<u16>().unwrap_or(999){100|150=>0,101|102|103|151|152|153=>2,104=>3,300|350=>80,301|351=>81,302=>95,303=>97,304=>99,305|314|399=>61,306|315=>63,307|308|310..=312|316..=318=>65,309=>51,313=>66,400|408|499=>71,401|409=>73,402|403|410=>75,404..=406=>77,407|457=>85,500..=515=>45,_=>3}}
+fn parse_hourly(v:&Value,l:&Location,daily:Option<&Value>)->Vec<Hour>{
+    let Ok(zone)=l.timezone.parse::<chrono_tz::Tz>() else{return Vec::new()};
+    let sun:Vec<_>=daily.and_then(|d|d["days"].as_array()).into_iter().flatten().filter_map(|d|{
+        let rise=timestamp(&d["astro"]["sunrise"])?;
+        let set=timestamp(&d["astro"]["sunset"])?;
+        Some((zone.timestamp_opt(rise,0).single()?.date_naive(),rise,set))
+    }).collect();
+    let mut hours:Vec<_>=v["hours"].as_array().into_iter().flatten().filter_map(|h|{
+        let at=timestamp(&h["forecastTime"])?;
+        let local=zone.timestamp_opt(at,0).single()?;
+        let hour=local.hour();
+        let raw=h["condition"]["code"].as_str();
+        let day=match raw {
+            Some("100"|"101"|"102"|"103"|"300"|"301"|"407")=>true,
+            Some("150"|"151"|"152"|"153"|"350"|"351"|"457")=>false,
+            _=>sun.iter().find(|(date,..)|*date==local.date_naive()).map_or((6..18).contains(&hour),|(_,rise,set)|(*rise..*set).contains(&at))
+        };
+        Some(Hour{at,hour,day,temp:temperature(&h["temperature"]),code:raw.filter(|s|*s!="999").map(icon_code),
+            rain:h["precipitation"]["probability"].as_f64().filter(|n|(0.0..=1.0).contains(n)).map(|n|(n*100.0).round() as u32),
+            wind_dir:h["wind"]["direction"]["degree"].as_f64().filter(|n|(0.0..=360.0).contains(n)).map(|n|n.round() as u32%360),
+            wind_scale:h["wind"]["scale"].as_u64().filter(|n|*n<=17).map(|n|n as u32)})
+    }).collect();
+    hours.sort_by_key(|h|h.at);hours.dedup_by_key(|h|h.at);hours
+}
 fn parse_current(v:&Value,l:&Location,at:i64)->Result<Snapshot,Error>{
     let zone=l.timezone.parse::<chrono_tz::Tz>().map_err(|_|Error::Response)?;
     let valid=timestamp(&v["validTime"]).ok_or(Error::Response)?;
@@ -322,18 +414,25 @@ fn parse_current(v:&Value,l:&Location,at:i64)->Result<Snapshot,Error>{
     let wind=&v["wind"]["speed"];
     Ok(Snapshot{place:l.position.label.clone(),position:Some(l.position.clone()),temp:temperature(&v["temperature"]).ok_or(Error::Response)?,feels:temperature(&v["feelsLike"]),humidity:v["humidity"].as_f64().filter(|n|(0.0..=1.0).contains(n)).map(|n|(n*100.0).round()as u32),wind:wind["value"].as_f64().and_then(|n|match wind["unit"].as_str()?{"m/s"=>Some((n*3.6)as f32),"km/h"=>Some(n as f32),_=>None}),code:icon_code(v["condition"]["code"].as_str().unwrap_or("999")),condition:v["condition"]["text"].as_str().map(str::to_string),day:(6..18).contains(&hour),at:at.min(valid),attributions:attributions(v),..Default::default()})
 }
-fn parse_daily(v:&Value,l:&Location)->Result<(Vec<Day>,Option<SunTimes>),Error>{
+fn parse_daily(v:&Value,l:&Location)->Result<(Vec<Day>,Option<SunTimes>,Option<SunTimes>),Error>{
     let zone=l.timezone.parse::<chrono_tz::Tz>().map_err(|_|Error::Response)?;let now=chrono::Utc::now().with_timezone(&zone).date_naive();
-    let mut sun=None;let mut days=Vec::new();
+    let mut sun=None;let mut next_sun=None;let mut days=Vec::new();
     for day in v["days"].as_array().ok_or(Error::Response)? {
         let start=timestamp(&day["forecastStartTime"]).ok_or(Error::Response)?;
         // 逐日预报可能从当地早晨开始，以日出所在的当地日期为准；无日出时使用区间起始日期。
         let rise=timestamp(&day["astro"]["sunrise"]);let set=timestamp(&day["astro"]["sunset"]);
         let date=chrono::DateTime::from_timestamp(rise.unwrap_or(start),0).ok_or(Error::Response)?.with_timezone(&zone).date_naive();
         if date<now {continue;}
-        if date==now {if let (Some(rise),Some(set),Some(a),Some(b))=(rise,set,zone.from_local_datetime(&date.and_hms_opt(0,0,0).unwrap()).earliest(),zone.from_local_datetime(&date.succ_opt().ok_or(Error::Response)?.and_hms_opt(0,0,0).unwrap()).earliest()) {if a.timestamp()<=rise&&rise<set&&set<=b.timestamp(){sun=Some(SunTimes{day_start:a.timestamp(),day_end:b.timestamp(),sunrise:rise,sunset:set,timezone:l.timezone.clone()});}}}
+        if date==now || Some(date)==now.succ_opt() {
+            if let (Some(rise),Some(set),Some(a),Some(b))=(rise,set,zone.from_local_datetime(&date.and_hms_opt(0,0,0).unwrap()).earliest(),zone.from_local_datetime(&date.succ_opt().ok_or(Error::Response)?.and_hms_opt(0,0,0).unwrap()).earliest()) {
+                if a.timestamp()<=rise&&rise<set&&set<=b.timestamp(){
+                    let times=Some(SunTimes{day_start:a.timestamp(),day_end:b.timestamp(),sunrise:rise,sunset:set,timezone:l.timezone.clone()});
+                    if date==now{sun=times;}else{next_sun=times;}
+                }
+            }
+        }
         let probability=["daytime","nighttime"].iter().filter_map(|p|day[*p]["precipitation"]["probability"].as_f64()).filter(|n|(0.0..=1.0).contains(n)).reduce(f64::max).unwrap_or(0.0);
         days.push(Day{label:if date==now{"今天".into()}else{["周一","周二","周三","周四","周五","周六","周日"][date.weekday().num_days_from_monday()as usize].into()},date:date.to_string(),high:temperature(&day["temperatureMax"]).ok_or(Error::Response)?,low:temperature(&day["temperatureMin"]).ok_or(Error::Response)?,code:icon_code(day["daytime"]["condition"]["code"].as_str().unwrap_or("999")),rain:(probability*100.0).round()as u32});
     }
-    if days.is_empty(){return Err(Error::Response);}days.truncate(7);Ok((days,sun))
+    if days.is_empty(){return Err(Error::Response);}days.truncate(7);Ok((days,sun,next_sun))
 }
