@@ -378,7 +378,9 @@ impl Catalog {
 }
 
 pub(super) fn valid_image_cache_key(key: &str) -> bool {
-    (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())) || valid_avatar_name(key)
+    // 旧目录允许用固定作者名作头像文件名，重启后应重新读取同名的新图。
+    let hash = key.strip_prefix("avatar-").and_then(|name| name.strip_suffix(".png")).unwrap_or(key);
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn download_catalog_asset(index: &Url, name: &str, limit: u64) -> Result<Vec<u8>> {

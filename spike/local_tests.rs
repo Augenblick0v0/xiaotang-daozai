@@ -541,7 +541,12 @@ mod test_market {
         let fixture = Fixture::new()?;
         fixture.publish("1.0.0", false)?;
         let mut first: Value = serde_json::from_slice(&fs::read(&fixture.index)?)?;
-        let avatar_name = "avatar-author.png";
+        let mut avatar = Cursor::new(Vec::new());
+        image::RgbaImage::new(1, 1).write_to(&mut avatar, image::ImageFormat::Png)?;
+        let avatar = avatar.into_inner();
+        let digest = ring::digest::digest(&ring::digest::SHA256, &avatar);
+        let hash: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+        let avatar_name = format!("avatar-{hash}.png");
         first["plugins"][0]["presentation"] = json!({
             "official": true,
             "sample": true,
@@ -549,9 +554,6 @@ mod test_market {
             "author_avatar": avatar_name
         });
         let first = serde_json::to_vec(&first)?;
-        let mut avatar = Cursor::new(Vec::new());
-        image::RgbaImage::new(1, 1).write_to(&mut avatar, image::ImageFormat::Png)?;
-        let avatar = avatar.into_inner();
         let first_name = format!("plugin-{ID}-1.0.0.zip");
         let first_zip = fs::read(fixture.index.with_file_name(&first_name))?;
         fixture.publish("1.1.0", false)?;
@@ -568,7 +570,7 @@ mod test_market {
         ))?;
         let replies = [
             ("catalog.json", first, false),
-            (avatar_name, avatar.clone(), false),
+            (avatar_name.as_str(), avatar.clone(), false),
             (first_name.as_str(), first_zip.clone(), false),
             (first_name.as_str(), first_zip, false),
             ("catalog.json", second.clone(), false),

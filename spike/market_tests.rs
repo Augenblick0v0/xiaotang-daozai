@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn disk_image_cache_requires_a_content_hash() {
+    let hash = "ab".repeat(32);
+    assert!(valid_image_cache_key(&hash));
+    assert!(valid_image_cache_key(&format!("avatar-{hash}.png")));
+    assert!(valid_avatar_name("avatar-author.png"));
+    assert!(!valid_image_cache_key("avatar-author.png"));
+}
+
+#[test]
 fn pet_body_example_survives_local_and_market_install_and_draws_the_png() -> Result<()> {
     use super::super::appearance_assets::Kind;
     use eframe::egui;

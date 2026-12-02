@@ -381,9 +381,31 @@ fn stat_tile(c: &Card, x: f32, y: f32, w: f32, label: &str, value: &str, glyph: 
 
 fn weather_now(env: &Env) -> i64 {
     use chrono::TimeZone;
-    chrono::NaiveDateTime::parse_from_str(&format!("{} {}", env.today, env.clock), "%Y-%m-%d %H:%M:%S").ok()
-        .and_then(|time| chrono::Local.from_local_datetime(&time).earliest()).map(|time| time.timestamp())
-        .unwrap_or_else(|| chrono::Utc::now().timestamp())
+    let now = chrono::Utc::now().timestamp();
+    let Ok(time) = chrono::NaiveDateTime::parse_from_str(&format!("{} {}", env.today, env.clock), "%Y-%m-%d %H:%M:%S") else { return now; };
+    weather_timestamp(chrono::Local.from_local_datetime(&time), now)
+}
+
+fn weather_timestamp<T: chrono::TimeZone>(local: chrono::LocalResult<chrono::DateTime<T>>, now: i64) -> i64 {
+    match local {
+        chrono::LocalResult::Single(time) => time.timestamp(),
+        // 回拨时有两个相同的本地钟点，选择本次刷新真正所在的那个小时。
+        chrono::LocalResult::Ambiguous(first, second) => {
+            let (a, b) = (first.timestamp(), second.timestamp());
+            if now.abs_diff(a) <= now.abs_diff(b) { a } else { b }
+        }
+        chrono::LocalResult::None => now,
+    }
+}
+
+#[test]
+fn weather_clock_follows_both_occurrences_of_a_repeated_hour() {
+    use chrono::TimeZone;
+    let local = chrono_tz::America::New_York.with_ymd_and_hms(2026, 11, 1, 1, 30, 0);
+    let first = chrono::Utc.with_ymd_and_hms(2026, 11, 1, 5, 30, 0).unwrap().timestamp();
+    let second = first + 3600;
+    assert_eq!(weather_timestamp(local, first + 1), first);
+    assert_eq!(weather_timestamp(local, second + 1), second);
 }
 
 // ---------- 日照视图 ----------
