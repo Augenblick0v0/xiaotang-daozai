@@ -680,9 +680,11 @@ fn plugin_status_pure_canvas_follows_height_and_keeps_bottom_action_clickable() 
     let mut h = H::new();
     install_page_shortcuts_fixture(&mut h);
     h.app.plugins.enable(SHORTCUT_FIXTURE_ID, true).unwrap();
-    for (id, height, shortcuts) in [
-        ("test.canvas-short-bottom", 48.0, false),
-        ("test.canvas-tall-bottom", 300.0, true),
+    for (id, height, shortcuts, exclude) in [
+        ("test.canvas-short-bottom", 48.0, false, true),
+        ("test.canvas-tall-bottom", 300.0, true, false),
+        #[cfg(all(windows, feature = "sdk-material"))]
+        ("test.canvas-forced-capture", 110.0, true, false),
     ] {
         let dir = crate::model::config_dir().join(id);
         fs::create_dir_all(&dir).unwrap();
@@ -710,6 +712,12 @@ function action({{action}}) {{ const result=refresh(); result.status.label=actio
         h.app.plugins.enable(id, true).unwrap();
         settled(&mut h, id, StatusHealth::Ready);
         h.app.settings.show_page_shortcuts = shortcuts;
+        h.app.settings.exclude_from_capture = exclude;
+        #[cfg(all(windows, feature = "sdk-material"))]
+        {
+            // 镜面材质已成功排除岛体时，即使用户选项关闭也会进入敏感值遮挡模式。
+            h.app.material_capture_forced = id == "test.canvas-forced-capture";
+        }
         h.app.show_status_page(id);
 
         let scale = crate::plugin_status_ui::STATUS_CANVAS_SCALE;

@@ -599,15 +599,16 @@ impl LocalPlugins {
         c: &Card,
         id: &str,
         backdrop: plugin_status_ui::StatusBackdrop,
-        privacy_blocked: bool,
+        hide_sensitive: bool,
+        block_actions: bool,
         interaction_interval: std::time::Duration,
     ) -> InteractionResponse {
         if c.live && self.interactions.prompt.is_some() {
-            self.draw_plugin_prompt(c, id, privacy_blocked);
+            self.draw_plugin_prompt(c, id, block_actions);
             return InteractionResponse::default();
         }
         if c.live && self.interactions.browser_link.is_some() {
-            self.draw_browser_link_confirmation(c, id, privacy_blocked);
+            self.draw_browser_link_confirmation(c, id, block_actions);
             return InteractionResponse::default();
         }
         let Some((_, status, health)) = self.status_page(id) else {
@@ -665,20 +666,20 @@ impl LocalPlugins {
             apply_multiline_draft(&mut status, form);
             let mut interaction = Interaction::new(id, revision, form, enabled);
             plugin_status_ui::draw_interactive_status_page(
-                c, id, &status, layout.as_ref(), backdrop, privacy_blocked, &mut interaction,
+                c, id, &status, layout.as_ref(), backdrop, hide_sensitive, &mut interaction,
                 Some(&mut paint_canvas),
             );
             interaction.finish()
         } else {
             plugin_status_ui::draw_status_page(
-                c, id, status, health, layout, backdrop, privacy_blocked, Some(&mut paint_canvas),
+                c, id, status, health, layout, backdrop, hide_sensitive, Some(&mut paint_canvas),
             );
             (InteractionResponse::default(), None)
         };
         response.canvas_animating = live.animating;
         response.canvas_scroll = live.scroll_area;
         response.canvas_repaint = live.repaint_after;
-        if c.live && !privacy_blocked {
+        if c.live && !block_actions {
             let ctx = c.ui.ctx();
             if let Some(action) = action.or_else(|| live.hit.map(ClickTarget::Canvas)) {
                 self.submit_action(ctx, id, revision, action);
@@ -723,10 +724,10 @@ impl LocalPlugins {
             .push_back(Call::Interaction { id: prompt.action, form: prompt.form, outcome, entry });
     }
 
-    fn draw_plugin_prompt(&mut self, card: &Card, id: &str, privacy_blocked: bool) {
+    fn draw_plugin_prompt(&mut self, card: &Card, id: &str, block_actions: bool) {
         let Some(prompt) = self.interactions.prompt.as_ref() else { return };
         let ctx = card.ui.ctx();
-        if privacy_blocked || prompt.plugin_id != id
+        if block_actions || prompt.plugin_id != id
             || !matches!(self.status.get(id), Some(Ok((current, _))) if *current == prompt.revision)
             || !matches!(self.status_page(id), Some((_, Some(_), StatusHealth::Ready)))
         {
@@ -769,13 +770,13 @@ impl LocalPlugins {
     }
 
     fn draw_browser_link_confirmation(
-        &mut self, card: &Card, id: &str, privacy_blocked: bool,
+        &mut self, card: &Card, id: &str, block_actions: bool,
     ) {
         let Some(request) = self.interactions.browser_link.as_ref() else { return };
         let ctx = card.ui.ctx();
         let revision = request.revision;
         let remaining = std::time::Duration::from_secs(30).saturating_sub(request.created.elapsed());
-        if privacy_blocked || request.plugin_id != id || remaining.is_zero()
+        if block_actions || request.plugin_id != id || remaining.is_zero()
             || !matches!(self.status.get(id), Some(Ok((current, _))) if *current == revision)
             || !matches!(self.status_page(id), Some((_, Some(_), StatusHealth::Ready)))
             || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))

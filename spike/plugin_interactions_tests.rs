@@ -492,7 +492,7 @@ fn notices_respect_disable_deduplication_cooldown_and_restart() -> Result<()> {
 }
 
 #[test]
-fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
+fn status_page_egui_button_submits_masked_form_and_updates_output() -> Result<()> {
     use super::super::management_test::{click, click_at, frame, has_text};
     use crate::paint::Card;
 
@@ -501,13 +501,15 @@ fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
     let current = revision(&host);
     let ctx = egui::Context::default();
     crate::theme::load_fonts(&ctx);
+    let block_actions = std::cell::Cell::new(true);
     let mut draw = |ui: &mut egui::Ui| {
         let card = Card::new(ui, egui::Pos2::ZERO, ui.max_rect());
         host.draw_status_controls(
             &card,
             ID,
             crate::plugin_status_ui::StatusBackdrop { palette: None, island: eframe::egui::Color32::BLACK },
-            false,
+            true,
+            block_actions.get(),
             crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
         );
     };
@@ -522,6 +524,8 @@ fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
         vec![egui::Event::Text("今天整理素材".into())],
         &mut draw,
     );
+    click(&ctx, "添加", &mut draw);
+    block_actions.set(false);
     click(&ctx, "添加", draw);
     settle(&mut host);
 
@@ -531,6 +535,7 @@ fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
             &card,
             ID,
             crate::plugin_status_ui::StatusBackdrop { palette: None, island: eframe::egui::Color32::BLACK },
+            true,
             false,
             crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
         );
@@ -547,6 +552,7 @@ fn status_page_egui_button_submits_form_and_updates_output() -> Result<()> {
             &card,
             ID,
             crate::plugin_status_ui::StatusBackdrop { palette: None, island: eframe::egui::Color32::BLACK },
+            true,
             false,
             crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
         );
@@ -576,7 +582,10 @@ fn canvas_fields_stay_in_the_canvas_and_submit_the_focused_draft() -> Result<()>
     fs::write(&fixture.manifest, manifest.to_string())?;
     fs::write(fixture.root.join("main.js"), r#"
 function refresh({storage}) {
-    return {canvas: {height: 230, nodes: [{rect:[0,0,387,230],fill:"$card"}]},
+    return {canvas: {height: 230, nodes: [
+        {rect:[0,0,387,230],fill:"$card"},
+        {rect:[4,65,106,26],fill:"$accent",hit:{action:"canvas-click"}},
+    ]},
         storage,
         status: {
             state:"idle",label:"便签",
@@ -598,6 +607,7 @@ function action({action}) {
         host.draw_status_controls(
             &card, ID,
             crate::plugin_status_ui::StatusBackdrop { palette: None, island: egui::Color32::BLACK },
+            true,
             false,
             crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
         );
@@ -627,6 +637,22 @@ function action({action}) {
     settle(&mut host);
     assert_eq!(host.records[ID].storage["id"], "search");
     assert_eq!(host.records[ID].storage["form"]["search"], "素材");
+
+    let mut draw = |ui: &mut egui::Ui| {
+        let card = Card::new(ui, egui::Pos2::ZERO, ui.max_rect());
+        host.draw_status_controls(
+            &card, ID,
+            crate::plugin_status_ui::StatusBackdrop { palette: None, island: egui::Color32::BLACK },
+            true, false,
+            crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
+        );
+    };
+    frame(&ctx, vec![], &mut draw);
+    // Canvas starts 42 points below the top, with node coordinates scaled by the viewport.
+    let scale = crate::plugin_status_ui::STATUS_CANVAS_SCALE;
+    click_at(&ctx, egui::pos2(crate::app::STATUS_BODY_MARGIN + 50.0 * scale, 42.0 + 78.0 * scale), draw);
+    settle(&mut host);
+    assert_eq!(host.records[ID].storage["id"], "canvas-click");
     Ok(())
 }
 
@@ -768,7 +794,12 @@ fn saved_browser_links_require_an_explicit_confirmation() -> Result<()> {
         assert!(host.submit_action(&ctx, ID, current, ClickTarget::Item(0)));
         let bounds = egui::Rect::from_min_size(min, egui::vec2(350., 192.));
         let mut draw = |ui: &mut egui::Ui| {
-            host.draw_browser_link_confirmation(&Card::new(ui, bounds.min, bounds), ID, false);
+            host.draw_status_controls(
+                &Card::new(ui, bounds.min, bounds), ID,
+                crate::plugin_status_ui::StatusBackdrop { palette: None, island: egui::Color32::BLACK },
+                true, false,
+                crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
+            );
         };
         frame(&ctx, vec![], &mut draw);
         let out = frame(&ctx, vec![], &mut draw);
@@ -844,7 +875,14 @@ fn status_click_opens_only_declarative_prompt_and_finishes_once() -> Result<()> 
     assert!(host.island_prompt_pending() && !host.interactions.has_call(ID));
     {
         let bounds = egui::Rect::from_min_size(egui::pos2(70.,22.), egui::vec2(345.,184.));
-        let mut draw = |ui: &mut egui::Ui| host.draw_plugin_prompt(&Card::new(ui,bounds.min,bounds),ID,false);
+        let mut draw = |ui: &mut egui::Ui| {
+            host.draw_status_controls(
+                &Card::new(ui, bounds.min, bounds), ID,
+                crate::plugin_status_ui::StatusBackdrop { palette: None, island: egui::Color32::BLACK },
+                true, false,
+                crate::display_layout::DEFAULT_INTERACTION_INTERVAL,
+            );
+        };
         let initial = frame(&ctx, vec![], &mut draw);
         assert!(initial.platform_output.commands.iter().all(|cmd| !matches!(cmd, egui::OutputCommand::OpenUrl(_))));
         click(&ctx, "Compact", draw);
