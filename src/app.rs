@@ -2760,7 +2760,7 @@ impl App {
         let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || volume_dragging || (self.is_editing() && self.open);
         #[cfg(feature="sdk-js")]
         let want = {
-            if env.screen_locked || env.fullscreen_hidden || self.status_values_blocked(env) || plugin_notice_detail {
+            if crate::plugin_status_ui::plugin_actions_blocked(env) || plugin_notice_detail {
                 self.plugins.clear_island_prompts();
             } else {
                 self.plugins.expire_island_prompts();
@@ -4589,8 +4589,8 @@ impl App {
             let backdrop=crate::plugin_status_ui::StatusBackdrop{
                 palette:self.island_palette(),island:self.island_overlay_fill(),
             };
-            let privacy_blocked=!self.open
-                || self.status_values_blocked(env);
+            let hide_sensitive = !self.open || self.status_values_blocked(env);
+            let block_actions = !self.open || crate::plugin_status_ui::plugin_actions_blocked(env);
             let visible=self.open && !env.fullscreen_hidden && !env.screen_locked;
             if !visible && c.live {self.plugins.clear_island_prompts();}
             let mut page_card=if visible {c.clone()} else {c.ghost()};
@@ -4600,7 +4600,7 @@ impl App {
             clip.max.x = clip.max.x.min(header.pos(PW - STATUS_BODY_MARGIN, 0.0).x);
             page_card.painter.set_clip_rect(clip);
             let prompt_pending=self.plugins.island_prompt_pending();
-            let interaction=self.plugins.draw_status_controls(&page_card,id,backdrop,privacy_blocked);
+            let interaction=self.plugins.draw_status_controls(&page_card,id,backdrop,hide_sensitive,block_actions);
             if prompt_pending {
                 if c.live { self.plugin_form_focused=false; }
                 return;

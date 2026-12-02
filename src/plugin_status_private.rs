@@ -10,7 +10,30 @@ const REVEAL_SECONDS: f64 = 30.0;
 type Reveal = (Id, f64);
 
 pub(crate) fn sensitive_values_blocked(exclude_from_capture: bool, env: &Env) -> bool {
-    exclude_from_capture || env.screen_locked || env.recording || env.fullscreen_hidden
+    exclude_from_capture || plugin_actions_blocked(env)
+}
+
+/// 截图排除只决定敏感值显隐，不代表本地用户无法操作岛体。
+pub(crate) fn plugin_actions_blocked(env: &Env) -> bool {
+    env.screen_locked || env.recording || env.fullscreen_hidden
+}
+
+#[cfg(test)]
+#[test]
+fn screenshot_exclusion_masks_values_without_disabling_local_actions() {
+    let live = Env::default();
+    assert!(!plugin_actions_blocked(&live));
+    assert!(!sensitive_values_blocked(false, &live));
+    assert!(sensitive_values_blocked(true, &live));
+    for env in [
+        Env { screen_locked: true, ..live.clone() },
+        Env { fullscreen_hidden: true, ..live.clone() },
+        Env { recording: true, ..live.clone() },
+    ] {
+        assert!(plugin_actions_blocked(&env));
+        assert!(sensitive_values_blocked(false, &env));
+        assert!(sensitive_values_blocked(true, &env));
+    }
 }
 
 fn reveal_key() -> Id {
