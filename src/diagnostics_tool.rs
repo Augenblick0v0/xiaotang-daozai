@@ -75,6 +75,8 @@ mod archive {
         "frames.log",
         "frames.previous.log",
         "auto-restart.log",
+        "updates.log",
+        "updates.previous.log",
         "glass-diagnostics.txt",
     ];
 
@@ -341,6 +343,7 @@ mod archive {
             .unwrap();
             fs::write(diag.join("frames.log"), raw_path).unwrap();
             fs::write(diag.join("frames.previous.log"), "previous").unwrap();
+            fs::write(diag.join("updates.log"), "更新准备失败").unwrap();
             fs::write(diag.join("music-gaps.log"), "missing album").unwrap();
             fs::write(diag.join("credentials.json"), "synthetic-oauth-token").unwrap();
             fs::write(root.join("settings.txt"), "dock=left\nlyrics_enabled=1\nnotifications=some-secret\nemail=private@example.test\nvisible_pages=11111111101\npage_order=10,0,1,2,3,4,5,6,7,8,9\npage_order=11\nvisible_pages=111111111111").unwrap();
@@ -372,6 +375,7 @@ mod archive {
                 assert_eq!(resources["Path"], r"%USERPROFILE%\Player\player.exe");
                 assert_eq!(text("frames.log"), r"%USERPROFILE%\Player\player.exe");
                 assert_eq!(text("frames.previous.log"), "previous");
+                assert_eq!(text("updates.log"), "更新准备失败");
                 assert_eq!(text("music-gaps.log"), "missing album");
                 let environment: Value = serde_json::from_str(&text("environment.json")).unwrap();
                 assert_eq!(environment["Path"], r"%USERPROFILE%\Player\player.exe");

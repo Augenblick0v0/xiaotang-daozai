@@ -3369,6 +3369,13 @@ impl App {
                             ui.horizontal(|ui|{
                                 ui.label(egui::RichText::new(crate::tr!("版本 {}", "Version {}";env!("CARGO_PKG_VERSION"))).size(13.0));
                                 ui.add_space(8.0);
+                                let toggle = ui.add_enabled(crate::updates::AUTO_UPDATE_AVAILABLE, egui::Checkbox::new(
+                                    &mut self.settings.auto_update, crate::tr!("自动更新", "Automatic updates")));
+                                if toggle.changed() {
+                                    self.updates.set_auto_update(self.settings.auto_update);
+                                }
+                                toggle.on_hover_text(crate::tr!("后台下载，从托盘退出岛仔时安装，下次打开即生效。", "Download updates in the background and install when you quit from the tray."))
+                                    .on_disabled_hover_text(crate::tr!("自动更新仅在 Windows 正式版中可用。", "Automatic updates are available in Windows release builds."));
                                 ui.vertical(|ui|self.updates.ui(ui));
                             });
                             ui.label(egui::RichText::new(crate::tr!("桌面顶部的音乐、专注、提醒与日程小助手。", "Music, focus timers, alerts, and your calendar at the top of your desktop.")).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));

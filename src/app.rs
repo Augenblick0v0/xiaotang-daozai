@@ -1110,6 +1110,8 @@ impl App {
             s.visuals.selection.bg_fill = theme::alpha_blue(0.45);
         });
         let settings = model::Settings::load();
+        let mut updates = crate::updates::State::load(model::config_dir().join("update-check.json"));
+        updates.set_auto_update(settings.auto_update);
         crate::locale::set(settings.language);
         let clipboard_on = settings.clipboard_history;
         let (bw, bh) = if settings.minimal { (BAR_W_MIN, BAR_H_MIN) } else { (BAR_W, BAR_H) };
@@ -1291,7 +1293,7 @@ impl App {
             quota: crate::quota_ui::State::load(),
             weather,
             weather_source,
-            updates: crate::updates::State::load(model::config_dir().join("update-check.json")),
+            updates,
             supporters: crate::supporters::State::new(model::config_dir().join("supporters")),
             performance: Default::default(), resident: Default::default(), resident_power:(None,false),
         }
@@ -1906,8 +1908,12 @@ impl App {
     #[cfg(windows)]
     pub fn start_tray(&self,state:crate::tray::State)->Option<crate::tray::Tray>{
         let layout=self.settings_window.clone();
+        let update=self.updates.exit_action();
         // 原生文件选择框会占用界面线程，托盘退出时直接保存最近一次观察到的布局。
-        crate::tray::Tray::start_with_exit(state,move||{layout.lock().unwrap_or_else(|e|e.into_inner()).close();})
+        crate::tray::Tray::start_with_exit(state,move||{
+            layout.lock().unwrap_or_else(|e|e.into_inner()).close();
+            update.apply();
+        })
     }
 
     pub fn open_settings(&mut self){
