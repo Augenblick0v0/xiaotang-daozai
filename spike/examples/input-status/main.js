@@ -6,9 +6,10 @@ function modeLabel(state) {
     const native = {zh:"中", ja:"日", ko:"한"}[lang];
     if (native) {
         if (state.mode === "native") return native;
-        if (state.mode === "alphanumeric") return "EN";
+        if (state.mode === "alphanumeric") return "英";
         return null;
     }
+    if (lang === "en") return "英";
     return /^[a-z]{2,3}$/.test(lang) && lang !== "und" ? lang.toUpperCase() : null;
 }
 

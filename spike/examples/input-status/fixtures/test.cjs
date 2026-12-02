@@ -37,29 +37,32 @@ test("启动、焦点缺失和未知模式均淡显等宽占位，关闭全部�
     assert.equal(render(sample.inputState, {language:"false", caps:"false", num:"never", scroll:"false"}).pinned, null);
 });
 
-test("中与 EN 单独显示时共用位置；切窗后识别其他语言布局", () => {
+test("中与英共用位置，英语布局和东亚输入法的英文模式均显示英", () => {
     const native = render(quiet).pinned.canvas;
     const english = render({...quiet, mode:"alphanumeric"}).pinned.canvas;
     assert.equal(texts(native), "中");
-    assert.equal(texts(english), "EN");
+    assert.equal(texts(english), "英");
     assert.equal(native.width, english.width);
     assert.equal(native.nodes.length, 1);
-    for (const [language, mode, label] of [["en-US", null, "EN"], ["ja-JP","native","日"],
-        ["ko-KR","native","한"], ["fr-FR",null,"FR"]]) {
-        assert.equal(texts(render({...quiet, language, mode}).pinned.canvas), label);
+    for (const [language, mode, label] of [["en-US", null, "英"], ["en-GB", "alphanumeric", "英"],
+        ["ja-JP","alphanumeric","英"], ["ko-KR","alphanumeric","英"],
+        ["ja-JP","native","日"], ["ko-KR","native","한"], ["fr-FR",null,"FR"]]) {
+        const {canvas, side_canvas} = render({...quiet, language, mode}).pinned;
+        assert.equal(texts(canvas), label);
+        assert.equal(texts(side_canvas), label);
     }
 });
 
 test("常驻使用原生大写箭头，数字和滚动锁定有可辨认的紧凑标签", () => {
     const pinned = render(sample.inputState, sample.settings).pinned;
-    assert.equal(texts(pinned.canvas), "EN|Num|Scr");
-    assert.equal(texts(pinned.side_canvas), "EN|N|S");
+    assert.equal(texts(pinned.canvas), "英|Num|Scr");
+    assert.equal(texts(pinned.side_canvas), "英|N|S");
     for (const canvas of [pinned.canvas, pinned.side_canvas]) {
         assert.equal(canvas.nodes.filter(node => node.icon === "caps-lock").length, 1);
         assert.equal(canvas.nodes.filter(node => node.circle && node.fill).length, 2);
     }
     const withoutCaps = render(sample.inputState, {caps:"false", num:"never", scroll:"false"}).pinned.canvas;
-    assert.equal(texts(withoutCaps), "EN");
+    assert.equal(texts(withoutCaps), "英");
     assert.equal(withoutCaps.nodes.length, 1);
     assert.ok(!Object.hasOwn(render(quiet, {}, false).pinned, "side_canvas"));
 });

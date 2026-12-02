@@ -942,8 +942,8 @@ mod tests {
 
         for (name, dock, skin, native, locks, expected) in [
             ("top-zh", Dock::Top, Skin::Cream, true, false, &["中"][..]),
-            ("top-en", Dock::Top, Skin::Classic, false, true, &["EN", "Num", "Scr"][..]),
-            ("side-en", Dock::Left, Skin::Classic, false, true, &["EN", "N", "S"][..]),
+            ("top-en", Dock::Top, Skin::Classic, false, true, &["英", "Num", "Scr"][..]),
+            ("side-en", Dock::Left, Skin::Classic, false, true, &["英", "N", "S"][..]),
         ] {
             let ctx = egui::Context::default();
             crate::theme::load_fonts(&ctx);
