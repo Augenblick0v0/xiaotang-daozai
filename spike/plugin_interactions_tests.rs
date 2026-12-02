@@ -39,6 +39,16 @@ impl Fixture {
         settle(&mut host);
         Ok(host)
     }
+
+    fn pinned_host(&self, script: &str) -> Result<LocalPlugins> {
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&self.manifest)?)?;
+        manifest["capabilities"].as_array_mut().unwrap().extend([json!("island.pinned"), json!("status.canvas")]);
+        fs::write(&self.manifest, manifest.to_string())?;
+        fs::write(self.root.join("main.js"), script)?;
+        let mut host = self.host()?;
+        host.set_pinned(ID, true)?;
+        Ok(host)
+    }
 }
 
 impl Drop for Fixture {
@@ -77,6 +87,113 @@ fn queue_note(host: &mut LocalPlugins, current: u64, note: &str) -> bool {
         current,
         ClickTarget::Button(0),
     )
+}
+
+#[test]
+fn pinned_entry_refresh_and_action_follow_the_clicked_view() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut host = fixture.pinned_host(r#"
+function refresh({storage, pinnedEntry, supports_pinned_primary}) {
+    const detail = pinnedEntry && pinnedEntry.view + "/" + pinnedEntry.item;
+    return {
+        status: {state:"idle", label:detail || "全部", actions:[{id:"save",label:"保存"}]},
+        pinned: {text:"今日", primary:supports_pinned_primary ? {view:"tasks",item:"today"} : undefined},
+        storage: detail ? {...storage, seen:(storage?.seen || 0) + 1} : storage
+    };
+}
+function action(input) {
+    const output = refresh(input);
+    output.storage = {...input.storage, clicked:output.status.label};
+    return output;
+}"#)?;
+    assert_eq!(shown(&host), "全部");
+    assert!(!host.open_pinned_entry(ID, "tasks", Some("other")));
+    assert!(!host.open_pinned_entry("another.plugin", "tasks", Some("today")));
+    assert!(host.open_pinned_entry(ID, "tasks", Some("today")));
+    host.tick(true, true, TODAY);
+    assert!(host.jobs.contains_key(ID));
+    host.clear_pinned_entry();
+    settle(&mut host);
+    assert_eq!(shown(&host), "全部");
+    assert!(host.records[ID].storage["seen"].is_null());
+
+    assert!(host.open_pinned_entry(ID, "tasks", Some("today")));
+    settle(&mut host);
+    assert_eq!(shown(&host), "tasks/today");
+    assert_eq!(host.records[ID].storage["seen"], 1);
+    assert!(host.submit_action(&egui::Context::default(), ID, revision(&host), ClickTarget::Button(0)));
+    host.clear_pinned_entry();
+    settle(&mut host);
+    assert_eq!(shown(&host), "全部");
+    assert_eq!(host.records[ID].storage["clicked"], "tasks/today");
+
+    host.set_pinned(ID, false)?;
+    assert!(!host.open_pinned_entry(ID, "tasks", Some("today")));
+    Ok(())
+}
+
+#[test]
+fn pinned_shortcuts_match_the_current_button_and_report_only_its_own_result() -> Result<()> {
+    use PinnedActionResult::*;
+    let fixture = Fixture::new()?;
+    let mut host = fixture.pinned_host(r#"
+function refresh({storage}) {
+    const actions = [{id:"save",label:"记一次"}, {id:"copy",label:"复制",copy:"7832"}, {id:"fail",label:"失败"}];
+    const canvas = actions.map(({id,label}) => ({
+        width:32, nodes:[{rect:[1,1,12,12],fill:"$accent"}], primary:{action:id,label}
+    }));
+    return {status:{state:"idle",label:"便签",actions}, pinned:{canvas}, storage};
+}
+
+function action(input) {
+    if (input.action.id === "fail") throw Error("模拟操作失败");
+    return refresh({storage:{count:(input.storage?.count || 0) + 1}});
+}"#)?;
+    let ctx = egui::Context::default();
+    let out = ctx.run(Default::default(), |ctx| {
+        assert_eq!(host.submit_pinned_action(ctx, ID, "copy", "记一次"), Unavailable);
+        assert_eq!(host.submit_pinned_action(ctx, ID, "copy", "复制"), Copied);
+    });
+    assert!(out.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(s) if s == "7832")));
+    assert!(!host.interactions.has_call(ID));
+    assert_eq!(host.submit_pinned_action(&ctx, ID, "save", "记一次"), Queued);
+    assert_eq!(host.submit_pinned_action(&ctx, ID, "save", "记一次"), Unavailable);
+    assert_eq!(host.take_pinned_action_result(), None);
+    settle(&mut host);
+    assert_eq!(host.records[ID].storage["count"], 1);
+    assert_eq!(host.take_pinned_action_result(), Some(true));
+    assert_eq!(host.take_pinned_action_result(), None);
+    assert_eq!(host.submit_pinned_action(&ctx, ID, "fail", "失败"), Queued);
+    settle(&mut host);
+    assert_eq!(host.take_pinned_action_result(), Some(false));
+    assert_eq!(host.records[ID].storage["count"], 1);
+    host.enable(ID, false)?;
+    assert_eq!(host.submit_pinned_action(&ctx, ID, "copy", "复制"), Unavailable);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn pinned_shortcut_keeps_the_browser_confirmation_on_the_host() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut manifest: Value = serde_json::from_str(MANIFEST)?;
+    manifest["capabilities"].as_array_mut().unwrap().push(json!("browser.open"));
+    fs::write(&fixture.manifest, manifest.to_string())?;
+    let mut host = fixture.pinned_host(r#"
+function refresh() {
+    return {pinned:{text:"书签",primary:{action:"open",label:"打开"}},
+            status:{state:"idle",label:"书签",actions:[{id:"open",label:"打开",open:"https://example.org/notes"}]}};
+}"#)?;
+    let ctx = egui::Context::default();
+    let out = ctx.run(Default::default(), |ctx| {
+        assert_eq!(host.submit_pinned_action(ctx, ID, "open", "打开"), PinnedActionResult::NeedsPage);
+    });
+    assert!(!out.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(_))));
+    assert!(host.island_prompt_pending());
+    host.cancel_browser_link();
+    assert!(!host.island_prompt_pending());
+    assert!(!host.interactions.has_call(ID));
+    Ok(())
 }
 
 #[test]
@@ -695,7 +812,7 @@ fn declarative_island_interactions_are_bounded_and_return_typed_results() -> Res
         (InteractionOutcome::Timeout, json!({"outcome":"timeout"})),
     ] {
         let mut input = json!({});
-        let call = Call::Interaction { id:"choose".into(), form: Values::new(), outcome };
+        let call = Call::Interaction { id:"choose".into(), form: Values::new(), outcome, entry: None };
         #[cfg(windows)]
         assert!(!call.can_request_host_launch());
         let entry = call.prepare(&mut input);
@@ -703,7 +820,7 @@ fn declarative_island_interactions_are_bounded_and_return_typed_results() -> Res
         assert_eq!(input["action"], json!({"id":"choose","form":{},"interaction":expected}));
     }
     #[cfg(windows)]
-    assert!(Call::Action { id: "launch".into(), form: Values::new() }.can_request_host_launch());
+    assert!(Call::Action { id: "launch".into(), form: Values::new(), entry: None }.can_request_host_launch());
     Ok(())
 }
 

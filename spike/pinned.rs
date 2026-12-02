@@ -29,8 +29,30 @@ pub(super) struct Pinned {
     icon: Option<PinnedIcon>,
     #[serde(default)]
     sensitive: bool,
+    primary: Option<PinnedPrimary>,
     canvas: Option<Slides>,
     side_canvas: Option<Slide>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum PinnedPrimary {
+    View { view: String, item: Option<String> },
+    Action { action: String, label: String },
+    #[serde(skip)]
+    Page,
+}
+
+impl PinnedPrimary {
+    fn valid(&self) -> bool {
+        use crate::plugin_status::valid_control_id;
+        match self {
+            Self::View { view, item } => valid_control_id(view)
+                && item.as_deref().is_none_or(|item| valid_text(item, 128)),
+            Self::Action { action, label } => valid_control_id(action) && valid_text(label, 6),
+            Self::Page => true,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -38,6 +60,7 @@ struct Slide {
     width: f32,
     canvas: Arc<Canvas>,
     fit_width: bool,
+    primary: Option<PinnedPrimary>,
 }
 
 impl Slide {
@@ -50,13 +73,15 @@ impl<'de> Deserialize<'de> for Slide {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
         use serde::de::Error;
         let mut value = serde_json::Value::deserialize(input)?;
+        let primary = value.as_object_mut().and_then(|fields| fields.remove("primary"))
+            .map(serde_json::from_value).transpose().map_err(Error::custom)?;
         let fit_width = value.as_object_mut()
             .and_then(|fields| fields.remove("fit_width"))
             .map(|value| value.as_bool().ok_or_else(|| Error::custom("常驻画布 fit_width 须为布尔值")))
             .transpose()?
             .unwrap_or(false);
         let (width, canvas) = Canvas::parse_pinned(value).map_err(Error::custom)?;
-        Ok(Self { width, canvas: Arc::new(canvas), fit_width })
+        Ok(Self { width, canvas: Arc::new(canvas), fit_width, primary })
     }
 }
 
@@ -107,7 +132,15 @@ fn valid_text(text: &str, max: usize) -> bool {
 }
 
 impl Pinned {
+    fn primary_entries(&self) -> impl Iterator<Item = &PinnedPrimary> {
+        self.primary.iter().chain(self.canvas.iter().flat_map(Slides::all)
+            .chain(self.side_canvas.iter()).filter_map(|slide| slide.primary.as_ref()))
+    }
+
     pub(super) fn valid(&self) -> bool {
+        if !self.primary_entries().all(PinnedPrimary::valid) {
+            return false;
+        }
         if let Some(slides) = &self.canvas {
             return !slides.all().is_empty() && self.text.is_none()
                 && self.value.is_none() && self.icon.is_none();
@@ -119,6 +152,23 @@ impl Pinned {
                 PinnedValue::Live(LiveValue::Counter(counter)) => counter.valid(),
                 PinnedValue::Live(LiveValue::Countdown(countdown)) => countdown.valid(),
             })
+    }
+
+    pub(super) fn validate_primary(&self, package: &super::Package, status: Option<&crate::plugin_status::PluginStatus>) -> Result<()> {
+        for primary in self.primary_entries() {
+            if !package.manifest.has_surface(Surface::StatusPage) {
+                return Err(fail("常驻快捷入口需要声明 status.page"));
+            }
+            if let PinnedPrimary::Action { action, label } = primary {
+                if !package.manifest.has_capability("action") {
+                    return Err(fail("常驻快捷动作需要声明 action"));
+                }
+                if !status.is_some_and(|status| status.actions.iter().any(|a| &a.id == action && &a.label == label)) {
+                    return Err(fail("常驻快捷动作的 action 和 label 须与本次 status.actions 中的按钮一致"));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn validate_canvas(&self, package: &super::Package) -> Result<()> {
@@ -166,6 +216,11 @@ impl Pinned {
         self.canvas.as_ref().map_or(1, |slides| slides.all().len())
     }
 
+    fn masked(&self) -> bool {
+        self.sensitive || matches!(&self.value,
+            Some(PinnedValue::Live(LiveValue::Counter(counter))) if counter.sensitive)
+    }
+
     #[cfg(test)]
     fn display(&self, now: chrono::DateTime<chrono::Utc>) -> (PinnedDisplay, Option<Duration>) {
         self.display_slide(now, 0)
@@ -174,9 +229,7 @@ impl Pinned {
     fn display_slide(&self, now: chrono::DateTime<chrono::Utc>, index: usize) -> (PinnedDisplay, Option<Duration>) {
         let second = now.timestamp();
         let title = self.text.clone().unwrap_or_default();
-        let hide = self.sensitive
-            || matches!(&self.value,
-            Some(PinnedValue::Live(LiveValue::Counter(counter))) if counter.sensitive);
+        let hide = self.masked();
         let (text, value, next) = if hide {
             if self.value.is_some() {
                 (title, Some(MASKED_VALUE.into()), None)
@@ -203,6 +256,8 @@ impl Pinned {
             value,
             icon: self.icon,
             plugin: String::new(),
+            primary: self.primary.as_ref().filter(|_| !hide).cloned(),
+            masked: hide,
             images: BTreeMap::new(),
             slide: self.canvas.as_ref().filter(|_| !hide).map(|slides| slides.all()[index].clone()),
             side_slide: self.side_canvas.as_ref().filter(|_| !hide).cloned(),
@@ -226,12 +281,21 @@ pub(crate) struct PinnedDisplay {
     pub value: Option<String>,
     pub icon: Option<PinnedIcon>,
     pub(crate) plugin: String,
+    primary: Option<PinnedPrimary>,
+    masked: bool,
     images: super::canvas_images::CanvasImages,
     slide: Option<Slide>,
     side_slide: Option<Slide>,
     slide_width: Option<f32>,
     elapsed: Duration,
     preview: bool,
+}
+
+#[derive(Clone)]
+struct PinnedPress {
+    target: PinnedPrimary,
+    rect: eframe::egui::Rect,
+    last_pass: u64,
 }
 
 impl PinnedDisplay {
@@ -268,6 +332,95 @@ impl PinnedDisplay {
         }
     }
 
+    fn target(&self, vertical: bool) -> &PinnedPrimary {
+        self.canvas_for_dock(vertical).and_then(|slide| slide.primary.as_ref())
+            .or(self.primary.as_ref()).unwrap_or(&PinnedPrimary::Page)
+    }
+
+    fn press_id(&self) -> eframe::egui::Id {
+        eframe::egui::Id::new(("pinned-primary-press", &self.plugin))
+    }
+
+    fn active_press(&self, ctx: &eframe::egui::Context) -> Option<PinnedPress> {
+        if ctx.input(|i| !i.pointer.primary_pressed() && (i.pointer.primary_down() || i.pointer.primary_released())) {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data(|data| data.get_temp::<PinnedPress>(self.press_id()))
+                .filter(|press| pass.saturating_sub(press.last_pass) <= 1)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn entry_rect(&self, card: &crate::paint::Card, x: f32, y: f32, width: f32, vertical: bool) -> Option<eframe::egui::Rect> {
+        if !card.live || self.preview || self.masked || width <= 0.0 { return None; }
+        if let Some(press) = self.active_press(card.ui.ctx()) {
+            let rect = press.rect.intersect(card.painter.clip_rect());
+            return (press.target != PinnedPrimary::Page && rect.is_positive()).then_some(rect);
+        }
+        let height = if vertical { crate::side_dock::PINNED_HEIGHT } else { 22.0 };
+        let rect = card.rect(x - width / 2.0, y - height / 2.0, width, height)
+            .intersect(card.painter.clip_rect());
+        (self.target(vertical) != &PinnedPrimary::Page && rect.is_positive()).then_some(rect)
+    }
+
+    fn interact(&self, card: &crate::paint::Card, x: f32, y: f32, width: f32, height: f32, vertical: bool)
+        -> (Option<PinnedPrimary>, Option<PinnedPrimary>)
+    {
+        use eframe::egui::{CursorIcon, Id, Sense};
+        if !card.live || self.preview || width <= 0.0 { return (None, None); }
+        let ctx = card.ui.ctx();
+        let press = self.active_press(ctx);
+        let target = press.as_ref().map_or_else(|| self.target(vertical), |press| &press.target);
+        // 按住时数据转为敏感，立即撤下旧动作的标签和点击。
+        if self.masked && *target != PinnedPrimary::Page {
+            ctx.data_mut(|data| data.remove::<PinnedPress>(self.press_id()));
+            return (None, None);
+        }
+        let height = if vertical && *target != PinnedPrimary::Page { crate::side_dock::PINNED_HEIGHT } else { height };
+        let rect = press.as_ref().map(|press| press.rect).unwrap_or_else(|| {
+            card.rect(x - width / 2.0, y - height / 2.0, width, height)
+        }).intersect(card.painter.clip_rect());
+        let response = card.ui.interact(rect, Id::new(("card", true, ("plugin-pinned", &self.plugin))), Sense::click());
+        let (pressed, release, down, pos) = ctx.input(|i| (
+            i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.primary_down(), i.pointer.interact_pos()
+        ));
+        let inside = pos.is_some_and(|pos| rect.contains(pos));
+        let hover = (*target != PinnedPrimary::Page && inside && response.hovered()).then(|| target.clone());
+        let released_here = (pressed || press.is_some()) && (inside || *target == PinnedPrimary::Page);
+        let click = (response.clicked() && (!release || released_here)).then(|| target.clone());
+        if down && (press.is_some() || pressed && inside && response.is_pointer_button_down_on()) {
+            let press = PinnedPress { target: target.clone(), rect, last_pass: ctx.cumulative_pass_nr() };
+            ctx.data_mut(|data| data.insert_temp(self.press_id(), press));
+        } else if !down || pressed {
+            ctx.data_mut(|data| data.remove::<PinnedPress>(self.press_id()));
+        }
+        if let Some(target) = &hover {
+            let response = response.on_hover_cursor(CursorIcon::PointingHand);
+            if let PinnedPrimary::Action { label, .. } = target {
+                response.on_hover_text(label);
+            }
+        }
+        (click, hover)
+    }
+
+    fn paint_hover(&self, card: &crate::paint::Card, x: f32, y: f32, width: f32, vertical: bool, hover: Option<&PinnedPrimary>) {
+        let Some(target) = hover else { return };
+        use crate::{paint::H, theme::{self, W}};
+        use eframe::egui::Color32;
+        let h = if vertical { crate::side_dock::PINNED_HEIGHT } else { 22.0 };
+        let left = x - width / 2.0;
+        let top = y - h / 2.0;
+        if let PinnedPrimary::Action { label, .. } = target {
+            card.fill(left, top, width, h, 6.0, Color32::from_gray(38));
+            let card = card.clipped(left, top, width, h);
+            let label = card.fit(label, 10.5, W::Semibold, (width - 3.0).max(0.0));
+            card.centered_text(x, y, &label, 10.5, W::Semibold, theme::WHITE, H::Center);
+        } else {
+            card.fill(left, top, width, h, 6.0, Color32::from_white_alpha(24));
+        }
+        card.stroke(left, top, width, h, 6.0, 1.0, Color32::from_white_alpha(96));
+    }
+
     pub(crate) fn caption(&self) -> String {
         self.value.as_ref().map_or_else(
             || self.text.clone(),
@@ -299,7 +452,7 @@ impl PinnedDisplay {
         width: f32,
         vertical: bool,
         theme: CanvasTheme,
-    ) -> (bool, Option<Duration>, bool) {
+    ) -> (Option<PinnedPrimary>, Option<Duration>, bool) {
         self.draw_at(card, x, y, width, vertical, theme, chrono::Utc::now())
     }
 
@@ -322,21 +475,20 @@ impl PinnedDisplay {
         theme: CanvasTheme,
         name: Option<&str>,
         icon: Option<&super::NavigationIcon>,
-    ) -> (bool, Option<Duration>, bool) {
+    ) -> (Option<PinnedPrimary>, Option<Duration>, bool) {
         let now = chrono::Utc::now();
         // Keep the chosen representation as the side pill widens and fades on expansion.
         let collapsed_width = self.side_width(crate::side_dock::SIDE_BAR_W);
         let Some(name) = name.filter(|_| width > 0.0 && self.needs_side_fallback(collapsed_width, now)) else {
             return self.draw_at(card, x, y, width, true, theme, now);
         };
-        let width = width.min(collapsed_width);
-
         // Canvas outputs do not have a safe structured value to re-use here.
         // Only draw package metadata; the real contents remain in the plugin page.
         use crate::{paint::H, theme::{self, W}};
         let height = crate::side_dock::PINNED_HEIGHT;
-        let hit = card.live && card.hit(x - width / 2.0, y - height / 2.0, width, height,
-            ("plugin-pinned", self.plugin.as_str())).clicked();
+        let hit_width = if self.target(true) == &PinnedPrimary::Page { width.min(collapsed_width) } else { width };
+        let (hit, hover) = self.interact(card, x, y, hit_width, height, true);
+        let width = width.min(collapsed_width);
         let card = card.clipped(x - width / 2.0, y - height / 2.0, width, height);
         let ink = theme::WHITE;
         let icon_y = y - 7.0;
@@ -353,6 +505,7 @@ impl PinnedDisplay {
         let size = 10.5;
         let label = card.fit(name, size, W::Semibold, (width - 4.0).max(0.0));
         card.centered_text(x, y + 10.0, &label, size, W::Semibold, ink, H::Center);
+        self.paint_hover(&card, x, y, width, true, hover.as_ref());
         (hit, None, false)
     }
 
@@ -365,21 +518,30 @@ impl PinnedDisplay {
         vertical: bool,
         theme: CanvasTheme,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> (bool, Option<Duration>, bool) {
+    ) -> (Option<PinnedPrimary>, Option<Duration>, bool) {
+        if width <= 0.0 { return (None, None, false); }
+        let height = if vertical && self.side_slide.is_none() && self.payroll_counter(now).is_some() {
+            crate::side_dock::PINNED_HEIGHT
+        } else { 22.0 };
+        let (click, hover) = self.interact(card, x, y, width, height, vertical);
+        let (repaint, animating) = self.paint_content(card, x, y, width, vertical, theme, now);
+        self.paint_hover(card, x, y, width, vertical, hover.as_ref());
+        (click, repaint, animating)
+    }
+
+    fn paint_content(
+        &self, card: &crate::paint::Card, x: f32, y: f32, width: f32, vertical: bool,
+        theme: CanvasTheme, now: chrono::DateTime<chrono::Utc>,
+    ) -> (Option<Duration>, bool) {
         use crate::{
             app,
             paint::{self, H},
             theme::{self, W},
         };
-        if width <= 0.0 { return (false, None, false); }
         let dedicated_side = vertical && self.side_slide.is_some();
         let payroll = if dedicated_side { None } else { self.payroll_counter(now) };
-        let height = if vertical && payroll.is_some() { crate::side_dock::PINNED_HEIGHT } else { 22.0 };
-        let click = card.live && card.hit(x - width / 2.0, y - height / 2.0, width, height,
-            ("plugin-pinned", self.plugin.as_str())).clicked();
         if let Some(counter) = payroll {
-            let (repaint, animating) = payroll::draw(card, x, y, width, vertical, theme, counter, now);
-            return (click, repaint, animating);
+            return payroll::draw(card, x, y, width, vertical, theme, counter, now);
         }
         if let Some(slide) = self.canvas_for_dock(vertical) {
             let natural = if slide.fit_width && !dedicated_side {
@@ -392,11 +554,9 @@ impl PinnedDisplay {
             let card = if vertical { card.scaled(x, y, (width / canvas_width).min(1.0)) } else { card.clone() };
             let area = card.rect(x - canvas_width / 2.0, y - 11.0, canvas_width, 22.0);
             let surface = if self.preview { "pinned-preview" } else { "pinned" };
-            let (repaint, animating) =
-                plugin_canvas_ui::draw_pinned(&card, &format!("{}:{surface}", self.plugin), &slide.canvas, area, theme, self.elapsed, |name, pixels, fit| {
+            return plugin_canvas_ui::draw_pinned(&card, &format!("{}:{surface}", self.plugin), &slide.canvas, area, theme, self.elapsed, |name, pixels, fit| {
                     self.images.get(name)?.texture(card.ui.ctx(), name, pixels, fit)
                 });
-            return (click, repaint, animating);
         }
         let icon = self.icon.map(|icon| match icon {
             PinnedIcon::Clock => app::FOCUS_PAGE,
@@ -467,7 +627,7 @@ impl PinnedDisplay {
                 H::Left,
             );
         }
-        (click, None, false)
+        (None, false)
     }
 }
 
@@ -480,6 +640,16 @@ pub(super) struct PinnedState {
 }
 
 impl PinnedState {
+    pub(super) fn offers_primary(&self, id: &str, matches: impl Fn(&PinnedPrimary) -> bool) -> bool {
+        let Some(output) = self.output.get(id) else { return false };
+        if output.masked() || !self.order.iter().any(|pinned| pinned == id) { return false; }
+        match &output.canvas {
+            Some(slides) => slides.all().iter().chain(output.side_canvas.iter())
+                .filter_map(|slide| slide.primary.as_ref().or(output.primary.as_ref())).any(matches),
+            None => output.primary.as_ref().is_some_and(matches),
+        }
+    }
+
     pub(super) fn open(dir: &Path) -> Self {
         let order = super::bounded(&dir.join(ORDER_FILE), ORDER_LIMIT)
             .ok()
@@ -657,6 +827,114 @@ mod tests {
     use crate::app::{App, Env, Options, TODO_PAGE, WIN_H, WIN_W};
     use eframe::egui;
     use serde_json::json;
+
+    #[test]
+    fn pinned_primary_validates_the_two_click_forms() {
+        let valid = |primary| serde_json::from_value::<Pinned>(json!({"text":"待办","primary":primary}))
+            .is_ok_and(|pinned| pinned.valid());
+        assert!(valid(json!({"view":"today"})));
+        assert!(valid(json!({"view":"tasks","item":"待办-42"})));
+        assert!(valid(json!({"action":"copy_1","label":"复制"})));
+        for malformed in [
+            json!({}), json!({"view":"today","action":"copy","label":"复制"}),
+            json!({"view":"today","plugin":"another"}), json!({"view":"other:today"}),
+            json!({"view":"tasks","item":" "}), json!({"view":"tasks","item":"字".repeat(129)}),
+            json!({"action":"copy"}), json!({"action":"copy","label":"字".repeat(7)}),
+        ] {
+            assert!(!valid(malformed));
+        }
+    }
+
+    #[test]
+    fn pinned_primary_follows_the_displayed_canvas_and_privacy() -> Result<()> {
+        let root = json!({"view":"all"});
+        let first = json!({"view":"tasks","item":"today"});
+        let side = json!({"action":"copy","label":"复制"});
+        let mut output = json!({"primary":root, "canvas":[
+            {"width":80,"nodes":[],"primary":first}, {"width":64,"nodes":[]}
+        ]});
+        let now = chrono::Utc::now();
+        let target = |output: &serde_json::Value, slide, vertical| -> Result<PinnedPrimary> {
+            Ok(serde_json::from_value::<Pinned>(output.clone())?.display_slide(now, slide).0.target(vertical).clone())
+        };
+        let parse = |value| serde_json::from_value::<PinnedPrimary>(value).unwrap();
+        assert_eq!(target(&output, 0, true)?, parse(first.clone()));
+        assert_eq!(target(&output, 1, false)?, parse(root.clone()));
+        output["side_canvas"] = json!({"width":32,"nodes":[]});
+        assert_eq!(target(&output, 0, true)?, parse(root));
+        output["side_canvas"]["primary"] = side.clone();
+        assert_eq!(target(&output, 0, false)?, parse(first.clone()));
+        assert_eq!(target(&output, 1, true)?, parse(side));
+        let mut state = PinnedState::default();
+        let id = "example.targets";
+        state.order.push(id.into());
+        let inherited = target(&output, 1, false)?;
+        let pin = |output: &serde_json::Value| serde_json::from_value::<Pinned>(output.clone());
+        state.set_output(id, Some(&pin(&output)?));
+        assert!(state.offers_primary(id, |primary| primary == &inherited));
+        output["canvas"][1]["primary"] = first;
+        state.set_output(id, Some(&pin(&output)?));
+        assert!(!state.offers_primary(id, |primary| primary == &inherited));
+        output["sensitive"] = json!(true);
+        assert_eq!(target(&output, 0, false)?, PinnedPrimary::Page);
+        assert_eq!(target(&output, 1, true)?, PinnedPrimary::Page);
+        assert_eq!(target(&json!({"text":"旧插件"}), 0, false)?, PinnedPrimary::Page);
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_primary_press_keeps_the_target_and_hit_rect_through_rotation() -> Result<()> {
+        let output: Pinned = serde_json::from_value(json!({"canvas":[
+            {"width":120,"nodes":[],"primary":{"view":"today"}},
+            {"width":40,"nodes":[],"primary":{"action":"copy","label":"复制"}}
+        ]}))?;
+        let now = chrono::Utc::now();
+        let first = output.display_slide(now, 0).0;
+        let second = output.display_slide(now, 1).0;
+        let masked: Pinned = serde_json::from_value(json!({"text":"保密","sensitive":true}))?;
+        let masked = masked.display(now).0;
+        let ctx = egui::Context::default();
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 90.0));
+        let point = egui::pos2(55.0, 45.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos:point, button:egui::PointerButton::Primary, pressed, modifiers:egui::Modifiers::NONE,
+        };
+        let frame = |display: &PinnedDisplay, width, events| {
+            let mut hit = None;
+            let mut hover = None;
+            let mut entry = None;
+            let _ = ctx.run(egui::RawInput { screen_rect:Some(bounds), events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let card = crate::paint::Card::new(ui, egui::Pos2::ZERO, bounds);
+                    entry = display.entry_rect(&card, 100.0, 45.0, width, false);
+                    (hit, hover) = display.interact(&card, 100.0, 45.0, width, 22.0, false);
+                });
+            });
+            (hit, hover, entry)
+        };
+        frame(&first, 120.0, vec![]);
+        let (_, hover, _) = frame(&first, 120.0, vec![egui::Event::PointerMoved(point)]);
+        assert_eq!(hover.as_ref(), Some(first.target(false)));
+        let (_, _, initial) = frame(&first, 120.0, vec![button(true)]);
+        let (click, _, release) = frame(&second, 40.0, vec![button(false)]);
+        assert_eq!(initial, release);
+        assert_eq!(click.as_ref(), Some(first.target(false)));
+        assert!(frame(&second, 40.0, vec![]).0.is_none());
+
+        frame(&first, 120.0, vec![]);
+        frame(&first, 120.0, vec![button(true)]);
+        assert_eq!(frame(&masked, 120.0, vec![button(false)]), (None, None, None));
+
+        frame(&first, 120.0, vec![]);
+        frame(&first, 120.0, vec![button(true)]);
+        assert_eq!(frame(&masked, 120.0, vec![]), (None, None, None));
+        assert!(frame(&first, 120.0, vec![button(false)]).0.is_none());
+
+        frame(&first, 120.0, vec![button(true)]);
+        let _ = ctx.run(egui::RawInput { screen_rect:Some(bounds), ..Default::default() }, |_| {});
+        assert!(frame(&first, 120.0, vec![button(false)]).0.is_none());
+        Ok(())
+    }
 
     #[test]
     fn pinned_side_canvas_uses_its_own_width_and_respects_sensitive_output() {

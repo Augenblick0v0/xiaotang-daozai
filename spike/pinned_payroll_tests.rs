@@ -65,7 +65,7 @@ fn payroll_frame(
                         theme,
                         now,
                     );
-                    assert!(!clicked);
+                    assert!(clicked.is_none());
                     repaint_after = next;
                     animating = rolling;
                 });

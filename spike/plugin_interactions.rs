@@ -79,15 +79,38 @@ impl FocusFinished {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(super) struct PinnedEntry {
+    view: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PinnedActionResult {
+    Copied,
+    Opened,
+    Queued,
+    NeedsPage,
+    Unavailable,
+}
+
 pub(super) enum Call {
     Refresh,
-    Action { id: String, form: Values },
-    Interaction { id: String, form: Values, outcome: InteractionOutcome },
+    Action { id: String, form: Values, entry: Option<PinnedEntry> },
+    Interaction { id: String, form: Values, outcome: InteractionOutcome, entry: Option<PinnedEntry> },
     Event(FocusFinished),
     HostEvent(EventName, Value),
 }
 
 impl Call {
+    pub(super) fn pinned_entry<'a>(&'a self, current: Option<&'a PinnedEntry>) -> Option<&'a PinnedEntry> {
+        match self {
+            Self::Action { entry, .. } | Self::Interaction { entry, .. } => entry.as_ref(),
+            _ => current,
+        }
+    }
+
     #[cfg(windows)]
     pub(super) fn can_request_host_launch(&self) -> bool {
         matches!(self, Self::Action { .. })
@@ -103,11 +126,11 @@ impl Call {
     pub(super) fn prepare(self, input: &mut Value) -> &'static str {
         match self {
             Self::Refresh => "JSON.stringify(refresh(__input))",
-            Self::Action { id, form } => {
+            Self::Action { id, form, .. } => {
                 input["action"] = json!({ "id": id, "form": form });
                 "JSON.stringify(action(__input))"
             }
-            Self::Interaction { id, form, outcome } => {
+            Self::Interaction { id, form, outcome, .. } => {
                 input["action"] = json!({ "id": id, "form": form, "interaction": outcome });
                 "JSON.stringify(action(__input))"
             }
@@ -201,10 +224,31 @@ pub(super) struct InteractionState {
     pub(super) forms: BTreeMap<String, Values>,
     pub(super) notices: BTreeMap<String, ScriptNotice>,
     calls: BTreeMap<String, VecDeque<Call>>,
+    pinned_entry: Option<(String, PinnedEntry)>,
+    pinned_actions: BTreeSet<String>,
+    pinned_action_results: VecDeque<bool>,
     last_event: u64,
 }
 
 impl InteractionState {
+    pub(super) fn entry_for(&self, id: &str) -> Option<&PinnedEntry> {
+        self.pinned_entry.as_ref().filter(|(owner, _)| owner == id).map(|(_, entry)| entry)
+    }
+
+    fn refresh_view(&mut self, id: &str) {
+        self.forms.remove(id);
+        let queue = self.calls.entry(id.to_owned()).or_default();
+        if !queue.iter().any(|call| matches!(call, Call::Refresh)) {
+            queue.push_back(Call::Refresh);
+        }
+    }
+
+    pub(super) fn finish_pinned_action(&mut self, id: &str, succeeded: bool) {
+        if self.pinned_actions.remove(id) {
+            self.pinned_action_results.push_back(succeeded);
+        }
+    }
+
     pub(super) fn holds_page(&self, id: &str) -> bool {
         self.browser_link.as_ref().is_some_and(|request| request.plugin_id == id)
             || self.prompt.as_ref().is_some_and(|prompt| prompt.plugin_id == id)
@@ -226,6 +270,10 @@ impl InteractionState {
     }
 
     pub(super) fn forget(&mut self, id: &str) {
+        self.pinned_actions.remove(id);
+        if self.entry_for(id).is_some() {
+            self.pinned_entry = None;
+        }
         self.calls.remove(id);
         self.forms.remove(id);
         self.notices.remove(id);
@@ -238,6 +286,10 @@ impl InteractionState {
     }
 
     pub(super) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.pinned_actions.retain(|id| keep(id));
+        if self.pinned_entry.as_ref().is_some_and(|(id, _)| !keep(id)) {
+            self.pinned_entry = None;
+        }
         self.calls.retain(|id, _| keep(id));
         self.forms.retain(|id, _| keep(id));
         self.notices.retain(|id, _| keep(id));
@@ -366,6 +418,54 @@ impl Record {
 }
 
 impl LocalPlugins {
+    pub(crate) fn open_pinned_entry(&mut self, id: &str, view: &str, item: Option<&str>) -> bool {
+        if self.status_page(id).is_none() || self.island_prompt_pending() || !self.pinned.offers_primary(id, |primary| {
+            matches!(primary, PinnedPrimary::View { view: offered, item: key } if offered == view && key.as_deref() == item)
+        }) {
+            return false;
+        }
+        let entry = PinnedEntry { view: view.to_owned(), item: item.map(str::to_owned) };
+        if self.interactions.entry_for(id) != Some(&entry) {
+            self.clear_pinned_entry();
+            self.interactions.pinned_entry = Some((id.to_owned(), entry));
+            self.status.remove(id);
+            self.interactions.refresh_view(id);
+        }
+        true
+    }
+
+    pub(crate) fn clear_pinned_entry(&mut self) {
+        if let Some((id, _)) = self.interactions.pinned_entry.take() {
+            self.status.remove(&id);
+            self.interactions.refresh_view(&id);
+        }
+    }
+
+    pub(crate) fn submit_pinned_action(&mut self, ctx: &egui::Context, id: &str, action: &str, label: &str) -> PinnedActionResult {
+        use PinnedActionResult::*;
+        if !self.pinned.offers_primary(id, |primary| {
+            matches!(primary, PinnedPrimary::Action { action: offered, label: name } if offered == action && name == label)
+        }) {
+            return Unavailable;
+        }
+        let Some(Ok((revision, status))) = self.status.get(id) else { return Unavailable };
+        let Some((index, button)) = status.actions.iter().enumerate().find(|(_, button)| button.id == action && button.label == label)
+            else { return Unavailable };
+        let result = if button.copy.is_some() { Copied } else if button.open.is_some() { Opened } else { Queued };
+        if !self.submit_action(ctx, id, *revision, ClickTarget::Button(index)) {
+            return Unavailable;
+        }
+        if self.island_prompt_pending() { return NeedsPage; }
+        if result == Queued {
+            self.interactions.pinned_actions.insert(id.to_owned());
+        }
+        result
+    }
+
+    pub(crate) fn take_pinned_action_result(&mut self) -> Option<bool> {
+        self.interactions.pinned_action_results.pop_front()
+    }
+
     #[cfg(windows)]
     pub(super) fn device_use_granted(&self, id: &str) -> bool {
         self.records.get(id).is_some_and(|record| {
@@ -618,8 +718,9 @@ impl LocalPlugins {
         {
             return;
         }
+        let entry = self.interactions.entry_for(&prompt.plugin_id).cloned();
         self.interactions.calls.entry(prompt.plugin_id).or_default()
-            .push_back(Call::Interaction { id: prompt.action, form: prompt.form, outcome });
+            .push_back(Call::Interaction { id: prompt.action, form: prompt.form, outcome, entry });
     }
 
     fn draw_plugin_prompt(&mut self, card: &Card, id: &str, privacy_blocked: bool) {
@@ -824,7 +925,8 @@ impl LocalPlugins {
                 action, form, card, opened_at_ui_time: ctx.input(|input| input.time), created: std::time::Instant::now() });
             ctx.request_repaint();
         } else {
-            self.interactions.calls.entry(id.to_owned()).or_default().push_back(Call::Action { id: action, form });
+            let entry = self.interactions.entry_for(id).cloned();
+            self.interactions.calls.entry(id.to_owned()).or_default().push_back(Call::Action { id: action, form, entry });
         }
         true
     }
