@@ -679,7 +679,7 @@ fn decode_zip(raw: &[u8], allow_material: bool) -> Result<Package> {
     }
     let manifest = Manifest::decode(&zip_text(&mut zip, "plugin.json", MANIFEST_LIMIT)?)?;
     supported(&manifest, allow_material)?;
-    let canvas = manifest.has_capability("status.canvas");
+    let canvas = manifest.supports_canvas_images();
     let font = manifest.has_capability("appearance.font");
     let pet_body = manifest.has_capability("appearance.pet-body");
     if canvas && raw.len() as u64 > CANVAS_ZIP_LIMIT {

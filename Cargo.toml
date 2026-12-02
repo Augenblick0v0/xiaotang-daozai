@@ -139,7 +139,7 @@ windows = { version = "0.58", features = [
   "Devices_Bluetooth", "Devices_Enumeration", "Devices_Bluetooth_GenericAttributeProfile",
   "Devices_Bluetooth_Advertisement", "implement",
 ] }
-windows-sys = { version = "0.61", features = ["Win32_Devices_Display", "Win32_Security", "Win32_System_EventLog", "Win32_System_ProcessStatus"] }
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Devices_Display", "Win32_Security", "Win32_System_EventLog", "Win32_System_ProcessStatus"] }
 # v0.5.5 邮件：IMAP 走系统 TLS，凭据进 Windows 凭据管理器。
 imap = "2.4"
 imap-proto = "0.10.2"

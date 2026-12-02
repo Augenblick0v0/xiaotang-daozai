@@ -763,6 +763,8 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         {
             while let Ok(observation)=self.system_rx.try_recv(){
+                #[cfg(feature="sdk-js")]
+                self.app.set_plugin_input_state(observation.plugin_input_state);
                 let next=observation.input;
                 let manual=next.is_some_and(|state|self.input_keys.as_ref().is_some_and(|keys|keys.allows(state.context)));
                 if let Some(label)=self.input_state.observe(next,manual){

@@ -7,7 +7,60 @@ pub struct State {
     pub profile:Option<(u128,u128)>,
     pub native:Option<bool>,
 }
+/// 插件可见的前台输入状态。窗口、控件和配置标识只在宿主内使用。
+#[cfg(feature="sdk-js")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+pub struct PluginInputState {
+    pub caps_lock: bool,
+    pub num_lock: bool,
+    pub scroll_lock: bool,
+    pub language: Option<String>,
+    pub mode: Option<String>,
+    pub method: Option<String>,
+}
+
+#[cfg(all(windows,feature="sdk-js"))]
+impl PluginInputState {
+    pub(crate) fn update(&mut self, previous:Option<State>, current:Option<State>, caps:bool, num:bool, scroll:bool) {
+        (self.caps_lock,self.num_lock,self.scroll_lock)=(caps,num,scroll);
+        let mode=current.and_then(|s|s.native).map(|native|if native {"native"} else {"alphanumeric"});
+        if self.mode.as_deref()!=mode {self.mode=mode.map(str::to_owned);}
+        let identity=|s:State|(s.layout,s.profile);
+        if previous.map(identity)!=current.map(identity) {
+            self.language=current.and_then(|s|s.language());
+            self.method=current.and_then(|s|s.method());
+        }
+    }
+}
 impl State {
+    #[cfg(all(windows,feature="sdk-js"))]
+    fn language(self)->Option<String> {
+        use windows_sys::Win32::Globalization::LCIDToLocaleName;
+        let langid=self.layout as u16;
+        if langid==0 { return None; }
+        let mut name=[0u16;85];
+        let length=unsafe{LCIDToLocaleName(u32::from(langid),name.as_mut_ptr(),name.len() as i32,0)};
+        (length>1).then(||String::from_utf16_lossy(&name[..length as usize-1]))
+    }
+    #[cfg(all(windows,feature="sdk-js"))]
+    fn method(self)->Option<String> {unsafe{
+        use windows::{core::GUID,Win32::{System::Com::{CoCreateInstance,CLSCTX_INPROC_SERVER},UI::{
+            Input::{Ime::ImmGetDescriptionW,KeyboardAndMouse::HKL},
+            TextServices::{CLSID_TF_InputProcessorProfiles,ITfInputProcessorProfiles},
+        }}};
+        if self.layout==0 {return None;}
+        if let Some((class,profile))=self.profile {
+            if let Ok(profiles)=CoCreateInstance::<_,ITfInputProcessorProfiles>(&CLSID_TF_InputProcessorProfiles,None,CLSCTX_INPROC_SERVER) {
+                if let Ok(name)=profiles.GetLanguageProfileDescription(&GUID::from_u128(class),self.layout as u16,&GUID::from_u128(profile)) {
+                    if !name.is_empty(){return Some(name.to_string());}
+                }
+            }
+        }
+        let mut name=[0u16;256];
+        let length=ImmGetDescriptionW(HKL(self.layout as _),Some(&mut name)) as usize;
+        (length!=0).then(||String::from_utf16_lossy(&name[..length]))
+    }}
     fn label(self)->&'static str {
         if self.native==Some(false){return "英语";}
         match self.layout&0x3ff {4=>"中文",9=>"英语",17=>"日语",18=>"韩语",_=>"已切换"}
@@ -38,7 +91,7 @@ impl State {
                 native=query(0x0005).and_then(|open|if open==0{Some(false)}else{query(0x0001).map(|mode|mode&1!=0)});
             }
         }
-        let profile=if details{active_profile()}else{None};
+        let profile=if details{active_profile(layout)}else{None};
         if GetForegroundWindow()!=foreground{return None;}
         let current_focus=if GetGUIThreadInfo(thread,&mut info).is_ok()&&!info.hwndFocus.0.is_null(){info.hwndFocus}else{foreground};
         if current_focus!=focus{return None;}
@@ -48,7 +101,7 @@ impl State {
     pub fn read()->Option<Self>{None}
 }
 #[cfg(windows)]
-fn active_profile()->Option<(u128,u128)>{
+fn active_profile(layout:usize)->Option<(u128,u128)>{
     use windows::Win32::{System::Com::{CoInitializeEx,CoCreateInstance,COINIT_APARTMENTTHREADED,CLSCTX_INPROC_SERVER},UI::TextServices::*};
     thread_local!{static MANAGER:Option<ITfInputProcessorProfileMgr>=unsafe{
         let _=CoInitializeEx(None,COINIT_APARTMENTTHREADED);
@@ -57,7 +110,9 @@ fn active_profile()->Option<(u128,u128)>{
     MANAGER.with(|manager|unsafe{
         let mut profile=TF_INPUTPROCESSORPROFILE::default();
         manager.as_ref()?.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD,&mut profile).ok()?;
-        (profile.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR).then_some((profile.clsid.to_u128(),profile.guidProfile.to_u128()))
+        (profile.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR && profile.langid==layout as u16
+            && (profile.hklSubstitute.0.is_null() || profile.hklSubstitute.0 as usize==layout))
+            .then_some((profile.clsid.to_u128(),profile.guidProfile.to_u128()))
     })
 }
 pub struct Monitor {last:Option<State>}
@@ -159,6 +214,31 @@ pub use shortcuts::Shortcuts;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(windows,feature="sdk-js"))]
+    #[test]
+    fn plugin_state_follows_focus_and_tracks_lock_keys_independently() {
+        let mut public=PluginInputState::default();
+        let mut first=chinese(Some(true));
+        first.profile=None;
+        public.update(None,Some(first),true,false,false);
+        assert_eq!(public.language.as_deref(),Some("zh-CN"));
+        assert_eq!(public.mode.as_deref(),Some("native"));
+        let latin=State{native:Some(false),..first};
+        public.update(Some(first),Some(latin),false,true,true);
+        assert_eq!(public.language.as_deref(),Some("zh-CN"));
+        assert_eq!(public.mode.as_deref(),Some("alphanumeric"));
+        assert_eq!((public.caps_lock,public.num_lock,public.scroll_lock),(false,true,true));
+        let unknown=State{context:(2,22),native:None,..first};
+        public.update(Some(latin),Some(unknown),false,true,false);
+        assert_eq!(public.mode,None);
+        assert_eq!(public.language.as_deref(),Some("zh-CN"));
+        let english=State{layout:0x04090409,..unknown};
+        public.update(Some(unknown),Some(english),true,false,true);
+        assert_eq!(public.language.as_deref(),Some("en-US"));
+        public.update(Some(english),None,true,false,true);
+        assert_eq!((public.language,public.mode,public.method),(None,None,None));
+        assert_eq!((public.caps_lock,public.num_lock,public.scroll_lock),(true,false,true));
+    }
     fn chinese(native:Option<bool>)->State {State{context:(1,11),layout:0xe0200804,profile:Some((1,2)),native}}
     #[test]
     fn shift_changes_between_chinese_and_english_without_changing_the_input_method(){

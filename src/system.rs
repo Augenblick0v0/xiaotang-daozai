@@ -16,7 +16,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetLastInputInfo, LASTINPUTINFO,
+    GetKeyState, GetLastInputInfo, LASTINPUTINFO, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Notifications::Management::{
@@ -34,6 +34,8 @@ pub struct Snapshot {
     pub volume: Option<(u32, bool)>,
     pub audio_endpoint: Option<String>,
     pub caps: bool,
+    pub num: bool,
+    pub scroll: bool,
     pub network: bool,
     pub network_kind: NetworkKind,
 }
@@ -42,6 +44,8 @@ pub struct Snapshot {
 pub struct Observation {
     pub system: Snapshot,
     pub input: Option<crate::input::State>,
+    #[cfg(feature="sdk-js")]
+    pub plugin_input_state: crate::input::PluginInputState,
     pub fullscreen: Option<crate::display_layout::Bounds>,
 }
 
@@ -49,8 +53,11 @@ pub struct Observation {
 pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::input::State>)->Receiver<Observation> {
     let(tx,rx)=mpsc::sync_channel(1);
     std::thread::Builder::new().name("daozai-system".into()).spawn(move||{
-        let mut current=Observation{system:initial,input,fullscreen:None};
+        let mut current=Observation{system:initial,input,fullscreen:None,
+            #[cfg(feature="sdk-js")] plugin_input_state:Default::default()};
         let mut delivered=None;
+        #[cfg(feature="sdk-js")]
+        let mut previous_input=None;
         let mut sampled=crate::poll_clock::PollClock::default();
         let mut input_at=sampled;
         loop {
@@ -61,6 +68,11 @@ pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::in
             }
             if sampled.ready(std::time::Duration::from_millis(500)){
                 current.system=Snapshot::read();current.fullscreen=fullscreen();sampled=crate::poll_clock::PollClock::now();
+            }
+            #[cfg(feature="sdk-js")]
+            {
+                current.plugin_input_state.update(previous_input,current.input,current.system.caps,current.system.num,current.system.scroll);
+                previous_input=current.input;
             }
             if delivered.as_ref()!=Some(&current) {
                 match tx.try_send(current.clone()) {
@@ -98,7 +110,10 @@ impl Snapshot {
                 else if p.NetworkAdapter().ok().and_then(|a|a.IanaInterfaceType().ok())==Some(6){NetworkKind::Ethernet}
                 else{NetworkKind::Other}
             }).unwrap_or_default();
-            Self{volume,audio_endpoint,network,network_kind,caps:GetKeyState(0x14)&1!=0}
+            // 采样线程没有窗口循环，先检查自己的消息队列，再读取三个锁定键的切换位。
+            let _=PeekMessageW(&mut MSG::default(),None,WM_KEYFIRST,WM_KEYLAST,PM_NOREMOVE);
+            let toggled=|key:windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY|GetKeyState(i32::from(key.0))&1!=0;
+            Self{volume,audio_endpoint,network,network_kind,caps:toggled(VK_CAPITAL),num:toggled(VK_NUMLOCK),scroll:toggled(VK_SCROLL)}
         }
     }
     pub fn changes(&self, old: &Self) -> Vec<(String, String)> {
@@ -1072,13 +1087,13 @@ mod tests {
     }
     #[test]
     fn network_connection_uses_connected_wording() {
-        let old=Snapshot{volume:None,audio_endpoint:None,caps:false,network:false,network_kind:NetworkKind::Other};
+        let old=Snapshot::default();
         let mut connected=old.clone();connected.network=true;
         assert_eq!(connected.changes(&old),vec![("网络连接".into(),"网络已连接".into())]);
     }
     #[test]
     fn network_switches_transport_and_keeps_the_disconnected_type() {
-        let wifi=Snapshot{volume:None,audio_endpoint:None,caps:false,network:true,network_kind:NetworkKind::Wifi};
+        let wifi=Snapshot{network:true,network_kind:NetworkKind::Wifi,..Default::default()};
         let mut cable=wifi.clone();cable.network_kind=NetworkKind::Ethernet;
         assert_eq!(cable.changes(&wifi),vec![("网络连接".into(),"以太网 · 网络已连接".into())]);
         let mut off=cable.clone();off.network=false;off.network_kind=NetworkKind::Other;
@@ -1087,7 +1102,7 @@ mod tests {
     }
     #[test]
     fn switching_audio_endpoints_is_not_a_volume_adjustment() {
-        let old=Snapshot{volume:Some((20,false)),audio_endpoint:Some("speakers".into()),caps:false,network:true,network_kind:NetworkKind::Other};
+        let old=Snapshot{volume:Some((20,false)),audio_endpoint:Some("speakers".into()),network:true,..Default::default()};
         let mut new=old.clone();
         new.audio_endpoint=Some("headphones".into());new.volume=Some((80,false));new.caps=true;
         assert_eq!(new.changes(&old),vec![("大写锁定".into(),"已开启".into())]);

@@ -734,6 +734,36 @@ fn market_prepare_error(error: Box<dyn std::error::Error>) -> String {
     }
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn input_status_component_upgrade_keeps_settings_and_enables_the_default_pin() -> Result<()> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("daozai-input-upgrade-{}-{stamp}", std::process::id()));
+    let mut host = LocalPlugins::open(dir.clone());
+    let id = "daozai.input-status";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/input-status/plugin.json");
+    let current = Package::read(&path)?;
+    host.install(&path)?;
+    let mut old = host.installed(id)?;
+    let previous = &mut old.package.as_mut().unwrap().manifest;
+    previous.version = "1.0.0".into();
+    previous.owner = "status".into();
+    previous.capabilities.extend(["status.page".into(), "status.canvas".into()]);
+    old.enabled = true;
+    old.values.insert("num".into(), "always".into());
+    host.put(id, old.clone())?;
+    host.set_pinned(id, false)?;
+    let updated = prepare_record(old, current, &path)?;
+    assert_eq!(updated.values["num"], "always");
+    assert!(updated.enabled);
+    host.put(id, updated)?;
+    assert!(host.pinned_items().any(|(pinned, _)| pinned == id));
+    assert!(host.status_pages().next().is_none());
+    drop(host);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[test]
 fn market_disk_images_reuse_verified_png_and_retry_invalid_cache() -> Result<()> {
@@ -848,14 +878,17 @@ fn prepare_record(mut record: Record, package: Package, origin: &Path) -> Result
             && manifest.id == old.id
             && manifest.version == "1.0.1"
             && manifest.owner == "calendar";
+        let input_relocation = old.id == "daozai.input-status" && old.id == manifest.id
+            && old.version == "1.0.0" && old.owner == "status" && manifest.is_pinned_component();
         if old.runtime != manifest.runtime
-            || (old.owner != manifest.owner && !lunar_relocation)
+            || (old.owner != manifest.owner && !lunar_relocation && !input_relocation)
             || old.permissions != manifest.permissions
             || old.data_version != manifest.data_version
             || old
                 .capabilities
                 .iter()
-                .any(|capability| !manifest.capabilities.contains(capability))
+                .any(|capability| !manifest.capabilities.contains(capability)
+                    && !(input_relocation && matches!(capability.as_str(), "status.page" | "status.canvas")))
         {
             return Err(fail("新版本与已安装版本的能力、权限或数据格式不兼容"));
         }

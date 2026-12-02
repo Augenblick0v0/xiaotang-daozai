@@ -54,6 +54,7 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "file.drop", runtime: "js", role: Role::Helper },
     Capability { name: "navigation.goto", runtime: "js", role: Role::Helper },
     Capability { name: "codex.tasks", runtime: "js", role: Role::Helper },
+    Capability { name: "input.state", runtime: "js", role: Role::Helper },
     Capability {
         name: "appearance.material",
         runtime: "material",
@@ -84,6 +85,7 @@ pub(super) const SCRIPT_OWNERS: &[(&str, &[Surface])] = &[
     ("calendar", &[Surface::CalendarMarker]),
     ("quota", &[Surface::Quota]),
     ("status", &[Surface::StatusPage]),
+    ("pages", &[Surface::IslandPinned]),
 ];
 
 pub(super) fn find(name: &str) -> Option<&'static Capability> {
@@ -150,13 +152,18 @@ pub(super) fn check(runtime: &str, owner: &str, names: &[String]) -> Result<Vec<
     if runtime != "js" {
         return Err(format!("{runtime} 插件需要声明对应的专属能力"));
     }
+    if owner == "pages" && names.iter().any(|name| !matches!(name.as_str(),
+        "island.pinned" | "settings" | "input.state" | "timer" | "storage")) {
+        return Err("页面管理的脚本插件只支持常驻输出、设置、输入状态、定时和存储".into());
+    }
     let Some((_, home)) = SCRIPT_OWNERS.iter().find(|(key, _)| *key == owner) else {
-        return Err(format!("脚本插件的归属须为 tasks、calendar、quota 或 status，当前为 {owner}"));
+        return Err(format!("脚本插件的归属须为 tasks、calendar、quota、pages 或 status，当前为 {owner}"));
     };
     if !home.iter().any(|surface| surfaces.contains(surface)) {
         return Err(match owner {
             "quota" => "AI 额度归属的插件需要声明 quota.source".into(),
             "status" => "状态页归属的插件需要声明 status.page".into(),
+            "pages" => "页面管理归属的脚本插件需要声明 island.pinned".into(),
             "calendar" => "日程归属的插件需要声明 card 或 calendar.marker".into(),
             _ => "待办归属的插件需要声明 card".into(),
         });

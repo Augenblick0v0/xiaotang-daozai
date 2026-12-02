@@ -173,8 +173,8 @@ impl Pinned {
 
     pub(super) fn validate_canvas(&self, package: &super::Package) -> Result<()> {
         if let Some(slides) = &self.canvas {
-            if !package.manifest.has_capability("status.canvas") {
-                return Err(fail("常驻画布需要声明 status.canvas"));
+            if !package.manifest.supports_canvas_images() {
+                return Err(fail("常驻画布需要页面管理的常驻组件或 status.canvas"));
             }
             for slide in slides.all().iter().chain(self.side_canvas.iter()) {
                 slide.canvas.validate_images(|name| package.canvas_images.contains_key(name))
@@ -667,7 +667,7 @@ impl PinnedState {
         }
     }
 
-    fn save(&mut self, dir: &Path, order: Vec<String>) -> Result<()> {
+    pub(super) fn save(&mut self, dir: &Path, order: Vec<String>) -> Result<()> {
         let encoded = serde_json::to_vec(&order)?;
         if encoded.len() as u64 > ORDER_LIMIT {
             return Err(fail("岛上常驻顺序文件超出大小限制"));
@@ -1201,6 +1201,122 @@ mod tests {
         assert_eq!(wide_size, 12.0);
         assert_eq!(narrow_size, 12.0);
         assert!(clip.width() <= 72.0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn input_status_is_visible_on_the_collapsed_island_after_enable() -> Result<()> {
+        use crate::model::{Dock, Skin};
+        let _lock = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let fixture = Fixture::new()?;
+        let _config = TestConfig::use_dir(&fixture.0.join("config"));
+        let mut app = App::new(&egui::Context::default(), Options { fetch_lyrics: false, ..Default::default() });
+        app.plugins = LocalPlugins::open(fixture.0.join("installed"));
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/input-status/plugin.json");
+        let id = "daozai.input-status";
+        app.plugins.install(&manifest)?;
+        app.plugins.enable(id, true)?;
+        assert!(!app.plugins.status_pages().any(|(page, _)| page == id));
+
+        for (name, dock, skin, native, locks, expected) in [
+            ("top-zh", Dock::Top, Skin::Cream, true, false, &["中"][..]),
+            ("top-en", Dock::Top, Skin::Classic, false, true, &["英", "Num", "Scr"][..]),
+            ("side-en", Dock::Left, Skin::Classic, false, true, &["英", "N", "S"][..]),
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::load_fonts(&ctx);
+            ctx.set_pixels_per_point(2.0);
+            app.settings.dock = dock;
+            app.settings.skin = skin;
+            app.settings.minimal = false;
+            app.settings.browser_minimal = false;
+            app.set_plugin_input_state(crate::input::PluginInputState {
+                language: Some("zh-CN".into()),
+                mode: Some(if native { "native" } else { "alphanumeric" }.into()),
+                caps_lock: locks,
+                num_lock: !locks,
+                scroll_lock: locks,
+                method: Some("微软拼音".into()),
+            });
+            let size = if dock.is_side() {
+                egui::vec2(crate::side_dock::SIDE_W, crate::side_dock::SIDE_H)
+            } else {
+                egui::vec2(WIN_W, WIN_H)
+            };
+            let win = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut raster = crate::preview_raster::Raster::new((size.x * 2.0) as usize, (size.y * 2.0) as usize);
+            let mut visible = false;
+            let mut labels = Vec::new();
+            for i in 0..120 {
+                let t = match name {
+                    "top-zh" => 0.0,
+                    "top-en" => 2.0,
+                    _ => 4.0,
+                } + i as f64 / 60.0;
+                let mut bounds = win;
+                let output =
+                    ctx.run(egui::RawInput { time: Some(t), screen_rect: Some(win), ..Default::default() }, |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                            bounds = app
+                                .frame(
+                                    ui,
+                                    win,
+                                    &Env {
+                                        t,
+                                        clock: "10:24:00".into(),
+                                        battery: Some(86),
+                                        today: "2026-12-02".into(),
+                                        ..Default::default()
+                                    },
+                                )
+                                .region;
+                        });
+                    });
+                raster.update_textures(&output.textures_delta);
+                labels.clear();
+                for shape in &output.shapes {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        labels.push((text.galley.text().to_owned(), text.galley.elided));
+                    }
+                }
+                visible = !app.open
+                    && expected
+                        .iter()
+                        .all(|expected| labels.iter().any(|(shown, elided)| shown == expected && !elided));
+                if visible && i >= 64 {
+                    if let Some(dir) = std::env::var_os("DAOZAI_CANVAS_SCREENSHOTS") {
+                        let dir = std::path::PathBuf::from(dir);
+                        fs::create_dir_all(&dir)?;
+                        let scale = output.pixels_per_point;
+                        raster.draw(&ctx.tessellate(output.shapes, scale), scale);
+                        let crop = bounds.expand(8.0).intersect(win);
+                        let left = (crop.left() * scale) as usize;
+                        let top = (crop.top() * scale) as usize;
+                        let preview = image::RgbaImage::from_fn(
+                            (crop.width() * scale) as u32,
+                            (crop.height() * scale) as u32,
+                            |x, y| {
+                                let [r, g, b, a] = raster.buf[(top + y as usize) * raster.w + left + x as usize];
+                                let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                                if a > 0.0 {
+                                    image::Rgba([byte(r / a), byte(g / a), byte(b / a), byte(a)])
+                                } else {
+                                    image::Rgba([0; 4])
+                                }
+                            },
+                        );
+                        preview.save(dir.join(format!("input-status-{name}.png")))?;
+                    }
+                    break;
+                }
+                raster.free_textures(&output.textures_delta);
+                if !visible {
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+            }
+            assert!(visible, "{name}：期望 {expected:?}，岛上文字和省略状态为 {labels:?}");
+        }
+        Ok(())
     }
 
     #[test]

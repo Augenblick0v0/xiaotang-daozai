@@ -219,6 +219,8 @@ pub(super) struct MockInput {
     #[serde(default)]
     pub(super) storage: Value,
     pub(super) now: Option<i64>,
+    #[serde(rename = "inputState")]
+    pub(super) input_state: Option<crate::input::PluginInputState>,
     pub(super) sources: Option<BTreeMap<String, Value>>,
 }
 
