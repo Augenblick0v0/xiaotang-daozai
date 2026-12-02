@@ -54,6 +54,7 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "file.drop", runtime: "js", role: Role::Helper },
     Capability { name: "navigation.goto", runtime: "js", role: Role::Helper },
     Capability { name: "codex.tasks", runtime: "js", role: Role::Helper },
+    Capability { name: "input.state", runtime: "js", role: Role::Helper },
     Capability {
         name: "appearance.material",
         runtime: "material",

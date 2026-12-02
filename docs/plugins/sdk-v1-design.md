@@ -445,7 +445,7 @@ version 是插件版本，api 是需要的接口主版本，dataVersion 是存�
 
 `list` 声明 1 至 7 个子设置 `item`，用 `maxItems` 指定最多 20 行。子设置支持 text、choice、number、date、time、switch、timezone、icon、color。保存为 JSON 数组字符串，每行对象的值仍为字符串，例如 `[{"city":"北京","zone":"Asia/Shanghai"}]`。脚本可用 `JSON.parse(settings.cities)` 读取。
 
-`icon` 与 `color` 用于列表子项，保存名字字符串。`icon` 可选 `heart`（爱心）、`cake`（蛋糕）、`ring`（戒指）、`plane`（飞机）、`star`（星星）、`gift`（礼物）、`flag`（旗子）、`calendar`（日历）、`coffee`（咖啡）、`coin`（硬币）、`sun`（太阳）、`moon`（月亮）。
+`icon` 与 `color` 用于列表子项，保存名字字符串。`icon` 可选 `heart`（爱心）、`cake`（蛋糕）、`ring`（戒指）、`plane`（飞机）、`star`（星星）、`gift`（礼物）、`flag`（旗子）、`calendar`（日历）、`coffee`（咖啡）、`coin`（硬币）、`sun`（太阳）、`moon`（月亮）、`caps-lock`（大写锁定，和系统提示共用图形）。
 
 | `color` 值 | 对应颜色 |
 | --- | --- |
@@ -522,7 +522,7 @@ JS 插件和无线设备兼容包可在 `api: 2` 的清单中用 `settingsInfo` 
 
 在「设置 → 插件 → 开发者工具」打开「监视文件变化」。保存本地安装的插件清单、入口或包内数据文件后，岛仔会自动重载并保留私有数据。脚本可调用 `console.log(...values)`，每次最多 20 行、每行 200 字。开发者工具保留最近 100 行，日志只在本次运行期间可见。
 
-运行 `daozai.exe --plugin-test plugin.json` 可试跑 JavaScript 插件的 `refresh`，查看返回值、运行耗时、报错位置及能力自检。追加 `--input mock.json` 传入可选的 `settings`、`storage`、`now`（Unix 毫秒）和 `sources`。只读 `input.source` 的插件可用 `{"sources":{"default":{"status":"ready","text":"模拟响应"}}}` 试跑。
+运行 `daozai.exe --plugin-test plugin.json` 可试跑 JavaScript 插件的 `refresh`，查看返回值、运行耗时、报错位置及能力自检。追加 `--input mock.json` 传入可选的 `settings`、`storage`、`now`（Unix 毫秒）、`inputState` 和 `sources`。只读 `input.source` 的插件可用 `{"sources":{"default":{"status":"ready","text":"模拟响应"}}}` 试跑。
 
 先保留业务算法和测试，再把输入、展示结果和存储写成函数。喝水提醒原有设置限制为 5 至 180 分钟，可在清单的数字设置中声明范围，函数读取用户输入并返回展示内容。
 
@@ -572,6 +572,9 @@ function refresh({settings}) {
 清单声明 `event` 并列出 `"events":["focus.finished"]`。每次专注计时结束只投递一次。同一个插件已有调用时，事件按顺序等候。插件停用或所属模块关闭期间的事件不补发。全局函数 `event(input)` 收到与 `refresh` 相同的通用字段及 `event:{name, id, at, minutes}`，`at` 为 Unix 秒，`minutes` 为本轮配置的专注分钟数。
 
 - **设备占用**。Windows 独立状态页可把 `device.use` 加入 `events`。用户在所属设置页打开「设备占用」后，收到 `event:{name,id,at,kind,devices}`。`kind` 可为 `snapshot`、`changed` 或 `unavailable`。`devices` 是 `{camera:[应用名],microphone:[应用名]}`，每次包含当前所有占用项。Windows 记录不可用时 `devices` 为 `null`。宿主提供 Windows 实际记录的当前用户活动，密集变更合并为最新快照。
+- **输入状态**。Windows 独立状态页声明 `input.state` 后，各脚本入口可读 `input.inputState`。首次采样前为 `null`。快照中的 `capsLock`、`numLock`、`scrollLock` 是布尔值。`language` 是当前输入布局的语言标记（如 `zh-CN`），`method` 是输入法显示名，`mode` 的 `native` 和 `alphanumeric` 分别表示本地文字和字母数字模式。这三个字段各自可能为 `null`。
+  - 插件启用时取当前快照，前台输入状态或锁定灯变化后自动刷新，连续变化合并成最新值。单独展示输入状态时无需定时器，可搭配 `island.pinned` 常驻。同时声明外部数据源的插件随原有取数节奏读取最新快照。
+  - `--plugin-test` 的模拟 JSON 可给出顶层 `inputState` 字段，例如 `{"inputState":{"capsLock":false,"numLock":true,"scrollLock":false,"language":"zh-CN","mode":"alphanumeric","method":"微软拼音"}}`。未提供模拟值时按尚未采样处理。
 - **数字键切页**。独立状态页同时声明 `event`、`navigation.goto`、`events: ["keyboard.key"]` 和 `keyboardKeys: ["1","2"]`。用户点击插件页标题旁的「键盘切页」，岛仔获得焦点后才发送声明过的单个数字 `event:{name,id,at,key}`。收起、失焦、编辑输入、锁屏或按 Esc 时退出。事件可返回 `{goto:"music"}`，只跳到已开启的内置页面。页面键与 `navigation.shortcuts` 一致。
 - **拖放并另存**。Windows 独立状态页声明 `file.drop` 和 `fileDrop: {extensions:["xml","srt","csv"]}`。用户把文件放到展开的插件页，宿主将本次文本文件交给 `fileDrop({files,settings})`。每项为 `{name,text}`，不含文件路径。输入最多 8 项，单文件 128 KiB，合计 512 KiB，仅 UTF-8。返回 `{files:[{source:0,text,extension:"xml"}]}`，`source` 按输入从 0 编号。每个输入最多对应一个输出，省略 `extension` 沿用源扩展名。用户确认保存后，岛仔在源文件旁创建新文件，遇到重名自动加入序号。
 - **Codex 任务**。 Windows 独立状态页声明 `codex.tasks`，向用户申请本机任务状态。接入 Hook、读取快照和点击回到会话见 [Codex 任务插件](codex-tasks.md)。

@@ -1268,6 +1268,11 @@ impl App {
         }
     }
 
+    #[cfg(all(windows, feature="sdk-js"))]
+    pub fn set_plugin_input_state(&mut self, state: crate::input::PluginInputState) {
+        self.plugins.set_input_state(state);
+    }
+
     #[cfg(windows)]
     pub fn wireless_compat_store(&self) -> crate::bt::compat::Store {
         #[cfg(feature = "sdk-js")]

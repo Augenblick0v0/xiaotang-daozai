@@ -926,6 +926,70 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn input_status_canvases_render_in_top_side_and_details() -> Result<()> {
+        use super::super::{devtools::MockInput, Call, Package, SourceInput};
+        use crate::skin_paint::{CREAM, GLASS_DARK};
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/input-status/plugin.json");
+        let package = Package::read(&path)?;
+        let mock: MockInput = serde_json::from_str(include_str!("examples/input-status/fixtures/all-on.json"))?;
+        let values = package.settings_values(mock.settings.as_ref().unwrap());
+        let (out, _) = package.render_input_with(&values, &serde_json::Value::Null, "2026-12-01",
+            SourceInput::Unconfigured, Call::Refresh, Some(&mock), &mut Vec::new())?;
+        let details = out.status.unwrap().canvas.expect("插件需要完整状态画布");
+        let (mut display, _) = out.pinned.expect("四种状态应同时常驻").display(chrono::Utc::now());
+        display.plugin = package.manifest.id.clone();
+        assert_eq!(display.side_width(44.0), 32.0);
+        let destination = std::env::var_os("DAOZAI_CANVAS_SCREENSHOTS").map(std::path::PathBuf::from);
+        if let Some(dir) = &destination { fs::create_dir_all(dir)?; }
+        for (skin, palette) in [("cream", CREAM), ("dark", GLASS_DARK)] {
+            let [r, g, b] = palette.paper;
+            let color = egui::Color32::from_rgb(r, g, b);
+            let theme = CanvasTheme { palette: Some(palette), accent: None, background: color };
+            for (dock, w, h, expected) in [
+                ("top", 144, 34, &["EN", "Num 开", "Scr"][..]),
+                ("side", 44, 34, &["EN", "N+", "S"][..]),
+                ("details", 403, 155, &["EN", "英文输入", "微软拼音", "大写锁定", "数字锁定", "滚动锁定", "已开启"][..]),
+            ] {
+                let ctx = egui::Context::default();
+                crate::theme::load_fonts(&ctx);
+                let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
+                let frame = ctx.run(egui::RawInput { screen_rect: Some(bounds), ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        let card = crate::paint::Card::new(ui, egui::Pos2::ZERO, bounds);
+                        card.fill(0.0, 0.0, w as f32, h as f32, 9.0, color);
+                        if dock == "details" {
+                            plugin_canvas_ui::draw(&card, &display.plugin, &details, bounds.shrink(8.0),
+                                theme, None, |_, _, _| None);
+                        } else {
+                            let width = if dock == "side" { display.side_width(32.0) } else { display.width(140.0) };
+                            display.draw(&card, bounds.center().x, bounds.center().y, width, dock == "side", theme);
+                        }
+                    });
+                });
+                for label in expected {
+                    assert!(frame.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+                        if text.galley.text() == *label && !text.galley.elided &&
+                            shape.clip_rect.expand(1.0).contains_rect(text.galley.mesh_bounds.translate(text.pos.to_vec2())))),
+                        "{skin}/{dock} 中的「{label}」应完整可见");
+                }
+                let mut raster = crate::preview_raster::Raster::new(w, h);
+                raster.update_textures(&frame.textures_delta);
+                raster.draw(&ctx.tessellate(frame.shapes, frame.pixels_per_point), frame.pixels_per_point);
+                let mut rgba = Vec::new();
+                raster.to_rgba8(&mut rgba);
+                assert!(rgba.chunks_exact(4).filter(|p| p[1] > 125 && p[0] < p[1] / 2 && p[2] < p[1]).count() >= 4,
+                    "{skin}/{dock} 应显示开启的指示灯");
+                if let Some(dir) = &destination {
+                    image::RgbaImage::from_raw(w as u32, h as u32, rgba).unwrap()
+                        .save(dir.join(format!("input-status-{skin}-{dock}.png")))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn pinned_canvas_demo_fits_top_and_side() -> Result<()> {
         use crate::skin_paint::{CREAM, GLASS_DARK};
         let fixture = Fixture::new()?;

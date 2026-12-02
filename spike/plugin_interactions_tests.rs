@@ -290,6 +290,57 @@ fn duplicate_focus_event_is_discarded_and_disabled_plugins_do_not_replay_it() ->
 
 #[cfg(windows)]
 #[test]
+fn input_state_refreshes_subscribers_with_the_latest_snapshot() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fs::write(fixture.root.join("main.js"), r#"
+function refresh(input) {
+    const state = input.inputState;
+    const label = state === undefined ? "无订阅" : state === null ? "等待采样" :
+        [+state.capsLock, +state.numLock, +state.scrollLock, state.language, state.mode, state.method].join("/");
+    return {status:{state:"idle",label}};
+}"#)?;
+    let mut host = fixture.host()?;
+    assert_eq!(shown(&host), "无订阅");
+    let initial = crate::input::PluginInputState {
+        caps_lock: false, num_lock: true, scroll_lock: false, language: Some("zh-CN".into()),
+        mode: Some("native".into()), method: Some("微软拼音".into()),
+    };
+    let original = revision(&host);
+    host.set_input_state(initial.clone());
+    settle(&mut host);
+    assert_eq!(revision(&host), original);
+    host.uninstall(ID, false)?;
+    drop(host);
+
+    let mut manifest: Value = serde_json::from_str(MANIFEST)?;
+    manifest["capabilities"].as_array_mut().unwrap().push(json!("input.state"));
+    fs::write(&fixture.manifest, manifest.to_string())?;
+    let mut host = fixture.host()?;
+    assert_eq!(shown(&host), "等待采样");
+    host.set_input_state(initial.clone());
+    host.tick(true, true, TODAY);
+    assert!(host.jobs.contains_key(ID));
+    let mut latest = initial.clone();
+    latest.mode = Some("alphanumeric".into());
+    host.set_input_state(latest.clone());
+    settle(&mut host);
+    assert_eq!(shown(&host), "0/1/0/zh-CN/alphanumeric/微软拼音");
+    let current = revision(&host);
+    host.set_input_state(latest);
+    settle(&mut host);
+    assert_eq!(revision(&host), current);
+
+    host.enable(ID, false)?;
+    host.set_input_state(initial);
+    settle(&mut host);
+    host.enable(ID, true)?;
+    settle(&mut host);
+    assert_eq!(shown(&host), "0/1/0/zh-CN/native/微软拼音");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
 fn device_use_consent_is_per_plugin_and_revoking_it_discards_queued_events() -> Result<()> {
     let fixture = Fixture::new()?;
     let mut manifest: Value = serde_json::from_str(MANIFEST)?;

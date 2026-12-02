@@ -194,7 +194,9 @@ pub(crate) fn device_icon(c: &Card, kind: crate::bt::DeviceKind, x: f32, y: f32,
     device_icon_tinted(c,kind,x,y,size,Color32::WHITE);
 }
 pub(crate) fn device_icon_tinted(c: &Card, kind: crate::bt::DeviceKind, x: f32, y: f32, size: f32, tint: Color32) {
-    let icon=device_icon_source(kind);
+    monochrome_icon(c,device_icon_source(kind),x,y,size,tint);
+}
+fn monochrome_icon(c:&Card,icon:egui::ImageSource<'static>,x:f32,y:f32,size:f32,tint:Color32) {
     let rect=c.rect(x,y,size,size);
     let egui::ImageSource::Bytes{uri,bytes}=icon else{return};
     let pixels=(rect.width()*c.ui.ctx().pixels_per_point()).ceil() as u32;
@@ -223,9 +225,9 @@ fn notice_icon(c:&Card,x:f32,y:f32,a:&Alert) {
         },
         "大写锁定"=>{
             let ink=if a.body=="已开启"{theme::GREEN}else{theme::GRAY};
-            c.poly(&[(x-8.0,y-1.0),(x,y-9.0),(x+8.0,y-1.0)],ink);
-            c.fill(x-3.0,y-1.5,6.0,6.5,0.5,ink);
-            c.fill(x-4.0,y+7.0,8.0,2.0,0.8,ink);
+            const SVG:&[u8]=concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="white" d=""#,include_str!("../assets/settings-icons/caps-lock.path"),r#""/></svg>"#).as_bytes();
+            let icon=egui::ImageSource::Bytes{uri:"bytes://caps-lock.svg".into(),bytes:SVG.into()};
+            monochrome_icon(c,icon,x-12.0,y-12.0,24.0,ink);
         },
         "键盘输入语言"=>{
             c.stroke(x-10.0,y-8.5,20.0,17.0,4.0,1.2,theme::GRAY);
