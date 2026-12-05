@@ -4787,7 +4787,7 @@ impl App {
                 let mut clicked = None;
                 for (index, (slot, display)) in layout.pinned_slots().zip(&self.pinned_displays).enumerate() {
                     if let Some(x) = layout.x[slot] {
-                        let x = local_cx + x;
+                        let x = pill_cx + x;
                         let width = layout.widths[slot];
                         if c.live && c.rect(x - width / 2.0, 4.0, width, 22.0).intersect(c.painter.clip_rect()).is_positive() {
                             self.visible_plugin_pins.push(index);
@@ -4796,7 +4796,7 @@ impl App {
                             self.pinned_entry_rects.push((self.dock(),rect));
                         }
                         let (click, repaint_after, animating) =
-                            display.draw(&c, pill_cx + x, 15.0, width, false, theme);
+                            display.draw(&c, x, 15.0, width, false, theme);
                         self.pinned_frame.include(repaint_after, animating);
                         if let Some(primary) = click {
                             clicked = Some((display.plugin.clone(),primary));
