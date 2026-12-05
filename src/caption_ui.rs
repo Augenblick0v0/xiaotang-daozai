@@ -24,11 +24,11 @@ const TRANSLATION: Color32 = Color32::from_rgb(150, 214, 226);
 /// 识别语言：短码 + 页面显示名 + 胶囊宽度。`mixed` 交给 auto 逐段判定，
 /// 但默认不选它——固定中文能明显减少「听成日文/英文」。
 const LANGS: [(&str, &str, f32); 5] = [
-    ("zh", "中文", 40.0),
-    ("en", "English", 44.0),
-    ("mixed", "中英", 38.0),
-    ("ja", "日本語", 44.0),
-    ("ko", "한국어", 46.0),
+    ("zh", "中文", 33.0),
+    ("en", "English", 39.0),
+    ("mixed", "中英", 33.0),
+    ("ja", "日本語", 39.0),
+    ("ko", "한국어", 39.0),
 ];
 
 const TARGETS: [(&str, &str); 4] = [("zh", "中文"), ("en", "English"), ("ja", "日本語"), ("ko", "한국어")];
@@ -197,8 +197,8 @@ impl App {
         if !wanted {
             if self.caption.active() {
                 self.caption.stop();
-                self.caption_cfg = None;
             }
+            self.caption_cfg = None;
             return;
         }
         let source = if self.settings.caption_source == 1 {
@@ -280,19 +280,22 @@ impl App {
         let view = self.caption.view();
         let mut dirty = false;
         for line in &view.history {
-            let translation = line.translation.clone();
-            if self.caption_saved.get(&line.id) == Some(&translation) {
+            if !line.done {
+                continue;
+            }
+            let signature = (line.text.clone(), line.translation.clone(), line.start.to_bits(), line.end.to_bits());
+            if self.caption_saved.get(&line.id) == Some(&signature) {
                 continue;
             }
             self.caption_history.record(crate::caption_history::Entry {
                 id: line.id.clone(),
                 text: line.text.clone(),
-                translation,
+                translation: line.translation.clone(),
                 lang: line.lang.clone(),
                 start: line.start,
                 end: line.end,
             });
-            self.caption_saved.insert(line.id.clone(), line.translation.clone());
+            self.caption_saved.insert(line.id.clone(), signature);
             dirty = true;
         }
         if dirty {
@@ -450,27 +453,45 @@ impl App {
         }
 
         // 导出 / 清空：记录是本机文件，导出到桌面（TXT 给复制，SRT 给剪辑）。
-        let (hit, inner) = crate::paint::capsule(c, 296.0, 62.0, 50.0, 20.0, "cap-export",
+        let (hit, inner) = crate::paint::capsule(c, 242.0, 62.0, 52.0, 20.0, "cap-export",
             Color32::from_white_alpha(12), Color32::from_white_alpha(24));
-        inner.centered_text(321.0, 72.0, "导出", 9.5, W::Regular, theme::GRAY, H::Center);
+        inner.centered_text(268.0, 72.0, "导出", 9.5, W::Regular, theme::GRAY, H::Center);
         if hit.clicked() {
             let message = self.caption_export(&view);
             self.caption_notice = Some((message, std::time::Instant::now()));
         }
-        let clear_armed = self.caption_clear_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5));
-        let (hit, inner) = crate::paint::capsule(c, 350.0, 62.0, 50.0, 20.0, "cap-clear",
-            if clear_armed { theme::RED.linear_multiply(0.4) } else { Color32::from_white_alpha(12) },
-            Color32::from_white_alpha(24));
-        inner.centered_text(375.0, 72.0, if clear_armed { "确认" } else { "清空" }, 9.5, W::Regular, if clear_armed { theme::WHITE } else { theme::GRAY }, H::Center);
-        if hit.clicked() {
-            if clear_armed {
-                self.caption.clear_history();
-                self.caption_history.clear();
-                let _ = self.caption_history.save();
-                self.caption_clear_at = None;
-                self.caption_notice = Some(("已清空本次记录".to_string(), std::time::Instant::now()));
-            } else {
-                self.caption_clear_at = Some(std::time::Instant::now());
+        for (all, x, label) in [(false, 299.0, "清本次"), (true, 351.0, "清全部")] {
+            let armed = self.caption_clear_at.is_some_and(|(armed_all, at)| {
+                armed_all == all && at.elapsed() < std::time::Duration::from_secs(5)
+            });
+            let (hit, inner) = crate::paint::capsule(
+                c, x, 62.0, 48.0, 20.0, if all { "cap-clear-all" } else { "cap-clear-current" },
+                if armed { theme::RED.linear_multiply(0.4) } else { Color32::from_white_alpha(12) },
+                Color32::from_white_alpha(24),
+            );
+            inner.centered_text(x + 24.0, 72.0, if armed { "确认" } else { label },
+                9.5, W::Regular, if armed { theme::WHITE } else { theme::GRAY }, H::Center);
+            let hit = hit.on_hover_text(if all { "清空本机保存的全部字幕" } else { "仅清空当前录制的字幕" });
+            if hit.clicked() {
+                if armed {
+                    let removed = self.caption.clear_history(all);
+                    if all {
+                        self.caption_history.clear();
+                        self.caption_saved.clear();
+                    } else {
+                        self.caption_history.remove_ids(&removed);
+                        self.caption_saved.retain(|id, _| !removed.contains(id));
+                    }
+                    self.caption_clear_at = None;
+                    let message = match self.caption_history.save() {
+                        Ok(()) if all => "已清空全部字幕记录".into(),
+                        Ok(()) => "已清空本次记录".into(),
+                        Err(error) => format!("字幕记录保存失败：{error}"),
+                    };
+                    self.caption_notice = Some((message, std::time::Instant::now()));
+                } else {
+                    self.caption_clear_at = Some((all, std::time::Instant::now()));
+                }
             }
         }
 

@@ -62,6 +62,8 @@ pub(crate) const CAPTION_BAR_W: f32 = 440.0;
 /// 单行时再长也只能塞进一行省略号，读不到后半句——这是用户明确点名的毛病。
 pub(crate) const CAPTION_BAR_H: f32 = 56.0;
 pub(crate) const CAPTION_BAR_H_TR: f32 = 96.0;
+const CAPTION_SIDE_PAD: f32 = 14.0;
+const CAPTION_PET_WIDTH: f32 = 46.0;
 pub(crate) const HUD_TRACK_X: f32 = 48.0;
 pub(crate) const HUD_TRACK_W: f32 = 150.0;
 pub const BAR_W_MIN: f32 = 44.0; // 极简小条
@@ -872,7 +874,7 @@ impl PinnedFrame {
 /// 收起态岛下的「会话完成」横幅：点一下跳到对应客户端，十秒后自己退场。
 #[derive(Clone, Debug)]
 pub(crate) struct TaskBanner {
-    pub id: String,
+    pub stage: crate::task_scan::Stage,
     pub title: String,
     pub source: crate::task_scan::Source,
     pub log: Option<PathBuf>,
@@ -1164,11 +1166,11 @@ pub struct App {
     /// 落盘的字幕记录（跨重启，按上限自动裁剪）。
     pub(crate) caption_history: crate::caption_history::History,
     /// 已经并进 `caption_history` 的条数，用来增量追加。
-    pub(crate) caption_saved: std::collections::HashMap<String, String>,
+    pub(crate) caption_saved: std::collections::HashMap<String, (String, String, u32, u32)>,
     /// 页面上的导出/清空结果提示（文本 + 出现时刻）。
     pub(crate) caption_notice: Option<(String, std::time::Instant)>,
     /// 清空按钮的第一下（5 秒内再点才真清），防误触。
-    pub(crate) caption_clear_at: Option<std::time::Instant>,
+    pub(crate) caption_clear_at: Option<(bool, std::time::Instant)>,
     /// 字幕记录的滚动位置（鼠标在列表上时由滚轮驱动）。
     pub(crate) caption_scroll: f32,
     /// 当前屏幕的逻辑宽度（物理像素 ÷ 缩放），用来夹住全宽字幕条。
@@ -1193,7 +1195,7 @@ pub struct App {
     pub(crate) task_banner: Option<TaskBanner>,
     pub(crate) task_banner_queue: Vec<TaskBanner>,
     /// 报过完成的会话（id → 毫秒时间）：第一次扫描只记账不弹，避免历史完成全涌上来。
-    pub(crate) task_banner_done: Vec<(String, i64)>,
+    pub(crate) task_banner_done: std::collections::HashSet<(String, i64, i64)>,
     pub(crate) task_banner_primed: bool,
     /// 岛角标显示的总速度（t/s）：原始值随「这一步在出字还是在跑工具」跳，
     /// 这里按时间常数平滑后再画。
@@ -1237,9 +1239,9 @@ impl App {
             })
             .collect();
         // 已经在盘上的句子算作「保存过」，否则首帧会把整份历史再写一遍，文件越长重复越多。
-        let caption_saved_seed: std::collections::HashMap<String, String> = caption_seed
+        let caption_saved_seed: std::collections::HashMap<_, _> = caption_seed
             .iter()
-            .map(|line| (line.id.clone(), line.translation.clone()))
+            .map(|line| (line.id.clone(), (line.text.clone(), line.translation.clone(), line.start.to_bits(), line.end.to_bits())))
             .collect();
         let (bw, bh) = if settings.minimal { (BAR_W_MIN, BAR_H_MIN) } else { (BAR_W, BAR_H) };
         let focus_seconds=settings.focus_minutes as f32*60.0;
@@ -1462,7 +1464,7 @@ impl App {
             task_expanded: Vec::new(),
             task_banner: None,
             task_banner_queue: Vec::new(),
-            task_banner_done: Vec::new(),
+            task_banner_done: Default::default(),
             task_banner_primed: false,
         task_rate_ema: 0.0,
         task_rate_at: 0.0,
@@ -2963,8 +2965,13 @@ impl App {
             layout.reorder(&order);
         }
         if self.pet_enabled() {
-            if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
-            else if self.island_ticker_active() {layout.x[bar::PET]=Some(60.0-self.island_ticker_width()/2.0);}
+            if self.island_caption_active() {
+                layout.x[bar::PET] = Some(CAPTION_SIDE_PAD + CAPTION_PET_WIDTH / 2.0 - self.caption_bar_width() / 2.0);
+            } else if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open) {
+                layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);
+            } else if self.island_lyrics_active() {
+                layout.x[bar::PET]=Some(60.0-self.island_ticker_width()/2.0);
+            }
         }
         let centered=!self.island_lyrics_active() && (self.notice.is_none() || self.open);
         self.resident.step(layout,dt,ctx.style().animation_time>0.0&&bar::animations_enabled(),centered);
@@ -3405,7 +3412,15 @@ impl App {
             let y=(h.min(self.base_size().1)-BAR_H).max(0.0)/2.0;
             // 吉祥物跟随皮肤换色：浅色底上变成深色版本，保持清晰。
             let fit=if self.island_ticker_active()||self.notice.is_some(){1.0}else{((WIN_W-32.0)/self.resident.target.width).min(1.0)};
-            self.pet.draw(&base.scaled(cx-origin.x+self.island_badge_shift(),15.0,fit).shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.island_badge_shift()+self.resident.position(bar::PET),self.t,self.skin_palette());
+            let center = cx - origin.x + self.island_badge_shift();
+            let pet_card = base.scaled(center, 15.0, fit).shifted(0.0, y).faded(pet_alpha);
+            let pet_card = if self.island_caption_active() {
+                let pet_left = center - self.w.pos / 2.0 + CAPTION_SIDE_PAD;
+                pet_card.clipped(pet_left, -y, CAPTION_PET_WIDTH, h)
+            } else {
+                pet_card
+            };
+            self.pet.draw(&pet_card, center+self.resident.position(bar::PET), self.t, self.skin_palette());
         }
         let previous_scroll=self.content_scroll.take();
         #[cfg(feature="sdk-js")]
@@ -4539,87 +4554,66 @@ impl App {
             let slide = (1.0 - anim) * 8.0;
             let caption_alpha = 1.0 - smoothstep(0.0, 0.35, p);
             if caption_alpha > 0.003 {
-                let c = base.faded(caption_alpha);
-                let content_width = self.caption_bar_width() - self.lyric_focus_space();
-                let width = self.w.pos.max(content_width);
+                let width = self.w.pos.min(self.caption_bar_width());
                 let left = local_cx - width / 2.0;
-                let right = left + content_width - 12.0;
-                // 语言标签只往左让一点，别为了躲吉祥物整块右移。
-                let mut x = left + if self.pet_enabled() { 64.0 } else { 12.0 };
-                // 刚开启时 UIA 还没吐出语言，不能因此把 [ZH] 变成一个小圆点；
-                // 用设置里的识别语言兜底，标签始终可见。
-                let lang = if view.lang.trim().is_empty() { self.settings.caption_lang.clone() } else { view.lang.clone() };
-                let tag = if lang.trim().is_empty() || lang == "mixed" { String::new() } else { crate::caption_ui::language_tag(&lang) };
-                let tag = if view.translate && !view.target.trim().is_empty() && !tag.is_empty() {
-                    format!("[{tag}>{}]", crate::caption_ui::language_tag(&view.target))
+                let height = self.caption_bar_height();
+                let tag_x = left + CAPTION_SIDE_PAD + if self.pet_enabled() { CAPTION_PET_WIDTH + 6.0 } else { 0.0 };
+                let right = left + width - self.lyric_focus_space() - CAPTION_SIDE_PAD;
+                let c = base.faded(caption_alpha);
+                let lang = if view.lang.trim().is_empty() { &self.settings.caption_lang } else { &view.lang };
+                let tag = if lang.is_empty() || lang == "mixed" {
+                    String::new()
+                } else if view.translate && !view.target.trim().is_empty() {
+                    format!("[{}>{}]", crate::caption_ui::language_tag(lang), crate::caption_ui::language_tag(&view.target))
                 } else {
-                    format!("[{tag}]")
+                    format!("[{}]", crate::caption_ui::language_tag(lang))
                 };
-                if tag == "[]" {
-                    c.circle(x + 3.0, 20.0, 2.2, theme::CYAN);
-                    x += 12.0;
-                } else {
-                    x += c.text(x, 20.0, &tag, 10.0, W::Semibold, theme::CYAN, H::Left) + 7.0;
-                }
-                let avail = (right - x).max(60.0);
-                let wrap = |text: &str, size: f32, weight: W| -> Vec<String> {
-                    let mut lines: Vec<String> = Vec::new();
-                    let mut current = String::new();
-                    let mut used = 0.0f32;
-                    for ch in text.chars() {
-                        // 估算宽度即可：每字符跑一次 text_w 会在长句上明显拖慢悬停动画。
-                        let w = if ch.is_ascii() { size * 0.56 } else { size };
-                        if used + w > avail && !current.is_empty() {
-                            // 英文按词换行：逐字硬切会把 "wish / we" 拆成孤零零的一行。
-                            if ch.is_ascii() && !ch.is_whitespace() {
-                                if let Some(space) = current.rfind(' ') {
-                                    let rest = current.split_off(space + 1);
-                                    lines.push(std::mem::take(&mut current));
-                                    current = rest;
-                                } else {
-                                    lines.push(std::mem::take(&mut current));
-                                }
-                            } else {
-                                lines.push(std::mem::take(&mut current));
-                            }
-                            used = current.chars().map(|c| if c.is_ascii() { size * 0.56 } else { size }).sum();
-                        }
-                        current.push(ch);
-                        used += w;
+                let tag_width = if tag.is_empty() { 8.0 } else { c.text_w(&tag, 10.0, W::Semibold) };
+                let text_x = tag_x + tag_width + 8.0;
+                let text_width = right - text_x;
+                if text_width > 0.0 {
+                    let label = c.clipped(tag_x, 0.0, tag_width + 1.0, height);
+                    if tag.is_empty() {
+                        label.circle(tag_x + 3.0, height / 2.0, 2.2, theme::CYAN);
+                    } else {
+                        label.centered_text(tag_x, height / 2.0, &tag, 10.0, W::Semibold, theme::CYAN, H::Left);
                     }
-                    if !current.is_empty() { lines.push(current); }
-                    lines
-                };
-                let mut row = |text: &str, size: f32, weight: W, color: egui::Color32, y: &mut f32| {
-                    for line in wrap(text, size, weight) {
-                        c.text(x, *y + slide, &line, size, weight, color, H::Left);
-                        *y += size + 5.0;
-                    }
-                };
-                let orig_rows = wrap(&original, 12.0, W::Semibold);
-                let orig: Vec<String> = orig_rows.iter().rev().take(2).rev().cloned().collect();
-                let tr_rows = if view.translate { wrap(&translated, 11.0, W::Regular) } else { Vec::new() };
-                let tr: Vec<String> = tr_rows.iter().rev().take(2).rev().cloned().collect();
-                // 整块垂直居中：两行时不要贴着岛顶，四行时也别压到圆角。
-                let block = (orig.len() + tr.len()).max(1);
-                let mut y = (self.caption_bar_height() - (block as f32 - 1.0) * 17.0) / 2.0 + 6.0;
-                if orig.is_empty() {
-                    c.text(x, 26.0, "正在听…", 12.0, W::Regular, theme::DIM, H::Left);
-                } else {
-                    for line in &orig { row(line, 12.0, W::Semibold, theme::WHITE, &mut y); }
-                }
-                if view.translate {
-                    if tr.is_empty() {
-                        if !original.trim().is_empty() {
-                            if view.translate_error.trim().is_empty() {
-                                c.text(x, y + 11.0 + slide, "翻译中…", 10.5, W::Regular, theme::DIM, H::Left);
-                            } else {
-                                let error = c.fit(&format!("翻译失败：{}", view.translate_error), 9.5, W::Regular, (right - x).max(80.0));
-                                c.text(x, y + 11.0 + slide, &error, 9.5, W::Regular, theme::RED, H::Left);
-                            }
+                    let text_card = c.clipped(text_x, 3.0, text_width, height - 6.0);
+                    let wrap = |text: &str, size: f32, weight: W| -> Vec<String> {
+                        let text = crate::rtl_text::display_wrapped(text, text_width,
+                            |line| c.text_w(line, size, weight));
+                        let galley = c.painter.layout(text.into_owned(), c.font(size, weight),
+                            theme::WHITE, text_width * c.s);
+                        galley.rows.iter().rev().take(2).rev().map(|row| row.text()).collect()
+                    };
+                    let original_rows = wrap(&original, 12.0, W::Semibold);
+                    let translation_rows = if view.translate && !translated.is_empty() {
+                        wrap(&translated, 11.0, W::Regular)
+                    } else {
+                        Vec::new()
+                    };
+                    let mut rows: Vec<(String, f32, W, egui::Color32)> = original_rows
+                        .into_iter().filter(|text| !text.is_empty())
+                        .map(|text| (text, 12.0, W::Semibold, theme::WHITE)).collect();
+                    if rows.is_empty() {
+                        rows.push(("正在听…".into(), 12.0, W::Regular, theme::DIM));
+                    } else if view.translate && translation_rows.is_empty() {
+                        if view.translate_error.trim().is_empty() {
+                            rows.push(("翻译中…".into(), 10.5, W::Regular, theme::DIM));
+                        } else {
+                            let error = c.fit(&format!("翻译失败：{}", view.translate_error), 9.5, W::Regular, text_width);
+                            rows.push((error, 9.5, W::Regular, theme::RED));
                         }
                     } else {
-                        for line in &tr { row(line, 11.0, W::Regular, theme::CYAN, &mut y); }
+                        rows.extend(translation_rows.into_iter().map(|text| (text, 11.0, W::Regular, theme::CYAN)));
+                    }
+                    let row_step = 17.0;
+                    let block_height = rows.len() as f32 * row_step;
+                    let top = (height - block_height) / 2.0;
+                    let slide = slide.min((top - 4.0).max(0.0));
+                    for (index, (text, size, weight, color)) in rows.into_iter().enumerate() {
+                        let cy = top + (index as f32 + 0.5) * row_step + slide;
+                        text_card.centered_text(text_x, cy, &text, size, weight, color, H::Left);
                     }
                 }
             }
@@ -5323,37 +5317,43 @@ impl App {
         }
     }
 
-    /// 扫一遍任务列表，把「刚从在跑变成收场」的会话排进完成横幅队列。
-    /// 第一次只记账不弹：进程刚起来时列表里全是历史完成，一股脑弹出来只会成为噪音。
+    /// 首次收到扫描结果只记账，之后每轮只报一次。
     fn task_banner_tick(&mut self) {
-        let now_ms = (self.t * 1000.0) as i64;
-        let terminal: Vec<(String, String, crate::task_scan::Source, Option<PathBuf>)> = self.task.items().iter()
-            .filter(|task| task.stage.terminal())
-            .map(|task| (task.id.clone(), task.title.clone(), task.source, task.log.clone()))
-            .collect();
-        if !self.task_banner_primed {
-            self.task_banner_primed = true;
-            for (id, _, _, _) in &terminal {
-                self.task_banner_done.push((id.clone(), now_ms));
-            }
+        if !self.task.has_snapshot() {
             return;
         }
-        // 报过的记录留 30 分钟就够：再久也不会有人回头看那条横幅。
-        self.task_banner_done.retain(|(_, at)| now_ms - *at < 30 * 60 * 1000);
-        let mut fresh: Vec<TaskBanner> = Vec::new();
-        for (id, title, source, log) in terminal {
-            if self.task_banner_done.iter().any(|(seen, _)| seen == &id) { continue; }
-            if self.task_banner_queue.iter().any(|banner| banner.id == id) { continue; }
-            if self.task_banner.as_ref().is_some_and(|banner| banner.id == id) { continue; }
-            fresh.push(TaskBanner { id, title, source, log, at: self.t });
-        }
-        for banner in fresh {
-            self.task_banner_done.push((banner.id.clone(), now_ms));
-            self.task_banner_queue.push(banner);
+        let initial_snapshot = !self.task_banner_primed;
+        self.task_banner_primed = true;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as i64);
+        let keep_ms = i64::from(self.settings.task_keep_minutes) * 60_000;
+        self.task_banner_done.retain(|(_, _, finished)| now_ms.saturating_sub(*finished) <= keep_ms);
+        for task in self.task.items().iter().filter(|task| task.stage.terminal()) {
+            // 结束时间由本轮计时得到，避免之后的日志写入（如会话重命名）触发重复横幅。
+            let finished = if task.turn_ms > 0 {
+                task.started_ms.saturating_add(task.turn_ms)
+            } else {
+                task.updated_ms
+            };
+            if now_ms.saturating_sub(finished) > keep_ms {
+                continue;
+            }
+            let key = (task.id.clone(), task.started_ms, finished);
+            if self.task_banner_done.insert(key) && !initial_snapshot {
+                self.task_banner_queue.push(TaskBanner {
+                    stage: task.stage,
+                    title: task.title.clone(),
+                    source: task.source,
+                    log: task.log.clone(),
+                    at: self.t,
+                });
+            }
         }
         if self.task_banner.is_none() && !self.task_banner_queue.is_empty() {
-            // 先完成的先报，排队的一条一条来。
-            self.task_banner = Some(self.task_banner_queue.remove(0));
+            let mut banner = self.task_banner_queue.remove(0);
+            banner.at = self.t;
+            self.task_banner = Some(banner);
         }
     }
 
@@ -5367,7 +5367,8 @@ impl App {
         }
         let a = smoothstep(0.0, 0.16, e) * (1.0 - smoothstep(9.4, 10.0, e));
         let rise = (1.0 - anim::ease_out_cubic(e / 0.3)) * 6.0;
-        let msg = c.fit(&format!("「{}」已完成 · 点这里打开", banner.title), size::BODY, W::Regular, 300.0);
+        let status = banner.stage.label();
+        let msg = c.fit(&format!("「{}」{status} · 点这里打开", banner.title), size::BODY, W::Regular, 300.0);
         let w = c.text_w(&msg, size::BODY, W::Regular) + 30.0;
         let tc = c.faded(a);
         let y = base_y + rise;

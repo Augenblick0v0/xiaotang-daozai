@@ -12168,8 +12168,8 @@ fn download_rows_open_reveal_and_delete_and_the_running_one_boards_the_island(){
     use crate::download_scan::{DlState,DownloadItem,Source};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();h.app.settings.pet=false;
-    // 三个来源全关：不读本机真实下载记录，页面只认下面注入的两条。
-    h.app.settings.download_sources=[false;3];
+    // 开启 Ghost 的显示，inject 会阻止扫描器读取本机数据。
+    h.app.settings.download_sources=[false,false,true];
     h.app.settings.download_island=true;h.app.settings.download_island_speed=true;
     h.app.settings.notifications=true;
     let dir=std::env::temp_dir().join(format!("daozai-dl-{}",std::process::id()));
@@ -12234,6 +12234,14 @@ fn download_rows_open_reveal_and_delete_and_the_running_one_boards_the_island(){
     assert_eq!(badge.rate_unit,crate::task_ui::BadgeUnit::Bytes);
     assert!((badge.rate-2.0).abs()<0.01,"2 MiB/s 要报成 2.0 MB/s：{}",badge.rate);
     assert!((badge.progress.unwrap_or(-1.0)-0.453).abs()<0.01,"环要按真实百分比：{:?}",badge.progress);
+    // 隐藏上岛速度时，进度环和下载卡片都保留。
+    h.app.settings.download_island_speed=false;
+    h.app.download_island_tick();
+    let card=h.app.notice.as_ref().unwrap().download.as_ref().unwrap();
+    assert!(!card.detail.contains("MB/s"));
+    let badge=h.app.download_badge().unwrap();
+    assert_eq!(badge.rate,0.0);
+    assert!(badge.progress.is_some());
     // 收场：改成完成以后不再刷新卡片时间，只留 6 秒；角标随之消失。
     let mut items=h.app.download.items().to_vec();
     items[0].state=DlState::Done;items[0].done=items[0].total;
@@ -12243,6 +12251,10 @@ fn download_rows_open_reveal_and_delete_and_the_running_one_boards_the_island(){
     let card=h.app.notice.clone().expect("收场后再报一次");
     assert!((card.duration-6.0).abs()<0.001,"完成后只留 6 秒（duration={}）",card.duration);
     assert!(h.app.download_badge().is_none(),"没有进行中的任务就不该再出角标");
+    h.app.download.inject(vec![]);
+    h.app.download_island_tick();
+    assert!(h.app.notice.is_none(),"任务消失后，卡片要让位");
+    assert!(h.app.alerts.iter().all(|alert| alert.download.is_none()));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -12871,6 +12883,16 @@ fn finished_task_raises_a_clickable_banner(){
     h.frame(vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()}]);
     assert!(h.cmds.iter().any(|cmd|matches!(cmd,Cmd::OpenTask(Source::Dsh,_))),"点横幅没有回到那个客户端：{:?} @{pos:?}",h.cmds);
     assert!(!h.app.task_banner_shown(),"点过之后横幅应该退场");
+    let mut next = item(Stage::Failed);
+    next.started_ms += 119_000;
+    next.updated_ms += 500;
+    next.turn_ms = 500;
+    h.app.task.inject(vec![next]);
+    for _ in 0..4 { h.frame(vec![]); }
+    assert_eq!(h.app.task_banner.as_ref().map(|banner| banner.stage), Some(Stage::Failed));
+    assert!(h.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+        if text.galley.text().contains("出错了"))));
+    assert!(h.app.task_banner_queue.is_empty(),"不能因为重复读取同一快照而重复排队");
 }
 
 #[test]

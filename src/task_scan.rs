@@ -308,6 +308,7 @@ pub fn rate_with_children(items: &[TaskItem], parent_id: &str) -> f32 {
 
 /// 每 2 秒在后台线程扫一次，结果通过通道回传，UI 线程永不阻塞。
 pub struct Watcher {
+    has_snapshot: bool,
     items: Vec<TaskItem>,
     /// `inject` 塞过条目就锁住，别再让后台扫描覆盖（预览/测试用）。
     manual: bool,
@@ -321,10 +322,15 @@ impl Watcher {
         Self {
             items: Vec::new(),
             manual: false,
+            has_snapshot: false,
             clock: PollClock::default(),
             rx: None,
             roots: Roots::real(),
         }
+    }
+
+    pub(crate) fn has_snapshot(&self) -> bool {
+        self.has_snapshot
     }
 
     pub fn items(&self) -> &[TaskItem] {
@@ -334,6 +340,7 @@ impl Watcher {
     /// 直接把条目塞进来：渲染预览和测试用，正式路径一律走 `tick`。
     pub fn inject(&mut self, items: Vec<TaskItem>) {
         self.items = items;
+        self.has_snapshot = true;
         self.manual = true;
     }
 
@@ -347,6 +354,7 @@ impl Watcher {
                 Ok(mut items) => {
                     demote_stale(&mut items, cfg.now_ms);
                     self.items = items;
+                    self.has_snapshot = true;
                     self.rx = None;
                 }
                 Err(TryRecvError::Empty) => {}
