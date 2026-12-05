@@ -3589,8 +3589,8 @@ impl App {
         let animating=transitioning || ambient || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
         // 交互形变随屏刷新，背景内容按各自节奏更新。
         let repaint_after=if interactive_transition {env.interaction_interval}
-            else if transitioning||!self.w.settled(0.5)||!self.h.settled(0.5){1.0/120.0}
-            else {Duration::from_secs_f64(if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})};
+            else {Duration::from_secs_f64(if transitioning||!self.w.settled(0.5)||!self.h.settled(0.5){1.0/120.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})};
+        let repaint_after=repaint_after
             .min(canvas_repaint.unwrap_or(std::time::Duration::MAX))
             .min(pinned_repaint.unwrap_or(std::time::Duration::MAX));
         #[cfg(feature="sdk-js")]
