@@ -1,7 +1,7 @@
 use crate::app::{App, BAR_H, Cmd, Env};
 use crate::extras::{Alert, AlertSource};
 use crate::paint::{self, Card, H};
-use crate::plugin_notice::{Completion, Event, MAX_SOURCES};
+use crate::plugin_notice::{Answer, Completion, Decision, Event, Interaction, MAX_SOURCES};
 use crate::theme::{self, W, size};
 use eframe::egui::{self, Color32};
 use std::collections::VecDeque;
@@ -19,6 +19,8 @@ pub(crate) struct NoticeUi {
     status: Vec<Completion>,
     detail: Option<Completion>,
     opening: Vec<(String, String)>,
+    answers: Vec<Answer>,
+    submitted: bool,
 }
 
 impl NoticeUi {
@@ -75,6 +77,10 @@ impl NoticeUi {
         }
         if self.detail.as_ref().is_some_and(|card| card.source == source && card.id == previous.id) {
             self.detail = if same_action { next.clone() } else { None };
+            if !same_action {
+                self.answers.clear();
+                self.submitted = false;
+            }
         }
         if let Some(card) = next {
             self.status[index] = card;
@@ -130,7 +136,14 @@ impl App {
                         hide_content(card);
                     }
                 }
+                let offered = card.as_ref().is_some_and(|card| card.interaction.is_some())
+                    && !self.plugin_notice_ui.status.iter().any(|old| {
+                        card.as_ref().is_some_and(|next| old.source == next.source && old.id == next.id)
+                    });
                 self.plugin_notice_ui.change_status(&source, card);
+                if offered && self.plugin_notice_ui.detail.is_none() {
+                    self.reveal_unread();
+                }
             }
             Event::Opened { source, id, ok } => {
                 let previous = self.plugin_notice_ui.opening.len();
@@ -148,7 +161,7 @@ impl App {
                     }
                 } else {
                     let generic = status || self.plugin_notice_ui.find(&source, &id).is_some_and(|notice| notice.title.is_some());
-                    self.messenger_unavailable(if generic { "暂时无法执行操作" } else { "暂时无法打开会话" });
+                    self.messenger_unavailable(if generic { crate::tr!("暂时无法执行操作", "Action is currently unavailable") } else { crate::tr!("暂时无法打开会话", "Unable to open conversation") });
                 }
             }
         }
@@ -160,6 +173,8 @@ impl App {
         self.plugin_notice_ui.opening.retain(|(id, _)| id != source);
         if self.plugin_notice_ui.detail.as_ref().is_some_and(|notice| notice.source == source) {
             self.plugin_notice_ui.detail = None;
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
         }
         self.clear_plugin_notice_alerts(Some(source), None);
     }
@@ -188,6 +203,7 @@ impl App {
     }
 
     pub(crate) fn tick_plugin_notices(&mut self, ctx: &egui::Context, env: &Env) {
+        self.set_plugin_notice_screen_locked(env.screen_locked);
         if !self.settings.notifications {
             self.plugin_notice_ui = NoticeUi::default();
             self.clear_plugin_notice_alerts(None, None);
@@ -195,10 +211,14 @@ impl App {
         }
         if !self.settings.notification_preview || env.screen_locked {
             self.plugin_notice_ui.hide_content();
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
         }
         if self.plugin_notice_detail_open() && (env.screen_locked || env.fullscreen_hidden
             || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
             self.plugin_notice_ui.detail = None;
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
         }
     }
 
@@ -208,6 +228,8 @@ impl App {
                 self.mark_plugin_notice_read(source, id);
             }
             self.plugin_notice_ui.detail = Some(notice);
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
             self.reveal_unread();
         }
     }
@@ -235,9 +257,9 @@ impl App {
         let caption_width = if session && preview { 84.0 } else if session || preview { 154.0 } else { 223.0 };
         c.centered_text(42.0, 30.0, &c.fit(caption, 10.5, W::Regular, caption_width), 10.5, W::Regular, theme::GRAY, H::Left);
         let open = session && button(c, 204.0, 10.0, 64.0, action_label(notice, false), ("notice-banner-open", source, id));
-        let details_label = if notice.title.is_some() { "查看详情" } else { "查看回复" };
+        let details_label = if notice.title.is_some() { crate::tr!("查看详情", "Details") } else { crate::tr!("查看回复", "View reply") };
         let details = preview && button(c, if session { 132.0 } else { 204.0 }, 10.0, 66.0, details_label, ("notice-banner-body", source, id));
-        let close = button(c, 274.0, 10.0, 47.0, "关闭", ("notice-banner-close", source, id));
+        let close = button(c, 274.0, 10.0, 47.0, crate::tr!("关闭", "Close"), ("notice-banner-close", source, id));
         if close {
             self.notice = None;
         } else if details {
@@ -290,7 +312,7 @@ impl App {
             let id = ("plugin-stack", &notice.source);
             let hit = if horizontal { c.hit(start, 0.0, end - start, BAR_H, id) } else { c.hit(0.0, start, 32.0, end - start, id) };
             let multiple_notices = self.plugin_notice_ui.entries().filter(|(item, _)| item.source == notice.source).take(2).count() > 1;
-            let label = if multiple_sources || multiple_notices { "展开查看提醒与状态".into() } else { format!("{} · {}", notice.name, notice_title(notice, status)) };
+            let label = if multiple_sources || multiple_notices { crate::tr!("展开查看提醒与状态", "Open notifications and status").into() } else { format!("{} · {}", notice.name, notice_title(notice, status)) };
             if hit.on_hover_text(label).clicked() {
                 if multiple_sources || multiple_notices {
                     expand = true;
@@ -316,14 +338,18 @@ impl App {
         source_icon(c, 24.0, 27.0, &notice.name);
         let heading = format!("{} · {}", notice.name, notice_title(notice, status));
         c.centered_text(43.0, 27.0, &c.fit(&heading, size::TITLE, W::Semibold, 220.0), size::TITLE, W::Semibold, theme::WHITE, H::Left);
-        let close = button(c, 364.0, 15.0, 42.0, "关闭", "plugin-detail-close");
+        let close = button(c, 364.0, 15.0, 42.0, crate::tr!("关闭", "Close"), "plugin-detail-close");
         let open = notice.session.is_some() && button(c, 287.0, 15.0, 70.0, action_label(notice, status), "plugin-detail-open");
+        if self.settings.notification_preview && notice.interaction.is_some() && !close && !open {
+            self.draw_plugin_notice_interaction(c, cmds);
+            return;
+        }
         c.fill(15.0, 46.0, 389.0, 144.0, 9.0, theme::CARD);
         let rect = c.rect(27.0, 55.0, 365.0, 127.0);
         let body = if !self.settings.notification_preview {
-            "通知正文已隐藏"
+            crate::tr!("通知正文已隐藏", "Notification body is hidden")
         } else if notice.markdown.trim().is_empty() {
-            if notice.title.is_some() { "暂无详情" } else { "没有可预览的回复正文" }
+            if notice.title.is_some() { crate::tr!("暂无详情", "No details available") } else { crate::tr!("没有可预览的回复正文", "No reply to preview") }
         } else {
             &notice.markdown
         };
@@ -336,9 +362,99 @@ impl App {
         });
         if close {
             self.plugin_notice_ui.detail = None;
+            self.plugin_notice_ui.answers.clear();
+            self.plugin_notice_ui.submitted = false;
         } else if open {
             let (source, id) = (notice.source.clone(), notice.id.clone());
             self.open_plugin_notice(&source, &id, cmds);
+        }
+    }
+
+    fn draw_plugin_notice_interaction(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let notice_ui = &mut self.plugin_notice_ui;
+        let notice = notice_ui.detail.as_ref().unwrap();
+        let offer = notice.interaction.as_ref().unwrap();
+        c.fill(15.0, 46.0, 389.0, 110.0, 9.0, theme::CARD);
+        let body = c.rect(27.0, 53.0, 365.0, 95.0);
+        let id = egui::Id::new(("plugin-notice-interaction", &notice.source, &notice.id));
+        let mut ui = egui::Ui::new(c.ui.ctx().clone(), id, egui::UiBuilder::new()
+            .max_rect(body).layer_id(c.painter.layer_id()).style(c.ui.style().clone()));
+        ui.set_clip_rect(body.intersect(c.painter.clip_rect()));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body.height()).show(&mut ui, |ui| {
+            ui.add_enabled_ui(c.live && !notice_ui.submitted, |ui| match offer {
+                Interaction::Approval { tool, cwd, operation, reason } => {
+                    ui.label(egui::RichText::new(tool).strong());
+                    if !reason.is_empty() { ui.label(reason); }
+                    if !cwd.is_empty() { ui.label(cwd); }
+                    if operation.is_empty() {
+                        ui.label("回客户端查看完整操作");
+                    } else {
+                        ui.add(egui::Label::new(operation).wrap());
+                    }
+                }
+                Interaction::Question { questions } => {
+                    if notice_ui.answers.is_empty() {
+                        notice_ui.answers = questions.iter().map(|q| Answer { id: q.id.clone(), ..Answer::default() }).collect();
+                    }
+                    for (index, (q, answer)) in questions.iter().zip(&mut notice_ui.answers).enumerate() {
+                        if index > 0 { ui.separator(); }
+                        ui.label(egui::RichText::new(&q.prompt).strong());
+                        if !q.detail.is_empty() { ui.label(&q.detail); }
+                        for option in &q.options {
+                            let selected = answer.selected.contains(&option.label);
+                            let row = ui.selectable_label(selected, &option.label).on_hover_text(&option.description);
+                            if row.clicked() {
+                                if selected {
+                                    answer.selected.retain(|value| value != &option.label);
+                                } else {
+                                    if !q.multiple {
+                                        answer.selected.clear();
+                                        answer.custom.clear();
+                                    }
+                                    answer.selected.push(option.label.clone());
+                                }
+                            }
+                        }
+                        let edit = ui.add(egui::TextEdit::singleline(&mut answer.custom).id_salt((&notice.source, &notice.id, &q.id))
+                            .hint_text("自填答案").char_limit(1000));
+                        if edit.clicked() || edit.gained_focus() { cmds.push(Cmd::Focus); }
+                        if edit.changed() && !q.multiple && !answer.custom.trim().is_empty() {
+                            answer.selected.clear();
+                        }
+                    }
+                }
+            });
+        });
+        if notice_ui.submitted {
+            c.centered_text(22.0, 181.0, "等待接入端接收", size::SMALL, W::Regular, theme::GRAY, H::Left);
+            return;
+        }
+        let decision = if button(c, 20.0, 164.0, 90.0, "交回客户端", "plugin-notice-return") {
+            Some(Decision::ReturnToClient)
+        } else {
+            match offer {
+                Interaction::Approval { .. } => {
+                    if button(c, 222.0, 164.0, 76.0, "拒绝", "plugin-notice-deny") {
+                        Some(Decision::Deny)
+                    } else if offer.accepts(&Decision::AllowOnce)
+                        && button(c, 305.0, 164.0, 90.0, "同意本次", "plugin-notice-allow") {
+                        Some(Decision::AllowOnce)
+                    } else {
+                        None
+                    }
+                }
+                Interaction::Question { .. } => {
+                    let decision = Decision::Answer { answers: notice_ui.answers.clone() };
+                    (offer.accepts(&decision) && button(c, 305.0, 164.0, 90.0, "发送答案", "plugin-notice-answer")).then_some(decision)
+                }
+            }
+        };
+        if let Some(decision) = decision {
+            let (source, id) = (notice.source.clone(), notice.id.clone());
+            self.plugin_notice_ui.submitted = self.submit_plugin_notice_decision(&source, &id, decision);
+            if !self.plugin_notice_ui.submitted {
+                self.messenger_unavailable("请求已失效，请回到会话");
+            }
         }
     }
 }
@@ -349,19 +465,20 @@ fn hide_content(notice: &mut Completion) {
     }
     notice.markdown.clear();
     notice.action_label = None;
+    notice.interaction = None;
 }
 
 fn notice_title(notice: &Completion, status: bool) -> &str {
     match notice.title.as_deref() {
         Some(title) if !title.is_empty() => title,
-        _ if status => "当前状态",
-        Some(_) => "收到新通知",
-        None => "本轮已结束",
+        _ if status => crate::tr!("当前状态", "Current status"),
+        Some(_) => crate::tr!("收到新通知", "New notification"),
+        None => crate::tr!("本轮已结束", "Run finished"),
     }
 }
 
 fn action_label(notice: &Completion, status: bool) -> &str {
-    notice.action_label.as_deref().unwrap_or(if status { "执行操作" } else if notice.title.is_some() { "打开" } else { "回会话" })
+    notice.action_label.as_deref().unwrap_or(if status { crate::tr!("执行操作", "Run action") } else if notice.title.is_some() { crate::tr!("打开", "Open") } else { crate::tr!("回会话", "Go to chat") })
 }
 
 fn button(c: &Card, x: f32, y: f32, width: f32, text: &str, id: impl std::hash::Hash) -> bool {
@@ -383,7 +500,7 @@ fn draw_markdown(ui: &mut egui::Ui, text: &str) {
     let mut code = false;
     for (index, line) in text.lines().enumerate() {
         if index == 128 {
-            ui.label("其余内容已省略");
+            ui.label(crate::tr!("其余内容已省略", "Remaining content omitted"));
             break;
         }
         let line = line.trim_end();
@@ -424,6 +541,7 @@ mod tests {
             markdown: "# 私有回复".into(),
             title: None,
             action_label: None,
+            interaction: None,
         }
     }
 

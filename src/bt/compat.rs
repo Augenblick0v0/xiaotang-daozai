@@ -12,6 +12,8 @@ const BUILTIN: &[u8] = include_bytes!("../../assets/builtin-usb-receivers.json")
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum BatteryProtocol {
     CompX,
+    CompXKeyboard,
+    InphicIn10,
     LogitechHidpp20,
     EndgameXm2we,
     HyperXCloudIiCore,
@@ -23,6 +25,7 @@ pub(super) enum BatteryProtocol {
     Vaxee4k,
     MchoseM7Ultra,
     MchoseA5ProMax,
+    Haute4ds,
 }
 
 #[derive(Deserialize)]
@@ -123,6 +126,8 @@ impl ReceiverTable {
             }
             let battery_protocol = match receiver.battery_protocol.as_deref() {
                 Some("compx") => Some(BatteryProtocol::CompX),
+                Some("compx-keyboard") => Some(BatteryProtocol::CompXKeyboard),
+                Some("inphic-in10") => Some(BatteryProtocol::InphicIn10),
                 Some("logitech-hidpp-2") => Some(BatteryProtocol::LogitechHidpp20),
                 Some("endgame-xm2we") => Some(BatteryProtocol::EndgameXm2we),
                 Some("hyperx-cloud-ii-core") => Some(BatteryProtocol::HyperXCloudIiCore),
@@ -194,7 +199,7 @@ fn valid_text(text: &str, max: usize) -> bool {
         && !text.chars().any(char::is_control)
 }
 
-/// 供 USB 枚举线程读取当前启用的插件数据。安装状态由集市保存。
+/// 供无线设备采集线程读取当前启用的插件数据。安装状态由集市保存。
 #[derive(Clone, Default)]
 pub struct Store(
     Arc<Mutex<Option<Arc<Package>>>>,
@@ -211,6 +216,11 @@ impl Store {
     #[cfg(windows)]
     pub(super) fn component(&self) -> Option<&super::halo_component::Component> {
         self.1.as_ref()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn airpods_enabled(&self) -> bool {
+        self.package().is_some() && self.component().is_some_and(|component| component.status().enabled)
     }
 
     #[cfg(any(test, all(windows, feature = "sdk-js")))]
@@ -317,6 +327,8 @@ mod tests {
         assert_eq!(package.battery_protocol("VID_3554&PID_F58A&MI_00"), None);
 
         for (name, protocol) in [
+            ("compx-keyboard", BatteryProtocol::CompXKeyboard),
+            ("inphic-in10", BatteryProtocol::InphicIn10),
             ("endgame-xm2we", BatteryProtocol::EndgameXm2we),
             ("hyperx-cloud-ii-core", BatteryProtocol::HyperXCloudIiCore),
             ("hyperx-cloud-iii-s", BatteryProtocol::HyperXCloudIiiS),

@@ -3,7 +3,10 @@ use std::{
     mem::{self, size_of, size_of_val},
     num::NonZeroU32,
     ptr, slice,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -26,6 +29,19 @@ use crate::{
 
 // this has to match Naga's HLSL backend, and also needs to be null-terminated
 const NAGA_LOCATION_SEMANTIC: &[u8] = b"LOC\0";
+
+const UPLOAD_ALIGNMENT: u64 = Direct3D12::D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64;
+const MAX_UPLOAD_CAPACITY: u64 = 4 * UPLOAD_ALIGNMENT;
+static UPLOAD_CREATED: AtomicU64 = AtomicU64::new(0);
+static UPLOAD_REUSED: AtomicU64 = AtomicU64::new(0);
+
+/// 返回当前进程 DX12 内部上传缓冲的累计新建和复用次数。
+pub fn upload_buffer_stats() -> (u64, u64) {
+    (
+        UPLOAD_CREATED.load(Ordering::Relaxed),
+        UPLOAD_REUSED.load(Ordering::Relaxed),
+    )
+}
 
 impl super::Device {
     pub(super) fn new(
@@ -199,6 +215,10 @@ impl super::Device {
             mem_allocator,
             dxc_container,
             counters: Default::default(),
+            upload_buffers: Default::default(),
+            // 允许在有问题的机器上用同一个程序做对照。
+            reuse_upload_buffers: std::env::var_os("DAOZAI_DX12_UPLOAD_REUSE").as_deref()
+                != Some(ffi::OsStr::new("0")),
         })
     }
 
@@ -392,7 +412,19 @@ impl super::Device {
             resource,
             size,
             allocation: None,
+            upload_capacity: 0,
         }
+    }
+
+    pub(super) fn release_buffer(&self, mut buffer: super::Buffer) {
+        // Always Some except on Intel Xe: https://github.com/gfx-rs/wgpu/issues/3552
+        if let Some(alloc) = buffer.allocation.take() {
+            // Resource should be dropped before free suballocation
+            drop(buffer);
+
+            super::suballocation::free_buffer_allocation(self, alloc, &self.mem_allocator);
+        }
+        self.counters.buffers.sub(1);
     }
 }
 
@@ -409,10 +441,27 @@ impl crate::Device for super::Device {
             size = ((size - 1) | align_mask) + 1;
         }
 
+        let internal_upload = desc.memory_flags == crate::MemoryFlags::TRANSIENT
+            && desc.usage == (crate::BufferUses::MAP_WRITE | crate::BufferUses::COPY_SRC);
+        let mut upload_capacity = 0;
+        if internal_upload && self.reuse_upload_buffers && size <= MAX_UPLOAD_CAPACITY {
+            upload_capacity = size.max(UPLOAD_ALIGNMENT).next_power_of_two();
+            let mut pool = self.upload_buffers.lock();
+            if let Some(index) = pool
+                .iter()
+                .position(|buf| buf.upload_capacity == upload_capacity)
+            {
+                let mut buffer = pool.swap_remove(index);
+                buffer.size = size;
+                UPLOAD_REUSED.fetch_add(1, Ordering::Relaxed);
+                return Ok(buffer);
+            }
+        }
+
         let raw_desc = Direct3D12::D3D12_RESOURCE_DESC {
             Dimension: Direct3D12::D3D12_RESOURCE_DIMENSION_BUFFER,
             Alignment: 0,
-            Width: size,
+            Width: size.max(upload_capacity),
             Height: 1,
             DepthOrArraySize: 1,
             MipLevels: 1,
@@ -435,23 +484,38 @@ impl crate::Device for super::Device {
 
         self.counters.buffers.add(1);
 
+        if internal_upload {
+            UPLOAD_CREATED.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(super::Buffer {
             resource,
             size,
             allocation,
+            upload_capacity,
         })
     }
 
-    unsafe fn destroy_buffer(&self, mut buffer: super::Buffer) {
-        // Always Some except on Intel Xe: https://github.com/gfx-rs/wgpu/issues/3552
-        if let Some(alloc) = buffer.allocation.take() {
-            // Resource should be dropped before free suballocation
-            drop(buffer);
-
-            super::suballocation::free_buffer_allocation(self, alloc, &self.mem_allocator);
+    unsafe fn destroy_buffer(&self, buffer: super::Buffer) {
+        if buffer.upload_capacity != 0 {
+            // 调用方已解除映射并等待 GPU 完成。D3D12 缓冲区在执行完成后恢复 COMMON 状态。
+            // 分别保留 4 个 64 KiB、2 个 128 KiB、2 个 256 KiB 缓冲，空闲总量最多 1 MiB。
+            let limit = if buffer.upload_capacity == UPLOAD_ALIGNMENT {
+                4
+            } else {
+                2
+            };
+            let mut pool = self.upload_buffers.lock();
+            if pool
+                .iter()
+                .filter(|buf| buf.upload_capacity == buffer.upload_capacity)
+                .count()
+                < limit
+            {
+                pool.push(buffer);
+                return;
+            }
         }
-
-        self.counters.buffers.sub(1);
+        self.release_buffer(buffer);
     }
 
     unsafe fn add_raw_buffer(&self, _buffer: &super::Buffer) {

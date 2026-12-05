@@ -90,7 +90,7 @@ class ScopedDevice:
         self.path = None
         self.scope = None
 
-    def open_path(self, path):
+    def open_path(self, path, *, read_only=False):
         clean = path.decode("utf-8") if isinstance(path, bytes) else path
         if not isinstance(clean, str):
             raise OSError("无效的 HID 路径")
@@ -100,7 +100,10 @@ class ScopedDevice:
         if (scope is None or (local is not None and scope is not local)
                 or self.gate.windows.parent_for(clean) != scope.root.identity):
             raise OSError("HID 路径不在当前接收器范围")
-        self.device.open_path(path)
+        if read_only:
+            self.device.open_path(path, read_only=True)
+        else:
+            self.device.open_path(path)
         self.path, self.scope = clean, scope
 
     def close(self):
@@ -315,7 +318,8 @@ class Engine:
                      and (not st.approx or coarse) else None)
             charging = st.charging if st.charging_known and type(st.charging) is bool else None
             current_state = level, charging, coarse
-            if st.key in fresh and at is not None and (level is not None or charging is not None):
+            identity_confirmed = st.ui_params.get("daozai_identity_confirmed") is True
+            if st.key in fresh and at is not None and (level is not None or charging is not None or identity_confirmed):
                 measurement = at, current_state
             else:
                 measurement = previous

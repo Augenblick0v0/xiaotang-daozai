@@ -7,7 +7,7 @@
 use crate::{
     app::{App, PERFORMANCE_PAGE},
     paint::{alpha, mix, Card, H},
-    performance::{BarStyle, Metric, Process, Reading, View},
+    performance::{BarStyle, CustomColumn, Metric, Process, Reading, View},
     theme::W,
 };
 use eframe::egui::{self, Color32, Pos2};
@@ -174,7 +174,7 @@ fn memory_parts(r: &Reading) -> ([(&'static str, u64, Color32); 3], u64) {
         }
     };
     // 缓存属于「可用」：颜色压暗一半，在条上和真正被占用的程序、内核明显区分开。
-    ([("程序", used - kernel, RAM), ("内核", kernel, KERNEL), ("缓存", cache, mix(mix(RAM, NET, 0.75), SURFACE, 0.5))], free)
+    ([(crate::tr!("程序", "Apps"), used - kernel, RAM), (crate::tr!("内核", "Kernel"), kernel, KERNEL), (crate::tr!("缓存", "Cache"), cache, mix(mix(RAM, NET, 0.75), SURFACE, 0.5))], free)
 }
 fn share(value: Option<(u64, u64)>) -> Option<f32> {
     value.filter(|&(_, total)| total > 0).map(|(used, total)| used as f32 / total as f32)
@@ -185,6 +185,9 @@ fn temperature_color(value: Option<f32>) -> Color32 {
         Some(t) if t >= 75. => RAM,
         _ => INK,
     }
+}
+fn temperature(value: Option<f32>) -> String {
+    value.map_or_else(|| "—".into(), |v| format!("{v:.0} °C"))
 }
 fn metric(r: &Reading, i: usize) -> Option<f32> {
     [r.cpu, r.gpu, r.ram()][i]
@@ -198,6 +201,9 @@ fn sum2(values: [Option<f32>; 2]) -> Option<f32> {
 fn resident_value(m: Metric, r: &Reading) -> String {
     match m {
         Metric::Cpu => percent(r.cpu),
+        Metric::CpuPower => r.cpu_watts.map_or_else(|| "—".into(), |w| format!("{w:.1} W")),
+        Metric::GpuPower => r.gpu_watts.map_or_else(|| "—".into(), |w| format!("{w:.1} W")),
+        Metric::CpuTemp => r.cpu_temp.map_or_else(|| "—".into(), |t| format!("{t:.0}°C")),
         Metric::Gpu => percent(r.gpu),
         Metric::Ram => percent(r.ram()),
         Metric::Vram => r.video_memory.map_or_else(|| "—".into(), |(used, _)| format!("{:.1} GB", used as f64 / GB)),
@@ -208,10 +214,23 @@ fn resident_value(m: Metric, r: &Reading) -> String {
         Metric::Write => speed(r.disk[1]),
     }
 }
+fn resident_metric_label(m: Metric, r: &Reading) -> &'static str {
+    use crate::performance::GpuPowerKind::*;
+    if m == Metric::GpuPower {
+        return match r.gpu_power_kind {
+            Some(Board) => crate::tr!("GPU 整卡", "GPU board"),
+            Some(Package) => crate::tr!("GPU 封装", "GPU pkg"),
+            Some(Core) => crate::tr!("GPU 核心", "GPU core"),
+            None => m.label(),
+        };
+    }
+    m.label()
+}
+
 fn metric_color(m: Metric) -> Color32 {
     match m {
-        Metric::Cpu => CPU_COLOR,
-        Metric::Gpu | Metric::Vram | Metric::GpuTemp => GPU,
+        Metric::Cpu | Metric::CpuTemp | Metric::CpuPower => CPU_COLOR,
+        Metric::Gpu | Metric::Vram | Metric::GpuTemp | Metric::GpuPower => GPU,
         Metric::Ram => RAM,
         Metric::Download => NET,
         Metric::Upload => secondary(NET),
@@ -220,12 +239,9 @@ fn metric_color(m: Metric) -> Color32 {
     }
 }
 
-fn paint_rate_column(c: &Card, left: f32, rates: [Option<Metric>; 2], r: &Reading, divider: bool) {
-    if divider {
-        c.seg((left - 4., 8.), (left - 4., 22.), 1., GRID);
-    }
+fn paint_rate_column(c: &Card, left: f32, rates: [Metric; 2], r: &Reading) {
+    c.seg((left - 4., 8.), (left - 4., 22.), 1., GRID);
     for (i, m) in rates.into_iter().enumerate() {
-        let Some(m) = m else { continue };
         let y = 9.5 + i as f32 * 11.5;
         c.centered_text(left, y, m.rate_label().unwrap(), 8.5, W::Bold, metric_color(m), H::Left);
         c.centered_text(left + 60., y, &resident_value(m, r), 9.5, W::Bold, INK, H::Right);
@@ -534,9 +550,15 @@ fn neon(c: &Card, pts: &[(f32, f32)], width: f32, color: Color32) {
 }
 
 impl App {
-    pub(crate) fn performance_on_bar(&self) -> bool {
+    pub(crate) fn performance_bar_enabled(&self) -> bool {
         self.module_on(PERFORMANCE_PAGE) && self.settings.show_performance && !self.effective_minimal()
-            && (self.settings.performance_bar != BarStyle::Custom || self.settings.performance_metrics != 0)
+    }
+    pub(crate) fn live_performance_metrics(&self) -> u16 {
+        self.performance.latest.available_resident_metrics(self.settings.performance_visible_metrics())
+    }
+    pub(crate) fn performance_on_bar(&self) -> bool {
+        self.performance_bar_enabled()
+            && (self.settings.performance_bar != BarStyle::Custom || self.live_performance_metrics() != 0)
     }
     /// 岛内当前显示的页面：先看岛内的临时选择，没有就用设置里的。
     fn performance_view(&self) -> View {
@@ -712,43 +734,44 @@ impl App {
     // ---------- 常驻：顶部岛 ----------
 
     pub(crate) fn paint_performance_bar(&self, c: &Card, x: f32) {
-        self.paint_performance_style(c, x, self.settings.performance_bar);
+        self.paint_performance_style(c, x, self.settings.performance_bar, &self.settings.performance_metric_order);
     }
-    fn paint_performance_style(&self, c: &Card, x: f32, style: BarStyle) {
+    fn paint_performance_style(&self, c: &Card, x: f32, style: BarStyle, order: &[Metric]) {
         let r = &self.performance.latest;
         match style {
             BarStyle::Custom => {
-                let mask = self.settings.performance_metrics;
-                let stacked = mask.count_ones() > 3;
-                let start = x - BarStyle::Custom.width(mask) / 2.;
-                let mut left = start;
-                for (first, second, width) in BarStyle::value_columns(mask) {
-                    if stacked {
-                        // 两行一列；单数时最后一列只占上一行，字号与其它列一致。
-                        for (m, y) in std::iter::once((first, 9.5)).chain(second.map(|m| (m, 21.))) {
-                            c.centered_text(left + 2., y, m.label(), 8., W::Semibold, metric_color(m), H::Left);
-                            c.centered_text(left + width - 4., y, &resident_value(m, r), 9., W::Bold, INK, H::Right);
+                let mask = if c.live { self.live_performance_metrics() } else { self.settings.performance_visible_metrics() };
+                let mut left = x - style.width(mask, order) / 2.;
+                for column in BarStyle::custom_columns(mask, order) {
+                    let width = column.width();
+                    let CustomColumn(first, second) = column;
+                    if let Some(second) = second {
+                        for (m, y) in [(first, 9.5), (second, 21.)] {
+                            let label = m.rate_label().unwrap_or_else(|| resident_metric_label(m, r));
+                            let value = resident_value(m, r);
+                            let value_width = width - 9. - c.text_w(label, 8., W::Semibold);
+                            let size = 9. * (value_width / c.text_w(&value, 9., W::Bold)).min(1.);
+                            c.centered_text(left + 2., y, label, 8., W::Semibold, metric_color(m), H::Left);
+                            c.centered_text(left + width - 4., y, &value, size, W::Bold, INK, H::Right);
                         }
                     } else {
                         let cx = left + width / 2.;
-                        c.centered_text(cx, 8.5, first.label(), 8., W::Semibold, metric_color(first), H::Center);
-                        c.centered_text(cx, 20.5, &resident_value(first, r), 12., W::Bold, INK, H::Center);
+                        let value = resident_value(first, r);
+                        let size = 12. * ((width - 8.) / c.text_w(&value, 12., W::Bold)).min(1.);
+                        c.centered_text(cx, 8.5, resident_metric_label(first, r), 8., W::Semibold, metric_color(first), H::Center);
+                        c.centered_text(cx, 20.5, &value, size, W::Bold, INK, H::Center);
                     }
                     left += width;
-                }
-                for rates in BarStyle::rate_columns(mask) {
-                    paint_rate_column(c, left + 3., rates, r, left > start);
-                    left += BarStyle::RATE_WIDTH;
                 }
             }
             BarStyle::Gauges | BarStyle::Dashboard => {
                 let dashboard = style == BarStyle::Dashboard;
-                let left_edge = x - style.width(self.settings.performance_metrics) / 2.;
+                let left_edge = x - style.width(self.settings.performance_visible_metrics(), order) / 2.;
                 if dashboard {
                     self.plot(c, |s| s.cpu, [left_edge, 8., 26., 14.], 16., 100., CPU_COLOR, 1.4, 0.35, false, false);
                     for (j, rates) in Metric::RATE_PAIRS.into_iter().enumerate() {
                         let left = left_edge + 178. + j as f32 * BarStyle::RATE_WIDTH;
-                        paint_rate_column(c, left, rates.map(Some), r, true);
+                        paint_rate_column(c, left, rates, r);
                     }
                 }
                 for i in 0..3 {
@@ -760,7 +783,7 @@ impl App {
                 }
             }
             BarStyle::Cores => {
-                let left = x - BarStyle::Cores.width(0) / 2.;
+                let left = x - BarStyle::Cores.width(0, &[]) / 2.;
                 c.centered_text(left + 2., 8.5, "CPU", 8., W::Semibold, CPU_COLOR, H::Left);
                 c.centered_text(left + 2., 20.5, &percent(r.cpu), 12., W::Bold, INK, H::Left);
                 self.core_bars(c, [left + 40., 6., 64., 18.], 16, None);
@@ -774,18 +797,18 @@ impl App {
                 }
             }
             BarStyle::Network => {
-                for (i, (arrow, col)) in [("↓", NET), ("↑", secondary(NET))].into_iter().enumerate() {
+                for (i, metric) in Metric::RATE_PAIRS[0].into_iter().enumerate() {
                     let cy = 9.5 + i as f32 * 11.5;
-                    c.centered_text(x - 40., cy, arrow, 11., W::Bold, col, H::Left);
-                    c.centered_text(x + 40., cy, &speed(r.network[i]), 10.5, W::Bold, INK, H::Right);
+                    c.centered_text(x - 40., cy, metric.rate_label().unwrap(), 11., W::Bold, metric_color(metric), H::Left);
+                    c.centered_text(x + 40., cy, &resident_value(metric, r), 10.5, W::Bold, INK, H::Right);
                 }
             }
         }
     }
     pub(crate) fn performance_bar(&mut self, c: &Card, x: f32) {
         self.paint_performance_bar(c, x);
-        let width = self.settings.performance_bar.width(self.settings.performance_metrics);
-        if crate::quota_ui::bar_tooltip(c.hit(x - width / 2., 0., width, 30., "performance-open"), "打开系统性能".into())
+        let width = self.settings.performance_bar.width(self.live_performance_metrics(), &self.settings.performance_metric_order);
+        if crate::quota_ui::bar_tooltip(c.hit(x - width / 2., 0., width, 30., "performance-open"), crate::tr!("打开系统性能", "Open Performance").into())
             .clicked()
         {
             // 点常驻指标是重新打开：从设置里的起始页开始。
@@ -808,9 +831,8 @@ impl App {
             c.centered_text(x, cy + 14., &percent(value), 9., W::Bold, INK, H::Center);
         };
         // 两行读数：左边彩色标签，右边白色数值，数值放不下时缩小字号。
-        let pair = |c: &Card, cy: f32, rates: [Option<Metric>; 2]| {
+        let pair = |c: &Card, cy: f32, rates: [Metric; 2]| {
             for (i, m) in rates.into_iter().enumerate() {
-                let Some(m) = m else { continue };
                 let row = cy + i as f32 * 11.;
                 let value = resident_value(m, &r).replace("B/s", "").replace(' ', "");
                 let size = 8.5 * (22. / c.text_w(&value, 8.5, W::Bold)).min(1.);
@@ -824,17 +846,17 @@ impl App {
         };
         match self.settings.performance_bar {
             BarStyle::Custom => {
-                let mask = self.settings.performance_metrics;
+                let mask = self.live_performance_metrics();
                 let mut top = top;
-                for m in Metric::ALL.into_iter().filter(|m| mask & m.bit() != 0 && m.rate_label().is_none()) {
-                    let value = resident_value(m, &r).replace(' ', "");
-                    let size = 10. * (30. / c.text_w(&value, 10., W::Bold)).min(1.);
-                    c.centered_text(x, top + 6., m.label(), 7.5, W::Semibold, metric_color(m), H::Center);
-                    c.centered_text(x, top + 16., &value, size, W::Bold, INK, H::Center);
-                    top += 23.;
-                }
-                for rates in BarStyle::rate_columns(mask) {
-                    pair(c, top + 6., rates);
+                for CustomColumn(first, second) in BarStyle::custom_side_rows(mask, &self.settings.performance_metric_order) {
+                    if let Some(second) = second {
+                        pair(c, top + 6., [first, second]);
+                    } else {
+                        let value = resident_value(first, &r).replace(' ', "");
+                        let size = 10. * (30. / c.text_w(&value, 10., W::Bold)).min(1.);
+                        c.centered_text(x, top + 6., resident_metric_label(first, &r), 7.5, W::Semibold, metric_color(first), H::Center);
+                        c.centered_text(x, top + 16., &value, size, W::Bold, INK, H::Center);
+                    }
                     top += 23.;
                 }
             }
@@ -850,8 +872,8 @@ impl App {
                     ring(c, top + 31. + i as f32 * 30., i);
                 }
                 c.seg((x - 12., top + 112.), (x + 12., top + 112.), 1., GRID);
-                pair(c, top + 120., Metric::RATE_PAIRS[0].map(Some));
-                pair(c, top + 145., Metric::RATE_PAIRS[1].map(Some));
+                pair(c, top + 120., Metric::RATE_PAIRS[0]);
+                pair(c, top + 145., Metric::RATE_PAIRS[1]);
             }
             BarStyle::Cores => {
                 cpu_label(c, top);
@@ -864,9 +886,9 @@ impl App {
                     c.circle(p.0, p.1, 1.8, CPU_COLOR);
                 }
             }
-            BarStyle::Network => pair(c, top + 11., Metric::RATE_PAIRS[0].map(Some)),
+            BarStyle::Network => pair(c, top + 11., Metric::RATE_PAIRS[0]),
         }
-        if crate::quota_ui::bar_tooltip(c.hit(x - 16., y - height / 2., 32., height, "side-performance"), "打开系统性能".into())
+        if crate::quota_ui::bar_tooltip(c.hit(x - 16., y - height / 2., 32., height, "side-performance"), crate::tr!("打开系统性能", "Open Performance").into())
             .clicked()
         {
             // 点常驻指标是重新打开：从设置里的起始页开始。
@@ -918,9 +940,18 @@ impl App {
     fn performance_overview(&mut self, c: &Card, r: &Reading, t: f64) {
         let ctx = c.ui.ctx().clone();
         // ---- CPU、显卡、内存：大数字 + 读数柱 + 一分钟曲线，底部一条各自的「构成」 ----
+        let monitor_temperature = self.settings.performance_temperature;
+        let cpu_temp = r.cpu_temp.filter(|_| monitor_temperature);
+        let gpu_temp = r.gpu_temp.filter(|_| monitor_temperature);
+        let cpu_sub = match (cpu_temp, r.cpu_mhz) {
+            (Some(temp), Some(mhz)) => format!("{temp:.0}°C · {:.1} GHz", mhz / 1000.),
+            (Some(temp), None) => temperature(Some(temp)),
+            (None, Some(mhz)) => format!("{:.2} GHz", mhz / 1000.),
+            (None, None) => String::new(),
+        };
         let subs = [
-            r.cpu_mhz.map(|m| format!("{:.2} GHz", m / 1000.)).unwrap_or_default(),
-            r.gpu_temp.map(|v| format!("{v:.0} °C")).unwrap_or_else(|| r.gpu_name.replace("(R)", "").replace("Intel ", "").replace("NVIDIA ", "").replace("AMD ", "")),
+            cpu_sub,
+            gpu_temp.map(|v| format!("{v:.0} °C")).unwrap_or_else(|| r.gpu_name.replace("(R)", "").replace("Intel ", "").replace("NVIDIA ", "").replace("AMD ", "")),
             capacity(r.memory),
         ];
         let (parts, _) = memory_parts(r);
@@ -929,9 +960,9 @@ impl App {
         let integrated = r.shared_memory.is_some() && r.video_memory.is_none_or(|(_, total)| total < 512 * 1048576);
         let vram = if integrated { r.shared_memory } else { r.video_memory };
         let rows = [
-            ("逻辑处理器", if r.cores.is_empty() { "—".to_string() } else { r.cores.len().to_string() }),
-            (if integrated { "共享显存" } else { "专用显存" }, capacity(vram)),
-            ("可用", r.memory.map_or_else(|| "—".into(), |_| bytes(total.saturating_sub(used)))),
+            (crate::tr!("逻辑处理器", "Logical CPUs"), if r.cores.is_empty() { "—".to_string() } else { r.cores.len().to_string() }),
+            (if integrated { crate::tr!("共享显存", "Shared GPU memory") } else { crate::tr!("专用显存", "Dedicated GPU memory") }, capacity(vram)),
+            (crate::tr!("可用", "Available"), r.memory.map_or_else(|| "—".into(), |_| bytes(total.saturating_sub(used)))),
         ];
         for (i, view) in [View::Cpu, View::Gpu, View::Memory].into_iter().enumerate() {
             let [x, y, w, _] = top_card(i);
@@ -941,7 +972,7 @@ impl App {
             c.circle(x + 12., y + 15., 2.4, color);
             c.centered_text(x + 19., y + 15., view.label(), 10., W::Regular, mix(MUTED, INK, hover), H::Left);
             if let Some(p) = self.peak(|s| metric(s, i), 60.) {
-                c.centered_text(x + w - 10., y + 15., &format!("峰值 {p:.0}%"), 8.5, W::Regular, FAINT, H::Right);
+                c.centered_text(x + w - 10., y + 15., &crate::tr!("峰值 {p:.0}%", "Peak {p:.0}%";), 8.5, W::Regular, FAINT, H::Right);
             }
             let shown = value.map(|v| if c.live { ctx.animate_value_with_time(egui::Id::new(("performance-top", i)), v, 0.45) } else { v });
             match shown {
@@ -953,9 +984,10 @@ impl App {
                     c.text(x + 11., y + 54., "—", 26., W::Bold, FAINT, H::Left);
                 }
             }
-            let sub_color = if i == 1 && r.gpu_temp.is_some() { temperature_color(r.gpu_temp) } else { MUTED };
+            let sub_color = temperature_color([cpu_temp, gpu_temp, None][i]);
             let sub_color = if sub_color == INK { MUTED } else { sub_color };
-            c.text(x + 11., y + 69., &c.fit(&subs[i], 9.5, W::Regular, w - 50.), 9.5, W::Regular, sub_color, H::Left);
+            let sub_w = w - if i == 0 { 43. } else { 50. };
+            c.text(x + 11., y + 69., &c.fit(&subs[i], 9.5, W::Regular, sub_w), 9.5, W::Regular, sub_color, H::Left);
             self.plot(c, |s| metric(s, i), [x + 10., y + 74., w - 50., 16.], 60., 100., color, 1.1, 0.22, false, true);
             tank(c, [x + w - 29., y + 25., 19., 65.], shown, color, t, 3 + i as u32 * 131);
             let (label, amount) = &rows[i];
@@ -978,7 +1010,7 @@ impl App {
             let hover = self.overview_card_frame(c, overview_card(view), view, view.key(), color);
             let read = move |s: &Reading| if j == 0 { s.disk } else { s.network };
             let (labels, note, floor) = if j == 0 {
-                (["读", "写"], r.disk_active.map(|a| format!("活动 {a:.0}%")), 1e6)
+                ([crate::tr!("读", "Read"), crate::tr!("写", "Write")], r.disk_active.map(|a| crate::tr!("活动 {a:.0}%", "Active {a:.0}%";)), 1e6)
             } else {
                 (["↓", "↑"], r.link_speed.map(link), 64e3)
             };
@@ -1011,8 +1043,8 @@ impl App {
         let half = (w - 1.) / 2.;
         c.seg((x + half + 0.5, y + 12.), (x + half + 0.5, y + h - 12.), 0.8, GRID);
         let columns: [(&str, View, &[Process], Box<dyn Fn(&Process) -> (f32, String)>); 2] = [
-            ("CPU 最高", View::Cpu, &r.by_cpu, Box::new(|p: &Process| (p.cpu, format!("{:.1}%", p.cpu)))),
-            ("内存最多", View::Memory, &r.by_memory, Box::new(|p: &Process| (p.memory as f32, bytes(p.memory)))),
+            (crate::tr!("CPU 最高", "Top CPU"), View::Cpu, &r.by_cpu, Box::new(|p: &Process| (p.cpu, format!("{:.1}%", p.cpu)))),
+            (crate::tr!("内存最多", "Top memory"), View::Memory, &r.by_memory, Box::new(|p: &Process| (p.memory as f32, bytes(p.memory)))),
         ];
         for (k, (title, view, list, value)) in columns.into_iter().enumerate() {
             let color = view_color(view);
@@ -1021,7 +1053,7 @@ impl App {
             c.circle(left + 2.5, y + 13., 2.4, color);
             c.centered_text(left + 9., y + 13., title, 9., W::Regular, MUTED, H::Left);
             if list.is_empty() {
-                c.text(left, y + 44., "正在统计…", 9.5, W::Regular, FAINT, H::Left);
+                c.text(left, y + 44., crate::tr!("正在统计…", "Collecting data…"), 9.5, W::Regular, FAINT, H::Left);
                 continue;
             }
             let top = value(&list[0]).0.max(0.001);
@@ -1084,7 +1116,7 @@ impl App {
     /// 标题后的返回胶囊：回到总览。
     fn performance_back(&mut self, c: &Card) {
         let [x, y, w, h] = BACK;
-        let response = c.hit(x, y - 3., w, h + 6., "performance-back").on_hover_text("返回总览");
+        let response = c.hit(x, y - 3., w, h + 6., "performance-back").on_hover_text(crate::tr!("返回总览", "Back to overview"));
         let (hover, _) = c.hover_t(&response);
         c.fill(x, y, w, h, h / 2., mix(Color32::from_rgb(30, 30, 33), RAISED, hover));
         let ink = mix(Color32::from_gray(150), INK, hover);
@@ -1149,8 +1181,8 @@ impl App {
         c.centered_text(HERO_X, HERO_Y - 4., big, size, W::Bold, if value.is_some() { INK } else { FAINT }, H::Center);
         c.centered_text(HERO_X, HERO_Y + 15., unit, 9., W::Regular, MUTED, H::Center);
     }
-    /// 左列大环下面的四行读数。
-    fn hero_rows(&self, c: &Card, rows: [(&str, String, Color32); 4]) {
+    /// 左列大环下面的读数。
+    fn hero_rows<'a>(&self, c: &Card, rows: impl IntoIterator<Item = (&'a str, String, Color32)>) {
         for (i, (label, value, ink)) in rows.into_iter().enumerate() {
             let base = 238. + i as f32 * 24.;
             c.text(LEFT, base, label, 9.5, W::Regular, MUTED, H::Left);
@@ -1169,7 +1201,7 @@ impl App {
     /// `scroll` 为 `Some(滚过的行数)` 时整张列表都画出来、裁在 `limit` 行的窗口里，右边一条细滚动条；否则只画前 `limit` 名。
     fn program_rows(&self, c: &Card, y: f32, limit: usize, programs: &[Process], scroll: Option<f32>, color: Color32, value: impl Fn(&Process) -> (f32, String)) {
         if programs.is_empty() {
-            c.text(COL_X, y + 20., "正在统计…", 10., W::Regular, FAINT, H::Left);
+            c.text(COL_X, y + 20., crate::tr!("正在统计…", "Collecting data…"), 10., W::Regular, FAINT, H::Left);
             return;
         }
         let offset = scroll.unwrap_or(0.);
@@ -1219,54 +1251,74 @@ impl App {
             c.circle(x, y, 2.6, mix(color, Color32::WHITE, 0.3));
         }
     }
-    /// 上下镜像图：上半是主读数（下载 / 读取），下半是次读数（上传 / 写入），共用一个刻度。
-    fn mirror(&self, c: &Card, value: impl Fn(&Reading) -> [Option<f32>; 2] + Copy, max: f32, color: Color32, height: f32) {
+    /// 上下镜像图：第一项画在上半，第二项画在下半，两项共用一个刻度。
+    fn mirror(&self, c: &Card, value: impl Fn(&Reading) -> [Option<f32>; 2] + Copy, max: f32, colors: [Color32; 2], height: f32) {
         let half = height / 2.;
         let mid = VIZ_Y + half;
-        self.plot(c, move |s| value(s)[0], [COL_X, VIZ_Y, COL_W, half - 1.], 60., max, color, 1.3, 0.32, false, true);
-        self.plot(c, move |s| value(s)[1], [COL_X, mid + 1., COL_W, half - 1.], 60., max, secondary(color), 1.1, 0.22, true, true);
+        self.plot(c, move |s| value(s)[0], [COL_X, VIZ_Y, COL_W, half - 1.], 60., max, colors[0], 1.3, 0.32, false, true);
+        self.plot(c, move |s| value(s)[1], [COL_X, mid + 1., COL_W, half - 1.], 60., max, colors[1], 1.1, 0.22, true, true);
         c.seg((COL_X, mid), (RIGHT, mid), 1., GRID);
     }
 
     fn performance_cpu(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
-        self.hero(c, "cpu", r.cpu, &percent(r.cpu), "占用", color);
+        self.hero(c, "cpu", r.cpu, &percent(r.cpu), crate::tr!("占用", "Usage"), color);
         let user = r.cpu.zip(r.cpu_kernel).map(|(all, kernel)| (all - kernel).max(0.));
-        self.hero_rows(c, [
-            ("频率", r.cpu_mhz.map_or_else(|| "—".into(), |m| format!("{:.2} GHz", m / 1000.)), INK),
-            ("用户态", percent(user), INK),
-            ("内核态", percent(r.cpu_kernel), INK),
-            ("一分钟峰值", percent(self.peak(|s| s.cpu, 60.)), INK),
-        ]);
-        let user_peak = self.peak(|s| s.cpu, 60.).map(|p| format!("峰值 {p:.0}%")).unwrap_or_default();
-        self.section(c, VIZ_Y - 7., "最近一分钟", &user_peak, FAINT);
+        let temperature_row = self.settings.performance_temperature.then(|| {
+            let label = if r.cpu_package_temp {
+                crate::tr!("封装温度", "Package temperature")
+            } else {
+                crate::tr!("温度", "Temperature")
+            };
+            (label, temperature(r.cpu_temp), temperature_color(r.cpu_temp))
+        });
+        let power_row = (crate::tr!("封装功耗", "Package power"), resident_value(Metric::CpuPower, r), INK);
+        self.hero_rows(c, temperature_row.into_iter().chain(std::iter::once(power_row)).chain([
+            (crate::tr!("频率", "Clock"), r.cpu_mhz.map_or_else(|| "—".into(), |m| format!("{:.2} GHz", m / 1000.)), INK),
+            (crate::tr!("用户态", "User"), percent(user), INK),
+            (crate::tr!("内核态", "Kernel"), percent(r.cpu_kernel), INK),
+        ]));
+
+        let user_peak = self.peak(|s| s.cpu, 60.).map(|p| crate::tr!("峰值 {p:.0}%", "Peak {p:.0}%";)).unwrap_or_default();
+        self.section(c, VIZ_Y - 7., crate::tr!("最近一分钟", "Last minute"), &user_peak, FAINT);
         self.trend(c, |s| s.cpu, 100., color, [COL_X, VIZ_Y, COL_W, 56.]);
         // 逐核只是一条窄窄的参考，不抢主图。
-        let busiest = r.cores.iter().copied().reduce(f32::max).map(|v| format!("最忙的核 {v:.0}%")).unwrap_or_default();
-        let title = if r.cores.is_empty() { "逻辑处理器".to_string() } else { format!("逻辑处理器 · {}", r.cores.len()) };
+        let busiest = r.cores.iter().copied().reduce(f32::max).map(|v| crate::tr!("最忙的核 {v:.0}%", "Busiest core {v:.0}%";)).unwrap_or_default();
+        let title = if r.cores.is_empty() { crate::tr!("逻辑处理器", "Logical CPUs").to_string() } else { crate::tr!("逻辑处理器 · {}", "Logical CPUs · {}"; r.cores.len()) };
         self.section(c, 180., &title, &busiest, FAINT);
         self.core_bars(c, [COL_X, 186., COL_W, 26.], 32, Some(t));
-        self.section(c, LIST_Y, "占用最高的程序", "", FAINT);
+        self.section(c, LIST_Y, crate::tr!("占用最高的程序", "Top apps by CPU"), "", FAINT);
         let offset = self.list_offset(c, View::Cpu, r.by_cpu.len());
         self.program_rows(c, LIST_Y, LIST_ROWS, &r.by_cpu, Some(offset), color, |p| (p.cpu, format!("{:.1}%", p.cpu)));
     }
 
     fn performance_gpu(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
-        self.hero(c, "gpu", r.gpu, &percent(r.gpu), "占用", color);
-        self.hero_rows(c, [
-            ("温度", r.gpu_temp.map_or_else(|| "—".into(), |v| format!("{v:.0} °C")), temperature_color(r.gpu_temp)),
-            ("专用显存", r.video_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
-            ("共享显存", r.shared_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
-            ("一分钟峰值", percent(self.peak(|s| s.gpu, 60.)), INK),
-        ]);
-        let peak = self.peak(|s| s.gpu, 60.).map(|p| format!("峰值 {p:.0}%")).unwrap_or_default();
-        self.section(c, VIZ_Y - 7., "最近一分钟", &peak, FAINT);
+        self.hero(c, "gpu", r.gpu, &percent(r.gpu), crate::tr!("占用", "Usage"), color);
+        let temperature_row = self.settings.performance_temperature
+            .then(|| (crate::tr!("温度", "Temperature"), temperature(r.gpu_temp), temperature_color(r.gpu_temp)));
+        let power_row = r.gpu_watts.map(|w| {
+            use crate::performance::GpuPowerKind::*;
+            let label = match r.gpu_power_kind {
+                Some(Board) => crate::tr!("整卡功耗", "Board power"),
+                Some(Package) => crate::tr!("显卡封装功耗", "GPU package power"),
+                Some(Core) => crate::tr!("图形核心功耗", "Graphics core power"),
+                None => crate::tr!("显卡功耗", "GPU power"),
+            };
+            (label, format!("{w:.1} W"), INK)
+        });
+        self.hero_rows(c, temperature_row.into_iter().chain(power_row).chain([
+            (crate::tr!("专用显存", "Dedicated GPU memory"), r.video_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
+            (crate::tr!("共享显存", "Shared GPU memory"), r.shared_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
+            (crate::tr!("一分钟峰值", "Peak (1 min)"), percent(self.peak(|s| s.gpu, 60.)), INK),
+        ]));
+        let peak = self.peak(|s| s.gpu, 60.).map(|p| crate::tr!("峰值 {p:.0}%", "Peak {p:.0}%";)).unwrap_or_default();
+        self.section(c, VIZ_Y - 7., crate::tr!("最近一分钟", "Last minute"), &peak, FAINT);
         self.trend(c, |s| s.gpu, 100., color, [COL_X, VIZ_Y, COL_W, 56.]);
         // 引擎：3D、视频解码、视频编码、复制……各一行，同类取最忙的那个。
         let bar_x = COL_X + 50.;
-        self.section(c, 180., "引擎", "", FAINT);
+        self.section(c, 180., crate::tr!("引擎", "Engines"), "", FAINT);
         let engines: Vec<_> = r.gpu_engines.iter().take(4).collect();
         if engines.is_empty() {
-            c.text(COL_X, 198., "显卡驱动没有提供引擎信息", 9.5, W::Regular, FAINT, H::Left);
+            c.text(COL_X, 198., crate::tr!("显卡驱动没有提供引擎信息", "Your GPU driver provides no engine data"), 9.5, W::Regular, FAINT, H::Left);
         }
         for (i, (label, load)) in engines.iter().enumerate() {
             let base = 198. + i as f32 * ROW;
@@ -1276,10 +1328,10 @@ impl App {
         }
         // 显存：专用（显卡自带）和共享（借用系统内存，核显主要用它）。
         let top = 198. + engines.len().max(1) as f32 * ROW + 8.;
-        let name = if r.gpu_name.is_empty() { "显卡型号未知" } else { &r.gpu_name };
+        let name = if r.gpu_name.is_empty() { crate::tr!("显卡型号未知", "Unknown GPU model") } else { &r.gpu_name };
         c.text(COL_X, top, &c.fit(name, 9., W::Semibold, COL_W - 40.), 9., W::Semibold, color, H::Left);
-        c.text(RIGHT, top, "显存", 9., W::Regular, FAINT, H::Right);
-        for (i, (label, memory)) in [("专用", r.video_memory), ("共享", r.shared_memory)].into_iter().enumerate() {
+        c.text(RIGHT, top, crate::tr!("显存", "GPU memory"), 9., W::Regular, FAINT, H::Right);
+        for (i, (label, memory)) in [(crate::tr!("专用", "Dedicated"), r.video_memory), (crate::tr!("共享", "Shared"), r.shared_memory)].into_iter().enumerate() {
             let base = top + 20. + i as f32 * ROW;
             c.text(COL_X, base, label, 9.5, W::Regular, MUTED, H::Left);
             glass_bar(c, [bar_x, base - 10., RIGHT - 78. - bar_x, 12.], &[(share(memory).unwrap_or(0.), color)], None, r.gpu.unwrap_or(0.) / 100., t, 5 + i as u32, ["vram", "shared-vram"][i]);
@@ -1288,13 +1340,13 @@ impl App {
     }
 
     fn performance_memory(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
-        self.hero(c, "memory", r.ram(), &percent(r.ram()), "已用", color);
+        self.hero(c, "memory", r.ram(), &percent(r.ram()), crate::tr!("已用", "Used"), color);
         let (used, total) = r.memory.unwrap_or((0, 0));
         self.hero_rows(c, [
-            ("已用", r.memory.map_or_else(|| "—".into(), |_| bytes(used)), INK),
-            ("可用", r.memory.map_or_else(|| "—".into(), |_| bytes(total.saturating_sub(used))), INK),
-            ("缓存", r.memory.map_or_else(|| "—".into(), |_| bytes(memory_parts(r).0[2].1)), INK),
-            ("总量", r.memory.map_or_else(|| "—".into(), |_| bytes(total)), INK),
+            (crate::tr!("已用", "Used"), r.memory.map_or_else(|| "—".into(), |_| bytes(used)), INK),
+            (crate::tr!("可用", "Available"), r.memory.map_or_else(|| "—".into(), |_| bytes(total.saturating_sub(used))), INK),
+            (crate::tr!("缓存", "Cache"), r.memory.map_or_else(|| "—".into(), |_| bytes(memory_parts(r).0[2].1)), INK),
+            (crate::tr!("总量", "Total"), r.memory.map_or_else(|| "—".into(), |_| bytes(total)), INK),
         ]);
         let (parts, free) = memory_parts(r);
         let whole = total.max(1) as f32;
@@ -1343,12 +1395,12 @@ impl App {
         });
         let note = match (hovered, focus) {
             (Some(i), _) => format!("{} {}", programs[i].name, bytes(programs[i].memory)),
-            (None, _) if available_hover => format!("可用 {}", bytes(available)),
+            (None, _) if available_hover => crate::tr!("可用 {}", "{} available"; bytes(available)),
             (None, Some(i)) => format!("{} {}", parts[i].0, bytes(parts[i].1)),
-            (None, None) => format!("可用 {}", bytes(available)),
+            (None, None) => crate::tr!("可用 {}", "{} available"; bytes(available)),
         };
         let focus = if hovered.is_some() { Some(0) } else { focus };
-        self.section(c, VIZ_Y - 7., "内存构成", &note, if focus.is_some() { INK } else { FAINT });
+        self.section(c, VIZ_Y - 7., crate::tr!("内存构成", "Memory breakdown"), &note, if focus.is_some() { INK } else { FAINT });
         let energy = r.ram().unwrap_or(0.) / 100.;
         // 悬停「可用」时条本身不点亮任何一段：可用是余量，只用括号和一圈淡描边圈出来，和点亮某一段区分开。
         let bar_focus = if span.is_some() { Some(usize::MAX) } else if available_hover { None } else { focus };
@@ -1373,7 +1425,7 @@ impl App {
                 c.stroke(a + 0.5, by + 0.5, (bx + bw - a - 1.).max(0.), bh - 1., 2., 1., alpha(cache, 0.4));
             }
         }
-        let rows = parts.iter().copied().chain([("空闲", free, Color32::from_rgb(58, 62, 70))]);
+        let rows = parts.iter().copied().chain([(crate::tr!("空闲", "Free"), free, Color32::from_rgb(58, 62, 70))]);
         for (i, (label, amount, col)) in rows.enumerate() {
             let (x, y) = legend(i);
             let dim = focus.is_some_and(|f| f != i) && !(available_hover && i == 3);
@@ -1381,28 +1433,28 @@ impl App {
             c.text(x + 10., y, label, 9., W::Regular, if dim { FAINT } else { MUTED }, H::Left);
             c.text(x + legend_w - 10., y, &bytes(amount), 9., W::Bold, if dim { FAINT } else { INK }, H::Right);
         }
-        let peak = self.peak(|s| s.ram(), 60.).map(|p| format!("峰值 {p:.0}%")).unwrap_or_default();
-        self.section(c, 182., "最近一分钟", &peak, FAINT);
+        let peak = self.peak(|s| s.ram(), 60.).map(|p| crate::tr!("峰值 {p:.0}%", "Peak {p:.0}%";)).unwrap_or_default();
+        self.section(c, 182., crate::tr!("最近一分钟", "Last minute"), &peak, FAINT);
         self.trend(c, |s| s.ram(), 100., color, [COL_X, 188., COL_W, 28.]);
-        self.section(c, LIST_Y, "占用内存最多的程序", "", FAINT);
+        self.section(c, LIST_Y, crate::tr!("占用内存最多的程序", "Top apps by memory"), "", FAINT);
         self.program_rows(c, LIST_Y, LIST_ROWS, &r.by_memory, Some(offset), color, |p| (p.memory as f32, bytes(p.memory)));
     }
 
     fn performance_disk(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
-        self.hero(c, "disk", r.disk_active, &percent(r.disk_active), "活动时间", color);
+        self.hero(c, "disk", r.disk_active, &percent(r.disk_active), crate::tr!("活动时间", "Active time"), color);
         self.hero_rows(c, [
-            ("读取", speed(r.disk[0]), INK),
-            ("写入", speed(r.disk[1]), INK),
-            ("合计", speed(sum2(r.disk)), INK),
-            ("一分钟峰值", speed(self.peak(|s| sum2(s.disk), 60.)), INK),
+            (crate::tr!("读取", "Read"), speed(r.disk[0]), INK),
+            (crate::tr!("写入", "Write"), speed(r.disk[1]), INK),
+            (crate::tr!("合计", "Total"), speed(sum2(r.disk)), INK),
+            (crate::tr!("一分钟峰值", "Peak (1 min)"), speed(self.peak(|s| sum2(s.disk), 60.)), INK),
         ]);
         let max = self.throughput_scale(|s| s.disk, 1e6);
-        self.section(c, VIZ_Y - 7., "读取 ↑   写入 ↓", &format!("刻度 {}", speed(Some(max))), FAINT);
-        self.mirror(c, |s| s.disk, max, color, 56.);
+        self.section(c, VIZ_Y - 7., crate::tr!("读取 ↑   写入 ↓", "Read ↑   Write ↓"), &crate::tr!("刻度 {}", "Scale {}"; speed(Some(max))), FAINT);
+        self.mirror(c, |s| s.disk, max, [color, secondary(color)], 56.);
         let more = r.volumes.len().saturating_sub(3);
-        self.section(c, 180., "本地分区", &if more > 0 { format!("另有 {more} 个分区") } else { String::new() }, FAINT);
+        self.section(c, 180., crate::tr!("本地分区", "Local volumes"), &if more > 0 { crate::tr!("另有 {more} 个分区", "{more} more volumes";) } else { String::new() }, FAINT);
         if r.volumes.is_empty() {
-            c.text(COL_X, 198., "正在统计…", 10., W::Regular, FAINT, H::Left);
+            c.text(COL_X, 198., crate::tr!("正在统计…", "Collecting data…"), 10., W::Regular, FAINT, H::Left);
         }
         let energy = r.disk_active.unwrap_or(0.) / 100.;
         for (i, volume) in r.volumes.iter().take(3).enumerate() {
@@ -1416,31 +1468,31 @@ impl App {
         // 读写最多的程序：按进程的读写字节数（含文件、管道等全部读写），和任务管理器的「磁盘」列口径不完全一样。
         let list_y = 198. + r.volumes.len().clamp(1, 3) as f32 * ROW + 6.;
         let limit = (((BODY_BOTTOM - 10. - (list_y + 20.)) / ROW).floor() as usize + 1).min(5);
-        self.section(c, list_y, "读写最多的程序", "", FAINT);
+        self.section(c, list_y, crate::tr!("读写最多的程序", "Top apps by disk I/O"), "", FAINT);
         self.program_rows(c, list_y, limit, &r.by_io, None, color, |p| (p.io, speed(Some(p.io))));
     }
 
     fn performance_network(&self, c: &Card, r: &Reading, color: Color32) {
-        // 环是对数刻度的速度表（1 KB/s 到 1 GB/s），平常的几十 KB/s 也看得出起伏；中心直接写下载速度。
-        let dial = r.network[0].map(|rate| (rate.max(1e3) / 1e3).log10() / 6. * 100.);
+        // 环是对数刻度的速度表（1 KB/s 到 1 GB/s），中心显示上传速度。
+        let dial = r.network[1].map(|rate| (rate.max(1e3) / 1e3).log10() / 6. * 100.);
         let busy = r
             .link_speed
             .zip(r.network[0].into_iter().chain(r.network[1]).reduce(f32::max))
             .map(|(link, rate)| (rate * 800. / link as f32).min(100.));
-        let (big, unit) = speed_parts(r.network[0]);
-        self.hero(c, "network", dial, &big, &format!("{unit} 下载"), color);
+        let (big, unit) = speed_parts(r.network[1]);
+        self.hero(c, "network", dial, &big, &crate::tr!("{unit} 上传", "{unit} upload";), secondary(color));
         self.hero_rows(c, [
-            ("上传", speed(r.network[1]), INK),
-            ("链路", r.link_speed.map_or_else(|| "—".into(), link), INK),
-            ("链路占用", percent(busy), INK),
-            ("一分钟峰值", speed(self.peak(|s| s.network[0], 60.)), INK),
+            (crate::tr!("下载", "Download"), speed(r.network[0]), INK),
+            (crate::tr!("链路", "Link"), r.link_speed.map_or_else(|| "—".into(), link), INK),
+            (crate::tr!("链路占用", "Link usage"), percent(busy), INK),
+            (crate::tr!("一分钟峰值", "Peak (1 min)"), speed(self.peak(|s| s.network[1], 60.)), INK),
         ]);
         let max = self.throughput_scale(|s| s.network, 64e3);
-        self.section(c, VIZ_Y - 7., "下载 ↑   上传 ↓", &format!("刻度 {}", speed(Some(max))), FAINT);
-        self.mirror(c, |s| s.network, max, color, VIZ_H);
-        self.section(c, LIST_Y, "网卡启用以来", "", FAINT);
+        self.section(c, VIZ_Y - 7., crate::tr!("上传 ↑   下载 ↓", "Upload ↑   Download ↓"), &crate::tr!("刻度 {}", "Scale {}"; speed(Some(max))), FAINT);
+        self.mirror(c, |s| [s.network[1], s.network[0]], max, [secondary(color), color], VIZ_H);
+        self.section(c, LIST_Y, crate::tr!("网卡启用以来", "Since adapter started"), "", FAINT);
         let both = r.net_total.map(|t| t[0] + t[1]);
-        for (i, (label, amount, tint)) in [("已接收", r.net_total.map(|t| t[0]), color), ("已发送", r.net_total.map(|t| t[1]), secondary(color)), ("合计", both, FAINT)]
+        for (i, (label, amount, tint)) in [(crate::tr!("已发送", "Sent"), r.net_total.map(|t| t[1]), secondary(color)), (crate::tr!("已接收", "Received"), r.net_total.map(|t| t[0]), color), (crate::tr!("合计", "Total"), both, FAINT)]
             .into_iter()
             .enumerate()
         {
@@ -1454,28 +1506,153 @@ impl App {
     // ---------- 设置页 ----------
 
     /// 设置里的样式缩略：一段岛身，里面直接画常驻样式本身，宽的样式整体缩小。
-    fn performance_style_preview(&self, ui: &egui::Ui, style: BarStyle, rect: egui::Rect) {
-        let width = style.width(self.settings.performance_metrics).max(40.);
+    fn performance_style_preview(&self, ui: &egui::Ui, style: BarStyle, rect: egui::Rect, order: &[Metric]) {
+        let mask = self.settings.performance_visible_metrics();
+        let width = style.width(mask, order).max(40.);
         let body_w = width + 18.;
         let scale = (rect.width() / body_w).min(1.);
         let body = egui::Rect::from_center_size(rect.center(), egui::vec2(body_w * scale, 30. * scale));
         ui.painter().rect_filled(body, 15. * scale, Color32::BLACK);
-        if style == BarStyle::Custom && self.settings.performance_metrics == 0 {
+        if style == BarStyle::Custom && mask == 0 {
             ui.painter().circle_stroke(body.center(), 5., egui::Stroke::new(1.4, FAINT));
             return;
         }
         let mut card = Card::new(ui, Pos2::new(body.left(), body.top()), body);
         card.s = scale;
-        self.paint_performance_style(&card.ghost(), body_w / 2., style);
+        self.paint_performance_style(&card.ghost(), body_w / 2., style, order);
+    }
+
+    fn performance_metric_settings(&mut self, ui: &mut egui::Ui) -> Vec<Metric> {
+        const GAP: f32 = 6.;
+        const CHIP_HEIGHT: f32 = 28.;
+        let mut order: Vec<_> = Metric::ordered(&self.settings.performance_metric_order).collect();
+        let width = ui.available_width();
+        let columns = (((width + GAP) / (84. + GAP)) as usize).clamp(1, 5);
+        let rows = order.len().div_ceil(columns);
+        let size = egui::vec2((width + GAP) / columns as f32 - GAP, CHIP_HEIGHT);
+        let stride = size + egui::vec2(GAP, GAP);
+        let (grid, _) = ui.allocate_exact_size(egui::vec2(width, stride.y * rows as f32 - GAP), egui::Sense::hover());
+        let slot = |index: usize| {
+            let offset = egui::vec2((index % columns) as f32 * stride.x, (index / columns) as f32 * stride.y);
+            egui::Rect::from_min_size(grid.min + offset, size)
+        };
+        let ctx = ui.ctx().clone();
+        let released = ctx.drag_stopped_id().filter(|_| ui.input(|i| {
+            i.pointer.button_released(egui::PointerButton::Primary) && !i.key_pressed(egui::Key::Escape)
+        }));
+        let dragged = ctx.dragged_id().filter(|_| ui.input(|i| i.pointer.primary_down()));
+        let monitor_temperature = self.settings.performance_temperature;
+        let available = |m: Metric| monitor_temperature || m.bit() & Metric::TEMPERATURE_MASK == 0;
+        let source = order.iter().position(|&m| available(m) && Some(metric_chip_id(m)) == dragged.or(released));
+        let mut floating = None;
+        if let (Some(from), Some(pointer)) = (source.filter(|_| ui.is_enabled()), ctx.pointer_interact_pos()) {
+            let metric = order[from];
+            if grid.expand(GAP / 2.).intersect(ui.clip_rect()).contains(pointer) {
+                let delta = pointer - grid.min + egui::vec2(GAP / 2., GAP / 2.);
+                let col = ((delta.x / stride.x) as usize).min(columns - 1);
+                let to = ((delta.y / stride.y) as usize * columns + col).min(order.len() - 1);
+                order.remove(from);
+                order.insert(to, metric);
+                if released.is_some() && from != to {
+                    self.settings.performance_metric_order.clone_from(&order);
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            }
+            if dragged.is_some() {
+                let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                floating = Some((metric, slot(from).translate(pointer - origin)));
+            }
+        }
+        let drag_edge = crate::settings_theme::color(&ctx, Color32::from_rgb(92, 160, 240), Color32::from_rgb(62, 132, 230));
+        let mut unavailable = ui.painter().clone();
+        unavailable.multiply_opacity(0.48);
+        for (index, &metric) in order.iter().enumerate() {
+            let rect = slot(index);
+            let enabled = available(metric);
+            let response = if enabled {
+                ui.interact(rect, metric_chip_id(metric), egui::Sense::click_and_drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+            } else {
+                ui.interact(rect, metric_chip_id(metric), egui::Sense::hover()).on_hover_text(crate::tr!("先开启温度监测", "Enable temperature monitoring first"))
+            };
+            if response.clicked() {
+                self.settings.performance_metrics ^= metric.bit();
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+            let on = self.settings.performance_metrics & metric.bit() != 0;
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled() && enabled, on, metric.label()));
+            if let Some((_, ghost)) = floating.filter(|(m, _)| *m == metric) {
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                ui.painter().rect_filled(rect, 14., alpha(drag_edge, 0.16));
+                ui.painter().rect_stroke(rect, 14., egui::Stroke::new(1.5, drag_edge), egui::StrokeKind::Inside);
+                let layer = egui::LayerId::new(egui::Order::Tooltip, metric_chip_id(metric));
+                let painter = ctx.layer_painter(layer);
+                paint_metric_chip(&painter, ui.visuals().dark_mode, ghost, metric, on, true);
+                painter.rect_stroke(ghost, 14., egui::Stroke::new(1.5, drag_edge), egui::StrokeKind::Inside);
+            } else {
+                let painter = if enabled { ui.painter() } else { &unavailable };
+                paint_metric_chip(painter, ui.visuals().dark_mode, rect, metric, on, enabled && response.hovered());
+            }
+        }
+        let hint = if self.settings.performance_visible_metrics() == 0 {
+            crate::tr!("勾选指标后显示在岛上。", "Select the metrics to show on the island.")
+        } else {
+            crate::tr!("拖动调整顺序，预览显示已勾选的指标。", "Drag to reorder. The preview shows the selected metrics.")
+        };
+        let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let reordered = order.as_slice() != Metric::ALL.as_slice();
+            if ui.add_enabled(reordered, egui::Button::new(crate::tr!("恢复默认顺序", "Restore default order")).small()).clicked() {
+                self.settings.performance_metric_order.clear();
+                order.clear();
+                order.extend(Metric::ALL);
+                ctx.request_repaint();
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                crate::extras::settings_hint(ui, hint);
+            });
+        });
+        order
     }
 
     pub(crate) fn performance_settings(&mut self, ui: &mut egui::Ui) {
         use crate::extras::{setting_row, settings_card, settings_label, settings_segmented};
         use crate::settings_theme::color as theme_color;
         let ctx = ui.ctx().clone();
-        settings_label(ui, "常驻显示");
         settings_card(ui, |ui| {
-            setting_row(ui, "显示在岛上", "点击指标可展开系统性能", &mut self.settings.show_performance);
+            let before = self.settings.performance_temperature;
+            let native_preview = cfg!(windows) && option_env!("DAOZAI_TEST_BUILD").is_some();
+            let hint = if native_preview {
+                crate::tr!("CPU 封装温度可通过 PawnIO 采集，也可读取已运行的 Core Temp。显卡温度取决于驱动支持。", "CPU package temperature is available through PawnIO or a running Core Temp instance. GPU temperature depends on driver support.")
+            } else {
+                crate::tr!("CPU 温度需要 Core Temp 在后台运行并能显示温度。若这里显示「—」，请先在 Core Temp 里确认能读到温度，单独以管理员身份运行岛仔不会提供读数。显卡温度取决于驱动支持。", "CPU temperature requires Core Temp to be running and showing a reading. If you see a dash, first check the reading in Core Temp. Running Daozai as administrator alone does not provide a reading. GPU temperature depends on driver support.")
+            };
+            setting_row(ui, crate::tr!("温度监测", "Temperature monitoring"), hint, &mut self.settings.performance_temperature);
+            #[cfg(windows)]
+            if native_preview {
+                let sampling = self.performance.latest.native_sensor_active || self.performance.latest.cpu_package_temp;
+                let power_requested = self.settings.performance_metrics & Metric::POWER_MASK != 0;
+                let label = if power_requested {
+                    if sampling { crate::tr!("硬件采集已启动", "Hardware monitor running") }
+                    else { crate::tr!("启动硬件采集", "Start hardware monitoring") }
+                } else if sampling {
+                    crate::tr!("正在读取 PawnIO 封装温度", "Reading package temperature through PawnIO")
+                } else {
+                    crate::tr!("启动 CPU 自采集", "Start native CPU monitoring")
+                };
+                let can_start = (self.settings.performance_temperature || power_requested) && !sampling;
+                if ui.add_enabled(can_start, egui::Button::new(label)).clicked() && !crate::performance::start_cpu_probe() {
+                    self.say(crate::tr!("无法启动 CPU 采集器", "Could not start the CPU sensor reader"));
+                }
+            }
+            if before != self.settings.performance_temperature {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        });
+        settings_label(ui, crate::tr!("常驻显示", "Persistent display"));
+        settings_card(ui, |ui| {
+            setting_row(ui, crate::tr!("显示在岛上", "Show on the island"), crate::tr!("点击指标可展开系统性能", "Click a metric to open Performance"), &mut self.settings.show_performance);
             ui.separator();
             ui.add_enabled_ui(self.settings.show_performance, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.;
@@ -1504,82 +1681,75 @@ impl App {
                     ui.painter().text(rect.left_top() + egui::vec2(12., 15.), egui::Align2::LEFT_CENTER, style.label(), egui::FontId::proportional(13.), ink);
                     ui.painter().text(rect.left_top() + egui::vec2(12., 32.), egui::Align2::LEFT_CENTER, style.summary(), egui::FontId::proportional(11.), weak);
                     let preview = egui::Rect::from_min_max(egui::pos2(rect.left() + 128., rect.top() + 6.), egui::pos2(rect.right() - 10., rect.bottom() - 6.));
-                    if preview.width() > 40. {
-                        self.performance_style_preview(ui, style, preview);
-                    }
                     if response.clicked() && !selected {
                         self.settings.performance_bar = style;
                     }
-                    // 自由搭配的指标开关紧跟在它自己的卡片下面。
-                    if style == BarStyle::Custom && self.settings.performance_bar == BarStyle::Custom {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(6., 6.);
-                            ui.add_space(4.);
-                            for m in Metric::ALL {
-                                let checked = self.settings.performance_metrics & m.bit() != 0;
-                                if metric_chip(ui, m.label(), metric_color(m), checked).clicked() {
-                                    self.settings.performance_metrics ^= m.bit();
-                                }
-                            }
-                        });
-                        ui.add_space(4.);
+                    let order = (style == BarStyle::Custom && self.settings.performance_bar == BarStyle::Custom)
+                        .then(|| self.performance_metric_settings(ui));
+                    if preview.width() > 40. {
+                        self.performance_style_preview(ui, style, preview, order.as_deref().unwrap_or(&self.settings.performance_metric_order));
                     }
                 }
                 let hint = match self.settings.performance_bar {
-                    BarStyle::Custom => {
-                        if self.settings.performance_metrics == 0 { "未选择指标，常驻区已收起。" } else { "仅在岛上显示勾选的指标。" }
-                    }
-                    BarStyle::Gauges => "依次显示 CPU、显卡和内存占用率。",
-                    BarStyle::Cores => "显示处理器占用率，每个逻辑处理器一根柱，按负载升高；核心较多时相邻的合成一根。",
-                    BarStyle::Pulse => "显示 CPU 占用率和最近 16 秒的负载曲线。",
-                    BarStyle::Dashboard => "横向并排显示负载曲线、三项占用率、网速和磁盘读写；侧边停靠时同样的内容竖着排。",
-                    BarStyle::Network => "分别显示物理网卡的下载与上传速度。",
+                    BarStyle::Custom => "",
+                    BarStyle::Gauges => crate::tr!("依次显示 CPU、显卡和内存占用率。", "Shows CPU, GPU, and memory usage."),
+                    BarStyle::Cores => crate::tr!("显示处理器占用率，每个逻辑处理器一根柱，按负载升高；核心较多时相邻的合成一根。", "Shows CPU load by logical processor. Systems with many cores group nearby processors into a bar."),
+                    BarStyle::Pulse => crate::tr!("显示 CPU 占用率和最近 16 秒的负载曲线。", "Shows CPU usage and the last 16 seconds of load."),
+                    BarStyle::Dashboard => crate::tr!("横向并排显示负载曲线、三项占用率、网速和磁盘读写；侧边停靠时同样的内容竖着排。", "Shows load history, usage, network speed, and disk I/O. The side dock stacks the metrics vertically."),
+                    BarStyle::Network => crate::tr!("分别显示物理网卡的上传与下载速度。", "Shows upload and download speeds for the physical network adapter."),
                 };
-                crate::extras::settings_hint(ui, hint);
+                if !hint.is_empty() {
+                    crate::extras::settings_hint(ui, hint);
+                }
             });
         });
-        settings_label(ui, "展开页");
+        settings_label(ui, crate::tr!("展开页", "Expanded page"));
         settings_card(ui, |ui| {
-            settings_segmented(ui, &mut self.settings.performance_view, &View::ALL.map(|v| (v, v.label())), 44.);
-            crate::extras::settings_hint(ui, "展开时先显示的页面。总览里点卡片进入详情，标题旁的返回键回到总览；移开鼠标收起后再展开，仍停在刚才的页面，点常驻指标或切到其它页面后从这里开始。硬件未提供的读数显示为 —。");
-            crate::extras::settings_hint(ui, "程序排行和分区容量只在展开页打开时统计，收起后停止。");
+            let item_width = if crate::locale::is_english() { 56. } else { 44. };
+            settings_segmented(ui, &mut self.settings.performance_view, &View::ALL.map(|v| (v, v.label())), item_width);
+            crate::extras::settings_hint(ui, crate::tr!("展开时先显示的页面。总览里点卡片进入详情，标题旁的返回键回到总览；移开鼠标收起后再展开，仍停在刚才的页面，点常驻指标或切到其它页面后从这里开始。硬件未提供的读数显示为 —。", "Choose the page to open first. Click a card for details and the back button to return to Overview. Reopening after moving the pointer away keeps the last view. Missing hardware readings appear as —."));
+            crate::extras::settings_hint(ui, crate::tr!("程序排行和分区容量只在展开页打开时统计，收起后停止。", "App rankings and volume capacities update while the expanded page is open."));
         });
     }
 }
 
-/// 自由搭配的指标开关：胶囊按钮，选中时染上指标色。
-fn metric_chip(ui: &mut egui::Ui, label: &str, color: Color32, on: bool) -> egui::Response {
+fn metric_chip_id(metric: Metric) -> egui::Id {
+    egui::Id::new(("performance-metric", metric.bit()))
+}
+
+fn paint_metric_chip(painter: &egui::Painter, dark: bool, rect: egui::Rect, metric: Metric, on: bool, hovered: bool) {
     use crate::settings_theme::color as theme_color;
-    let ctx = ui.ctx().clone();
+    let ctx = painter.ctx();
+    let label = metric.label();
+    let color = metric_color(metric);
     let font = egui::FontId::proportional(12.);
-    let text_w = ctx.fonts(|f| f.layout_no_wrap(label.into(), font.clone(), Color32::WHITE).size().x);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(text_w + 30., 26.), egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let dark = ui.visuals().dark_mode;
-    let base = theme_color(&ctx, Color32::from_rgb(29, 29, 32), Color32::from_rgb(242, 244, 247));
+    let base = theme_color(ctx, Color32::from_rgb(29, 29, 32), Color32::from_rgb(242, 244, 247));
     let fill = if on {
         mix(base, color, if dark { 0.22 } else { 0.28 })
-    } else if response.hovered() {
-        theme_color(&ctx, Color32::from_rgb(44, 44, 48), Color32::from_rgb(232, 235, 240))
+    } else if hovered {
+        theme_color(ctx, Color32::from_rgb(44, 44, 48), Color32::from_rgb(232, 235, 240))
     } else {
         base
     };
-    ui.painter().rect_filled(rect, 13., fill);
-    let edge = if on { alpha(color, 0.8) } else { theme_color(&ctx, Color32::from_rgb(58, 58, 63), Color32::from_rgb(214, 218, 224)) };
-    ui.painter().rect_stroke(rect, 13., egui::Stroke::new(1., edge), egui::StrokeKind::Inside);
+    painter.rect_filled(rect, 14., fill);
+    let edge = if on {
+        alpha(color, 0.8)
+    } else {
+        theme_color(ctx, Color32::from_rgb(58, 58, 63), Color32::from_rgb(214, 218, 224))
+    };
+    painter.rect_stroke(rect, 14., egui::Stroke::new(1., edge), egui::StrokeKind::Inside);
     let dot = rect.left_center() + egui::vec2(12., 0.);
     if on {
-        ui.painter().circle_filled(dot, 3., color);
+        painter.circle_filled(dot, 3., color);
     } else {
-        ui.painter().circle_stroke(dot, 2.6, egui::Stroke::new(1.1, theme_color(&ctx, Color32::from_gray(120), Color32::from_gray(150))));
+        painter.circle_stroke(dot, 2.6, egui::Stroke::new(1.1, theme_color(ctx, Color32::from_gray(120), Color32::from_gray(150))));
     }
     let ink = theme_color(
-        &ctx,
+        ctx,
         if on { Color32::WHITE } else { Color32::from_gray(200) },
         if on { Color32::from_rgb(30, 34, 41) } else { Color32::from_gray(80) },
     );
-    ui.painter().text(rect.left_center() + egui::vec2(20., 0.), egui::Align2::LEFT_CENTER, label, font, ink);
-    response
+    painter.text(rect.left_center() + egui::vec2(20., 0.), egui::Align2::LEFT_CENTER, label, font, ink);
 }
 
 #[cfg(test)]

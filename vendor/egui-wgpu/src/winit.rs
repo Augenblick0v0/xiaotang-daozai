@@ -1,7 +1,7 @@
 #![allow(clippy::missing_errors_doc)]
 #![allow(clippy::undocumented_unsafe_blocks)]
 
-use crate::capture::{capture_channel, CaptureReceiver, CaptureSender, CaptureState};
+use crate::capture::{capture_channel, CaptureReceiver, CaptureSender, CaptureState, ReadbackRegion};
 use crate::{renderer, RenderState, SurfaceErrorAction, WgpuConfiguration};
 use egui::{Context, Event, UserData, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::{
@@ -646,9 +646,35 @@ impl Painter {
         textures_delta: &epaint::textures::TexturesDelta,
         capture_data: Vec<UserData>,
     ) -> f32 {
-        profiling::function_scope!();
+        self.paint_and_update_textures_with_readback_region(
+            viewport_id,
+            pixels_per_point,
+            clear_color,
+            clipped_primitives,
+            textures_delta,
+            capture_data,
+            None,
+        )
+    }
 
-        let capture = !capture_data.is_empty();
+    /// 仅当这一帧只有一项截图请求时，允许按指定的物理像素裁区读回。
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_and_update_textures_with_readback_region(
+        &mut self,
+        viewport_id: ViewportId,
+        pixels_per_point: f32,
+        clear_color: [f32; 4],
+        clipped_primitives: &[epaint::ClippedPrimitive],
+        textures_delta: &epaint::textures::TexturesDelta,
+        capture_data: Vec<UserData>,
+        readback_region: Option<ReadbackRegion>,
+    ) -> f32 {
+        profiling::function_scope!();
+        let readback_region = readback_region.filter(|_| capture_data.len() == 1);
+
+        // 在途读回已达上限时本帧不截图，丢弃这次请求，由调用方下一帧重新请求。
+        let capture = !capture_data.is_empty()
+            && self.screen_capture_state.as_ref().is_none_or(CaptureState::can_capture);
         let mut vsync_sec = 0.0;
 
         let Some(render_state) = self.render_state.as_mut() else {
@@ -832,10 +858,11 @@ impl Painter {
 
             if capture {
                 if let Some(capture_state) = &mut self.screen_capture_state {
-                    capture_buffer = Some(capture_state.copy_textures(
+                    capture_buffer = Some(capture_state.copy_textures_with_region(
                         &render_state.device,
                         &output_frame,
                         &mut encoder,
+                        readback_region,
                     ));
                 }
             }
@@ -862,14 +889,15 @@ impl Painter {
         // However, once we called `wgpu::Queue::submit`, it is up for wgpu to determine how long the underlying gpu resource has to live.
         free_textures(render_state);
 
-        if let Some(capture_buffer) = capture_buffer {
+        if let Some((capture_buffer, region)) = capture_buffer {
             if let Some(screen_capture_state) = &mut self.screen_capture_state {
-                screen_capture_state.read_screen_rgba(
+                screen_capture_state.read_screen_rgba_with_region(
                     self.context.clone(),
                     capture_buffer,
                     capture_data,
                     self.capture_tx.clone(),
                     viewport_id,
+                    region,
                 );
             }
         }

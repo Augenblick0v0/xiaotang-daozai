@@ -98,6 +98,119 @@ fn snapshot(progress: u8) -> String {
 }
 
 #[test]
+fn short_loopback_refresh_tracks_visibility_without_skipping_retry_backoff() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = fixture.plugin(
+        PRINTER, "status", &["status.page", "timer"],
+        json!({"source.read":"loopback"}), SOURCE_STATUS,
+    )?;
+    let mut manifest: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+    manifest["refreshSeconds"] = json!(5);
+    fs::write(&path, manifest.to_string())?;
+    let mut host = fixture.host();
+    host.install(&path)?;
+    host.enable(PRINTER, true)?;
+
+    let start = Instant::now();
+    let tick = |host: &mut LocalPlugins, seconds, visible| {
+        host.tick_features_at(false, false, false, TODAY, |id| visible && id == PRINTER,
+            start + Duration::from_secs(seconds));
+    };
+    let wait_for_deadline = |host: &mut LocalPlugins, seconds, visible| {
+        tick(host, seconds, visible);
+        assert!(host.jobs.is_empty(), "第 {seconds} 秒不应开始取数");
+    };
+    wait_for_deadline(&mut host, 0, true);
+    assert!(!host.next.contains_key(PRINTER));
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let url = format!("http://{}/status", listener.local_addr()?);
+    host.set_source_grant(PRINTER, Some(source_read::grant_url(&url)?))?;
+    let respond = |host: &mut LocalPlugins, seconds, visible, success| -> Result<()> {
+        tick(host, seconds, visible);
+        assert!(host.jobs.contains_key(PRINTER), "第 {seconds} 秒应开始取数");
+        let mut stream = None;
+        wait(|| {
+            stream = listener.accept().ok().map(|(stream, _)| stream);
+            stream.is_some()
+        });
+        let mut stream = stream.unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        for line in BufReader::new(&mut stream).lines() {
+            if line?.is_empty() { break; }
+        }
+        let (code, body) = if success {
+            ("200 OK", r#"{"status":{"state":"running","label":"打印中"},"next_refresh_at":1}"#)
+        } else {
+            ("503 Service Unavailable", "")
+        };
+        write!(stream, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+        drop(stream);
+        wait(|| host.jobs[PRINTER].result.is_finished());
+        wait_for_deadline(host, seconds, visible);
+        let expected = if success { StatusHealth::Ready } else { StatusHealth::Offline };
+        assert_eq!(status(host, PRINTER).1, expected);
+        Ok(())
+    };
+
+    respond(&mut host, 0, false, true)?;
+    wait_for_deadline(&mut host, 4, true);
+    wait_for_deadline(&mut host, 5, false);
+    respond(&mut host, 5, true, true)?;
+    wait_for_deadline(&mut host, 64, false);
+    respond(&mut host, 65, false, false)?;
+    wait_for_deadline(&mut host, 124, true);
+    respond(&mut host, 125, true, false)?;
+    wait_for_deadline(&mut host, 134, true);
+    wait_for_deadline(&mut host, 135, false);
+    respond(&mut host, 135, true, true)?;
+    wait_for_deadline(&mut host, 139, true);
+    respond(&mut host, 140, true, true)?;
+    host.set_source_grant(PRINTER, None)?;
+    wait_for_deadline(&mut host, 145, true);
+    assert!(!host.next.contains_key(PRINTER));
+    Ok(())
+}
+
+#[test]
+fn only_timed_loopback_status_plugins_can_use_short_refresh_intervals() -> Result<()> {
+    let mut manifest: Value = serde_json::from_str(include_str!("examples/printer-status/plugin.json"))?;
+    manifest["permissions"] = json!({"source.read": "loopback"});
+    let decode = |manifest: &Value| Manifest::decode(&manifest.to_string());
+    for seconds in [5, 59, 60, 86400] {
+        manifest["refreshSeconds"] = json!(seconds);
+        assert_eq!(decode(&manifest)?.refresh_seconds, seconds);
+    }
+    for seconds in [4, 86401] {
+        manifest["refreshSeconds"] = json!(seconds);
+        assert!(decode(&manifest).is_err(), "{seconds}");
+    }
+    manifest.as_object_mut().unwrap().remove("refreshSeconds");
+    assert_eq!(decode(&manifest)?.refresh_seconds, 60);
+
+    let mut ordinary = manifest.clone();
+    ordinary["permissions"] = json!({});
+    let mut file = manifest.clone();
+    file["permissions"] = json!({"source.read": "file"});
+    let mut https = manifest.clone();
+    https["permissions"] = json!({"source.read": "https"});
+    https["network"] = json!({"hosts": ["example.com"], "url": "https://example.com/status"});
+    let mut quota = manifest.clone();
+    quota["owner"] = json!("quota");
+    quota["capabilities"] = json!(["quota.source", "timer"]);
+    quota.as_object_mut().unwrap().remove("statusLayout");
+    manifest["capabilities"] = json!(["status.page", "storage"]);
+    for mut other in [ordinary, file, https, quota, manifest] {
+        other["refreshSeconds"] = json!(60);
+        decode(&other)?;
+        other["refreshSeconds"] = json!(59);
+        assert!(decode(&other).is_err(), "{other}");
+    }
+    Ok(())
+}
+
+#[test]
 fn canvas_title_accent_must_be_a_proper_status_page_suffix() -> Result<()> {
     let mut manifest: Value = serde_json::from_str(include_str!("examples/canvas-demo/plugin.json"))?;
     let decode = |manifest: &Value| Manifest::decode(&manifest.to_string());
@@ -148,6 +261,41 @@ fn canvas_invalid_image_is_reported_in_status_and_devtools() -> Result<()> {
     settle(&mut host, false);
     assert_eq!(status(&host, id), (None, StatusHealth::CanvasInvalid));
     assert!(host.devtools.logs.snapshot().iter().any(|line| line.contains("missing.svg")));
+    Ok(())
+}
+
+#[test]
+fn script_timeout_retries_without_marking_saved_status_or_pinned_content_invalid() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let id = "fixture.timeout";
+    let path = fixture.plugin(id, "status", &["status.page", "island.pinned", "storage"], json!({}), r#"
+        function refresh(input) {
+            if (input.storage === "阻塞") while (true) {}
+            return {status:{state:"running",label:"可用",progress_pct:45},pinned:{text:"常驻可用"}};
+        }
+    "#)?;
+    let mut host = fixture.host();
+    host.install(&path)?;
+    host.enable(id, true)?;
+    host.set_pinned(id, true)?;
+    host.records.get_mut(id).unwrap().storage = json!("阻塞");
+    settle(&mut host, false);
+    assert_eq!(host.errors[id], devtools::SCRIPT_TIMEOUT);
+    assert_eq!(status(&host, id), (None, StatusHealth::Waiting));
+    assert!(host.next.contains_key(id));
+
+    host.records.get_mut(id).unwrap().storage = Value::Null;
+    host.next.remove(id);
+    settle(&mut host, false);
+    assert_eq!(status(&host, id), (Some(45.0), StatusHealth::Ready));
+    assert!(!host.errors.contains_key(id));
+
+    host.records.get_mut(id).unwrap().storage = json!("阻塞");
+    host.next.remove(id);
+    settle(&mut host, false);
+    assert_eq!(host.errors[id], devtools::SCRIPT_TIMEOUT);
+    assert_eq!(status(&host, id), (Some(45.0), StatusHealth::Ready));
+    assert_eq!(host.pinned_displays(false).0[0].text, "常驻可用");
     Ok(())
 }
 
@@ -327,6 +475,66 @@ fn structured_status_file_disconnect_and_revoke_are_isolated() -> Result<()> {
     assert!(!host.next.contains_key(PRINTER));
     assert_eq!(status(&host, OTHER), (Some(63.0), StatusHealth::Ready));
     assert_eq!(host.status_pages().count(), 2);
+    Ok(())
+}
+
+#[test]
+fn saving_named_source_settings_reuses_the_live_quote_and_keeps_its_deadline() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = fixture.plugin(
+        PRINTER,
+        "status",
+        &["status.page", "timer", "settings"],
+        json!({"source.read":"https"}),
+        "function refresh(i) {
+            return {status:{state:'succeeded',label:'现货金价',
+                progress_pct:Number(i.sources[i.settings.unit].text)}};
+        }",
+    )?;
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    manifest["refreshSeconds"] = json!(300);
+    manifest["network"] = json!({
+        "hosts":["example.com"],
+        "sources":[{"key":"usd","url":"https://example.com/usd"},
+                   {"key":"cny","url":"https://example.com/cny"}],
+        "minRefreshSeconds":60
+    });
+    manifest["settings"] = json!([{
+        "key":"unit", "label":"计价单位", "type":"choice", "default":"cny",
+        "choices":[{"label":"人民币","value":"cny"},{"label":"美元","value":"usd"}]
+    }]);
+    fs::write(&path, serde_json::to_vec(&manifest)?)?;
+
+    let mut host = fixture.host();
+    host.install(&path)?;
+    host.enable(PRINTER, true)?;
+    let grant = host.records[PRINTER].network().unwrap().grant("")?;
+    host.set_source_grant(PRINTER, Some(grant))?;
+    let started = Instant::now();
+    let interval = Duration::from_secs(300);
+    let mut fetch = source_https::FetchState::default();
+    fetch.seed_ready_for_test("usd", started, interval, "15");
+    fetch.seed_ready_for_test("cny", started, interval, "42");
+    let initial_success = fetch.last_success;
+    host.source_fetch.insert(PRINTER.into(), fetch);
+    settle(&mut host, false);
+    assert_eq!(status(&host, PRINTER), (Some(42.0), StatusHealth::Ready));
+    assert!(matches!(host.next[PRINTER], RefreshDeadline::Fixed(due) if due == started + interval));
+
+    let mut values = host.records[PRINTER].values.clone();
+    values.insert("unit".into(), "usd".into());
+    host.save(PRINTER, values.clone())?;
+    assert_eq!(status(&host, PRINTER), (Some(42.0), StatusHealth::Ready));
+    settle(&mut host, false);
+    assert_eq!(status(&host, PRINTER), (Some(15.0), StatusHealth::Ready));
+    assert!(matches!(host.next[PRINTER], RefreshDeadline::Fixed(due) if due == started + interval));
+    assert_eq!(host.source_fetch[PRINTER].last_success, initial_success);
+
+    values.insert(source_https::REFRESH_FIELD.into(), "60".into());
+    host.save(PRINTER, values)?;
+    settle(&mut host, false);
+    assert!(matches!(host.next[PRINTER], RefreshDeadline::Fixed(due) if due == started + Duration::from_secs(60)));
+    assert_eq!(host.source_fetch[PRINTER].last_success, initial_success);
     Ok(())
 }
 
@@ -523,8 +731,7 @@ fn realtime_examples_install_and_return_bounded_host_values() -> Result<()> {
     host.set_pinned("example.live-pay", true)?;
     settle(&mut host, false);
 
-    let pin = host.pinned_displays(false).0.into_iter().next()
-        .expect("工资样例应提供常驻倒计时");
+    let pin = host.pinned_displays(false).0.into_iter().next().expect("工资样例应提供常驻倒计时");
     let (_, snapshot, health) = host.status_page("example.live-pay").unwrap();
     assert_eq!(health, StatusHealth::Ready);
     let salary = snapshot.unwrap();

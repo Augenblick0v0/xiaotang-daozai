@@ -1,8 +1,24 @@
 use super::{market, market_metrics, *};
-use std::{cmp::Ordering, sync::Arc, thread::JoinHandle};
+use std::{cmp::Ordering, collections::BTreeSet, fs, io::Read, sync::Arc, thread::JoinHandle, time::Instant};
 
 const FAVORITES_FILE: &str = "market-favorites.json";
 const FAVORITES_LIMIT: u64 = 256 * 1024;
+const MARKET_LISTINGS_FILE: &str = "market-listings.json";
+const MARKET_LISTINGS_LIMIT: u64 = 256 * 1024;
+const MARKET_LISTINGS_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const MARKET_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum MarketView {
+    Online,
+    Local,
+}
+
+impl MarketView {
+    pub(super) fn is_online(self) -> bool {
+        self != Self::Local
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MarketStatus {
@@ -27,10 +43,17 @@ struct OfficialImage {
     is_material: bool,
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct MarketListings {
+    known: BTreeSet<String>,
+    unread: BTreeSet<String>,
+}
+
 #[derive(Default)]
 pub(super) struct OfficialMarket {
+    listings: Option<MarketListings>,
     catalog: Option<Arc<market::Catalog>>,
-    initialized: bool,
+    last_sync_attempt: Option<Instant>,
     sync_job: Option<JoinHandle<std::result::Result<market::Catalog, String>>>,
     error: Option<String>,
     image_job: Option<(String, JoinHandle<Option<OfficialImage>>)>,
@@ -46,6 +69,9 @@ impl LocalPlugins {
     }
 
     pub(super) fn restore_market_catalog(&mut self) {
+        self.official_market.listings = bounded(&self.dir.join(MARKET_LISTINGS_FILE), MARKET_LISTINGS_LIMIT)
+            .ok()
+            .and_then(|contents| serde_json::from_str(&contents).ok());
         self.market_catalog = self
             .saved_market_path()
             .and_then(|path| market::Catalog::open(&path).ok())
@@ -77,12 +103,19 @@ impl LocalPlugins {
         }
     }
 
+    fn record_matches_market(&self, record: &Record, catalog: &market::Catalog) -> bool {
+        record.from_market
+            && record.official_market == catalog.is_official()
+            && (record.origin == catalog.path
+                || (record.official_market && market::is_legacy_preview_origin(
+                    &self.dir, &record.origin, &catalog.path,
+                )))
+    }
+
     fn apply_market_revocations(&mut self, catalog: &market::Catalog) {
         for entry in &catalog.entries {
             let Some(mut record) = self.records.get(&entry.id).filter(|record| {
-                record.from_market
-                    && record.origin == catalog.path
-                    && record.official_market == catalog.is_official()
+                self.record_matches_market(record, catalog)
                     && !record.market_revoked
                     && record.package.as_ref().is_some_and(|package| entry.revokes(&package.manifest.version))
             }).cloned() else {
@@ -154,12 +187,23 @@ impl LocalPlugins {
             .sync_favorites(&self.market_favorites, official_ids);
     }
 
-    pub(super) fn market_counts(&self, id: &str) -> Option<market_metrics::Counts> {
-        self.market_metrics.counts(id)
+    pub(super) fn market_view_counts(
+        &self,
+        view: MarketView,
+        id: &str,
+    ) -> Option<market_metrics::Counts> {
+        self.view_metrics(view)?.counts(id)
     }
 
-    pub(super) fn market_stats_repaint_delay(&self) -> Option<Duration> {
-        self.market_metrics.repaint_delay()
+    pub(super) fn market_view_repaint_delay(&self, view: MarketView) -> Option<Duration> {
+        self.view_metrics(view)?.repaint_delay()
+    }
+
+    fn view_metrics(&self, view: MarketView) -> Option<&market_metrics::MarketMetrics> {
+        match view {
+            MarketView::Online => Some(&self.market_metrics),
+            MarketView::Local => None,
+        }
     }
 
     pub(super) fn set_market_catalog(&mut self, path: &Path) -> Result<()> {
@@ -192,54 +236,95 @@ impl LocalPlugins {
         Ok(())
     }
 
+    pub(crate) fn poll_market_listings(&mut self) -> Duration {
+        self.poll_market();
+        if self.official_market.last_sync_attempt.is_none_or(|last| last.elapsed() >= MARKET_LISTINGS_INTERVAL) {
+            self.load_official_catalog(self.official_market.last_sync_attempt.is_some());
+        }
+        if self.market_view_syncing(MarketView::Online) {
+            Duration::from_millis(32)
+        } else {
+            self.official_market.last_sync_attempt
+                .map_or(MARKET_LISTINGS_INTERVAL, |last| MARKET_LISTINGS_INTERVAL.saturating_sub(last.elapsed()))
+        }
+    }
+
+    fn observe_market_listings(&mut self, catalog: &market::Catalog) {
+        // 首次看到的正式目录建立基线，之后仅把第一次出现的插件加入未读。
+        let has_baseline = self.official_market.listings.is_some();
+        let mut next = self.official_market.listings.clone().unwrap_or_default();
+        for entry in &catalog.entries {
+            if next.known.insert(entry.id.clone()) && has_baseline && !entry.revokes(&entry.version) {
+                next.unread.insert(entry.id.clone());
+            }
+        }
+        next.unread.retain(|id| catalog.entries.iter().any(|entry| {
+            entry.id == *id && !entry.revokes(&entry.version)
+        }));
+        if self.official_market.listings.as_ref() != Some(&next) {
+            self.save_market_listings(next);
+        }
+    }
+
+    fn save_market_listings(&mut self, listings: MarketListings) {
+        let result = serde_json::to_vec(&listings).map_err(std::io::Error::from).and_then(|bytes| {
+            crate::model::atomic_write(&self.dir.join(MARKET_LISTINGS_FILE), &bytes)
+        });
+        self.official_market.listings = Some(listings);
+        if let Err(error) = result {
+            self.notice = error.to_string();
+        }
+    }
+
+    pub(super) fn unread_market_listings(&self) -> impl Iterator<Item = &market::Entry> {
+        self.official_market.catalog.iter().flat_map(|catalog| &catalog.entries).filter(|entry| {
+            self.official_market.listings.as_ref().is_some_and(|listings| listings.unread.contains(&entry.id))
+        })
+    }
+
+    pub(super) fn mark_market_listings_read(&mut self) {
+        if let Some(mut listings) = self.official_market.listings.clone() {
+            listings.unread.clear();
+            self.save_market_listings(listings);
+        }
+    }
+
     pub(super) fn ensure_official_catalog(&mut self) {
         self.load_official_catalog(false);
     }
 
-    pub(super) fn refresh_official_catalog(&mut self) {
-        self.load_official_catalog(true);
-    }
-
     fn load_official_catalog(&mut self, refresh: bool) {
         let official = &mut self.official_market;
-        if official.sync_job.is_some() || (!refresh && official.initialized) {
+        if !official.can_load(refresh, Instant::now()) {
             return;
         }
-        official.initialized = true;
         self.market_metrics.request_refresh(refresh);
         #[cfg(not(test))]
         let index = market::official_index_url().map(Some);
         #[cfg(test)]
-        let index: Result<_> = Ok(official.test_index.clone());
-        let index = match index {
-            Ok(Some(index)) => index,
-            Ok(None) => return,
-            Err(error) => {
-                official.error = Some(error.to_string());
-                return;
-            }
-        };
-        let path = market::official_cache_path(&self.dir, &index);
-        if official.catalog.is_none() {
-            official.catalog = market::Catalog::restore_official(path.clone(), index.clone())
-                .ok()
-                .map(Arc::new);
-        }
-        if refresh || official.catalog.is_none() {
-            official.error = None;
-            official.images.retain(|_, image| image.is_some());
-            official.sync_job = Some(std::thread::spawn(move || {
-                market::Catalog::sync_official(path, index).map_err(|error| error.to_string())
-            }));
+        let index = Ok(official.test_index.clone());
+        if !official.load(&self.dir, index, refresh) {
+            return;
         }
         if let Some(catalog) = official.catalog.clone() {
+            self.observe_market_listings(&catalog);
             self.apply_market_revocations(&catalog);
         }
         self.sync_market_favorites();
     }
 
-    pub(super) fn official_catalog_busy(&self) -> bool {
-        self.official_market.sync_job.is_some()
+    pub(super) fn load_market_view(&mut self, view: MarketView, refresh: bool) -> Result<()> {
+        match view {
+            MarketView::Online => self.load_official_catalog(refresh),
+            MarketView::Local if refresh => self.refresh_market_catalog()?,
+            MarketView::Local => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn market_view_syncing(&self, view: MarketView) -> bool {
+        self.view_market(view)
+            .is_some_and(|market| market.sync_job.is_some())
     }
 
     #[cfg(test)]
@@ -247,16 +332,26 @@ impl LocalPlugins {
         self.official_market.test_index = Some(index);
     }
 
-    pub(super) fn official_catalog_error(&self) -> Option<&str> {
-        self.official_market.error.as_deref()
+    pub(super) fn market_view_error(&self, view: MarketView) -> Option<&str> {
+        self.view_market(view)?.error.as_deref()
+    }
+
+    fn view_market(&self, view: MarketView) -> Option<&OfficialMarket> {
+        match view {
+            MarketView::Online => Some(&self.official_market),
+            MarketView::Local => None,
+        }
+    }
+
+    pub(super) fn market_view_catalog(&self, view: MarketView) -> Option<Arc<market::Catalog>> {
+        match self.view_market(view) {
+            Some(market) => market.catalog.clone(),
+            None => self.market_catalog.clone(),
+        }
     }
 
     pub(super) fn market_catalog(&self, official: bool) -> Option<Arc<market::Catalog>> {
-        if official {
-            self.official_market.catalog.clone()
-        } else {
-            self.market_catalog.clone()
-        }
+        self.market_view_catalog(if official { MarketView::Online } else { MarketView::Local })
     }
 
     pub(super) fn official_cover(
@@ -272,7 +367,10 @@ impl LocalPlugins {
         .map(|result| result.map(|image| image.png))
     }
 
-    pub(super) fn official_cover_is_material(&self, entry: &market::Entry) -> Option<bool> {
+    pub(super) fn official_cover_is_material(
+        &self,
+        entry: &market::Entry,
+    ) -> Option<bool> {
         let image = self.official_market.images.get(&entry.sha256)?.as_ref()?;
         Some(image.is_material)
     }
@@ -307,7 +405,13 @@ impl LocalPlugins {
             let (catalog, entry) = (Arc::clone(catalog), entry.clone());
             official.image_job = Some((
                 key.to_owned(),
-                std::thread::spawn(move || load(&catalog, &entry)),
+                std::thread::spawn({
+                    let key = key.to_owned();
+                    move || {
+                        let path = catalog.image_cache_path(&key);
+                        cached_official_image(path.as_deref(), || load(&catalog, &entry))
+                    }
+                }),
             ));
         }
         None
@@ -324,9 +428,7 @@ impl LocalPlugins {
         let Some(record) = self.records.get(&entry.id) else {
             return MarketStatus::Install;
         };
-        if !record.from_market
-            || record.official_market != catalog.is_official()
-            || record.origin != catalog.path
+        if !self.record_matches_market(record, catalog)
         {
             return MarketStatus::OtherSource;
         }
@@ -349,10 +451,7 @@ impl LocalPlugins {
     }
 
     pub(super) fn market_pending(&self) -> bool {
-        self.market_busy()
-            || self.official_catalog_busy()
-            || self.official_market.image_job.is_some()
-            || self.market_metrics.busy()
+        self.market_busy() || self.official_market.busy() || self.market_metrics.busy()
     }
 
     pub(super) fn cancel_market(&mut self, id: &str) {
@@ -399,6 +498,8 @@ impl LocalPlugins {
                 storage: Value::Null,
                 material_granted: false,
                 source_grant: None,
+                device_use_granted: false,
+                codex_tasks_granted: false,
                 source_refresh_seconds: None,
                 market_revoked: false,
                 status_page_disabled: false,
@@ -419,7 +520,7 @@ impl LocalPlugins {
                 let version = catalog.is_official().then_some(entry.version);
                 let mut record = record;
                 record.presentation = entry.presentation.filter(|_| official);
-                let result = prepare_record(record, package).map_err(|error| error.to_string());
+                let result = prepare_record(record, package, &catalog.path).map_err(market_prepare_error);
                 (version, result)
             }),
         });
@@ -427,7 +528,13 @@ impl LocalPlugins {
     }
 
     pub(super) fn poll_market(&mut self) {
-        self.poll_official_market();
+        if self.official_market.poll() {
+            if let Some(catalog) = self.official_market.catalog.clone() {
+                self.observe_market_listings(&catalog);
+                self.apply_market_revocations(&catalog);
+            }
+            self.sync_market_favorites();
+        }
         if self.market_metrics.poll() {
             self.sync_market_favorites();
         }
@@ -467,7 +574,6 @@ impl LocalPlugins {
                 self.activate_material(None, false).map_err(|error| error.to_string())?;
             }
             record.market_revoked = false;
-            let mut previous_secret = None;
             // 校验期间，旧插件可能完成一次后台刷新，保留该次已保存的数据。
             if let Some(current) = self.records.get(&job.id) {
                 record.storage = current.storage.clone();
@@ -475,26 +581,8 @@ impl LocalPlugins {
                 record.enabled = current.enabled;
                 record.source_grant = current.source_grant().cloned();
                 record.source_refresh_seconds = current.source_refresh_seconds;
-                let scope_changed = match (current.network(), record.network()) {
-                    (Some(before), Some(after)) => !before.same_authorization(after),
-                    (None, None) => false,
-                    _ => true,
-                };
-                let old_credential = current.network().and_then(|network| network.credential.as_ref());
-                if record.source_grant().is_none() || scope_changed {
-                    if old_credential.is_some() {
-                        previous_secret = source_https::load_secret(&job.id).map_err(|error| error.to_string())?;
-                        source_https::delete_secret(&job.id).map_err(|error| error.to_string())?;
-                    }
-                    record.source_grant = None;
-                }
             }
-            if let Err(error) = self.put(&job.id, record) {
-                if let Some(secret) = previous_secret {
-                    source_https::save_secret(&job.id, &secret).map_err(|error| error.to_string())?;
-                }
-                return Err(error.to_string());
-            }
+            self.put_source_update(&job.id, record).map_err(|error| error.to_string())?;
             self.invalid.remove(&job.id);
             self.forget_view(&job.id);
             Ok(())
@@ -506,52 +594,283 @@ impl LocalPlugins {
             Err(error) => format!("安装失败。{error}"),
         };
     }
+}
 
-    fn poll_official_market(&mut self) {
-        let official = &mut self.official_market;
+impl OfficialMarket {
+    fn can_load(&self, refresh: bool, now: Instant) -> bool {
+        self.sync_job.is_none()
+            && (refresh || self.last_sync_attempt.is_none_or(|last| {
+                now.saturating_duration_since(last) >= MARKET_REFRESH_INTERVAL
+            }))
+    }
+
+    fn busy(&self) -> bool {
+        self.sync_job.is_some() || self.image_job.is_some()
+    }
+
+    fn load(&mut self, dir: &Path, index: Result<Option<url::Url>>, refresh: bool) -> bool {
+        let first_load = self.last_sync_attempt.is_none();
+        self.last_sync_attempt = Some(Instant::now());
+        let index = match index {
+            Ok(Some(index)) => index,
+            Ok(None) => return false,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                return false;
+            }
+        };
+        let path = market::official_cache_path(dir, &index);
+        if self.catalog.is_none() {
+            self.catalog = market::Catalog::restore_official(path.clone(), index.clone())
+                .ok()
+                .map(Arc::new);
+        }
+        if first_load && !refresh && self.catalog.as_ref().is_some_and(|catalog| {
+            catalog.recently_synced(MARKET_REFRESH_INTERVAL)
+        }) {
+            return true;
+        }
+        self.error = None;
+        self.images.retain(|_, image| image.is_some());
+        self.sync_job = Some(std::thread::spawn(move || {
+            let catalog = market::Catalog::sync_official(path, index).map_err(|error| error.to_string())?;
+            prune_official_images(&catalog);
+            Ok(catalog)
+        }));
+        true
+    }
+
+    fn poll(&mut self) -> bool {
         let mut synced = false;
-        if official
+        if self
             .sync_job
             .as_ref()
             .is_some_and(JoinHandle::is_finished)
         {
-            let job = official.sync_job.take().unwrap();
+            let job = self.sync_job.take().unwrap();
             match job
                 .join()
                 .unwrap_or_else(|_| Err("同步集市时出现错误".into()))
             {
                 Ok(catalog) => {
-                    official.images.retain(|key, _| catalog.has_image(key));
-                    official.catalog = Some(Arc::new(catalog));
+                    self.images.retain(|key, _| catalog.has_image(key));
+                    self.catalog = Some(Arc::new(catalog));
                     synced = true;
                 }
-                Err(error) => official.error = Some(error),
+                Err(error) => self.error = Some(error),
             }
         }
-        if official
+        if self
             .image_job
             .as_ref()
             .is_some_and(|(_, job)| job.is_finished())
         {
-            let (key, job) = official.image_job.take().unwrap();
-            if official
+            let (key, job) = self.image_job.take().unwrap();
+            if self
                 .catalog
                 .as_ref()
                 .is_some_and(|catalog| catalog.has_image(&key))
             {
-                official.images.insert(key, job.join().unwrap_or(None));
+                self.images.insert(key, job.join().unwrap_or(None));
             }
         }
-        if synced {
-            if let Some(catalog) = official.catalog.clone() {
-                self.apply_market_revocations(&catalog);
-            }
-            self.sync_market_favorites();
+        synced
+    }
+}
+
+fn cached_official_image(
+    path: Option<&Path>,
+    load: impl FnOnce() -> Option<OfficialImage>,
+) -> Option<OfficialImage> {
+    if let Some(path) = path {
+        let cached = (|| {
+            // Windows canonical paths use a verbatim prefix. Normalize the parent only,
+            // leaving the file itself for open_plain_file to validate.
+            let file_path = path.parent()?.canonicalize().ok()?.join(path.file_name()?);
+            let file = super::cover::open_plain_file(&file_path, "集市图片缓存不是普通文件").ok()?;
+            let mut bytes = Vec::new();
+            file.take(super::cover::COVER_LIMIT + 2).read_to_end(&mut bytes).ok()?;
+            let is_material = match bytes.pop()? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            };
+            Some(OfficialImage { png: CoverPng::decode(bytes).ok()?, is_material })
+        })();
+        if cached.is_some() {
+            return cached;
+        }
+    }
+    let image = load()?;
+    if let Some(path) = path {
+        let mut bytes = image.png.bytes().to_vec();
+        bytes.push(u8::from(image.is_material));
+        let _ = crate::model::atomic_write(path, &bytes);
+    }
+    Some(image)
+}
+
+fn prune_official_images(catalog: &market::Catalog) {
+    let Some(prefix) = catalog.image_cache_prefix() else { return };
+    let Some(parent) = catalog.path.parent() else { return };
+    let Ok(files) = fs::read_dir(parent) else { return };
+    for file in files.flatten() {
+        let name = file.file_name();
+        let key = name.to_str().and_then(|name| name.strip_prefix(&prefix))
+            .and_then(|name| name.strip_suffix(".cache"));
+        if key.is_some_and(|key| market::valid_image_cache_key(key) && !catalog.has_image(key))
+            && file.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            let _ = fs::remove_file(file.path());
         }
     }
 }
 
-fn prepare_record(mut record: Record, package: Package) -> Result<Record> {
+fn market_prepare_error(error: Box<dyn std::error::Error>) -> String {
+    if error.is::<devtools::ScriptTimeout>() {
+        crate::tr!("插件脚本检查超时。请重试。若仍失败，请反馈插件名称和版本。", "Plugin script validation timed out. Try again. If it persists, report the plugin name and version.").into()
+    } else {
+        error.to_string()
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn input_status_component_upgrade_keeps_settings_and_enables_the_default_pin() -> Result<()> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("daozai-input-upgrade-{}-{stamp}", std::process::id()));
+    let mut host = LocalPlugins::open(dir.clone());
+    let id = "daozai.input-status";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/input-status/plugin.json");
+    let current = Package::read(&path)?;
+    host.install(&path)?;
+    let mut old = host.installed(id)?;
+    let previous = &mut old.package.as_mut().unwrap().manifest;
+    previous.version = "1.0.0".into();
+    previous.owner = "status".into();
+    previous.capabilities.extend(["status.page".into(), "status.canvas".into()]);
+    old.enabled = true;
+    old.values.insert("num".into(), "always".into());
+    host.put(id, old.clone())?;
+    host.set_pinned(id, false)?;
+    let updated = prepare_record(old, current, &path)?;
+    assert_eq!(updated.values["num"], "always");
+    assert!(updated.enabled);
+    host.put(id, updated)?;
+    assert!(host.pinned_items().any(|(pinned, _)| pinned == id));
+    assert!(host.status_pages().next().is_none());
+    drop(host);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn market_disk_images_reuse_verified_png_and_retry_invalid_cache() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "daozai-market-image-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),
+    ));
+    fs::create_dir(&dir)?;
+    let path = dir.canonicalize()?.join("cover.cache");
+    let png = CoverPng::decode(include_bytes!("examples/canvas-demo/cover.png").to_vec())?;
+    let image = OfficialImage { png: png.clone(), is_material: true };
+    assert!(cached_official_image(Some(&path), || Some(image.clone())).is_some());
+    let reused = cached_official_image(Some(&path), || panic!("valid cover should use disk cache")).unwrap();
+    assert_eq!(reused.png.bytes(), png.bytes());
+    assert!(reused.is_material);
+    fs::write(&path, b"invalid")?;
+    let fallback = cached_official_image(Some(&path), || Some(image)).unwrap();
+    assert_eq!(fallback.png.bytes(), png.bytes());
+    fs::remove_file(&path)?;
+    fs::remove_dir(&dir)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_preview_update_checks_current_revocations_and_saves_stable_origin() -> Result<()> {
+    const ID: &str = "example.payday";
+    let dir = std::env::temp_dir().join(format!("daozai-migrate-pending-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/payday/plugin.json");
+    let mut host = LocalPlugins::open(dir.clone());
+    host.install(&sample)?;
+    let stable_url = market::official_index_url()?;
+    let preview_url = url::Url::parse(&stable_url.as_str().replace("/stable/", "/preview/"))?;
+    let stable = market::official_cache_path(&dir, &stable_url);
+    let preview = market::official_cache_path(&dir, &preview_url);
+    let archive = dir.join("fixture.zip");
+    market::pack(&sample, &archive)?;
+    market::submit(&archive, &stable)?;
+    let catalog = market::Catalog::restore_official(stable.clone(), stable_url)?;
+
+    let mut old = host.records[ID].clone();
+    old.from_market = true;
+    old.official_market = true;
+    old.origin = preview.clone();
+    old.enabled = true;
+    old.package.as_mut().unwrap().manifest.version = "0.9.0".into();
+    let mut results = Vec::new();
+    for revoked in [true, false] {
+        host.put(ID, old.clone())?;
+        let candidate = prepare_record(old.clone(), Package::read(&sample)?, &stable)?;
+        host.market_job = Some(MarketJob {
+            id: ID.into(), update: true, cancelled: false,
+            result: std::thread::spawn(move || (None, Ok(candidate))),
+        });
+        let mut latest = catalog.clone();
+        if revoked { latest.entries[0].revoked.insert("1.0.0".into()); }
+        host.official_market.catalog = Some(Arc::new(latest));
+        while host.market_busy() {
+            host.poll_market();
+            std::thread::yield_now();
+        }
+        let record = &LocalPlugins::open(dir.clone()).records[ID];
+        assert!(record.enabled);
+        results.push((record.package.as_ref().unwrap().manifest.version.clone(), record.origin.clone()));
+    }
+    fs::remove_dir_all(&dir)?;
+    assert_eq!(results, [("0.9.0".into(), preview), ("1.0.0".into(), stable)]);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn market_refresh_is_throttled_but_manually_refreshable() {
+    let now = Instant::now();
+    let mut market = OfficialMarket::default();
+    assert!(market.can_load(false, now));
+    market.last_sync_attempt = Some(now);
+    assert!(!market.can_load(false, now + Duration::from_secs(1)));
+    assert!(market.can_load(true, now));
+    assert!(market.can_load(false, now + MARKET_REFRESH_INTERVAL));
+}
+
+#[cfg(test)]
+#[test]
+fn market_install_explains_real_script_timeout_without_masking_other_errors() {
+    let run = |source: &str| {
+        devtools::run_script(
+            source.as_bytes(), "main.js", "{}".into(),
+            "JSON.stringify(refresh(__input))", &mut Vec::new(),
+        )
+    };
+    let timeout = run("function refresh() { while (true) {} }").unwrap_err();
+    assert!(timeout.is::<devtools::ScriptTimeout>());
+    assert_eq!(
+        market_prepare_error(timeout),
+        "插件脚本检查超时。请重试。若仍失败，请反馈插件名称和版本。"
+    );
+
+    let unrelated = run("function refresh() { throw new Error('interrupted'); }").unwrap_err();
+    assert!(!unrelated.is::<devtools::ScriptTimeout>());
+    assert!(market_prepare_error(unrelated).contains("main.js"));
+    assert_eq!(market_prepare_error(fail("插件 ZIP 格式无效")), "插件 ZIP 格式无效");
+}
+
+fn prepare_record(mut record: Record, package: Package, origin: &Path) -> Result<Record> {
     let manifest = &package.manifest;
     if let Some(old) = &record.package {
         let old = &old.manifest;
@@ -559,14 +878,17 @@ fn prepare_record(mut record: Record, package: Package) -> Result<Record> {
             && manifest.id == old.id
             && manifest.version == "1.0.1"
             && manifest.owner == "calendar";
+        let input_relocation = old.id == "daozai.input-status" && old.id == manifest.id
+            && old.version == "1.0.0" && old.owner == "status" && manifest.is_pinned_component();
         if old.runtime != manifest.runtime
-            || (old.owner != manifest.owner && !lunar_relocation)
+            || (old.owner != manifest.owner && !lunar_relocation && !input_relocation)
             || old.permissions != manifest.permissions
             || old.data_version != manifest.data_version
             || old
                 .capabilities
                 .iter()
-                .any(|capability| !manifest.capabilities.contains(capability))
+                .any(|capability| !manifest.capabilities.contains(capability)
+                    && !(input_relocation && matches!(capability.as_str(), "status.page" | "status.canvas")))
         {
             return Err(fail("新版本与已安装版本的能力、权限或数据格式不兼容"));
         }
@@ -595,6 +917,9 @@ fn prepare_record(mut record: Record, package: Package) -> Result<Record> {
         )?;
     }
     record.values = values;
+    record.device_use_granted &= package.manifest.declares_device_use();
+    record.codex_tasks_granted &= package.manifest.has_capability("codex.tasks");
     record.package = Some(package);
+    record.origin = origin.to_path_buf();
     Ok(record)
 }

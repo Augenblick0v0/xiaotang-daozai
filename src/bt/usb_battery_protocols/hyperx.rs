@@ -69,7 +69,12 @@ pub(super) fn read_cloud_iii_s(instance: &str) -> Option<(u8, Option<bool>)> {
         if writes && writer.replace(handles.len()).is_some() {
             return None;
         }
-        let Some(handle) = collection.open() else {
+        let handle = if writes {
+            collection.open()
+        } else {
+            collection.open_read_only()
+        };
+        let Some(handle) = handle else {
             if writes {
                 return None;
             }

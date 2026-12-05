@@ -39,8 +39,8 @@ impl PlayerStatus {
 
 pub fn display_name(exe:&str)->&'static str {
     match exe.to_ascii_lowercase().as_str() {
-        "kugou.exe"=>"酷狗音乐","cloudmusic.exe"=>"网易云音乐","bodian_pc.exe"=>"波点音乐","kwmusic.exe"=>"酷我音乐",
-        "qqmusic.exe"=>"QQ 音乐","sodamusic.exe"=>"汽水音乐","spotify.exe"=>"Spotify","applemusic.exe"=>"Apple Music",_=>"播放器",
+        "kugou.exe"=>crate::tr!("酷狗音乐", "KuGou Music"),"cloudmusic.exe"=>crate::tr!("网易云音乐", "NetEase Cloud Music"),"bodian_pc.exe"=>crate::tr!("波点音乐", "BoDian Music"),"kwmusic.exe"=>crate::tr!("酷我音乐", "Kuwo Music"),
+        "qqmusic.exe"=>crate::tr!("QQ 音乐", "QQ Music"),"sodamusic.exe"=>crate::tr!("汽水音乐", "Soda Music"),"spotify.exe"=>"Spotify","applemusic.exe"=>"Apple Music",_=>crate::tr!("播放器", "Music player"),
     }
 }
 
@@ -104,7 +104,7 @@ pub fn take_update_notice()->Option<String> {
     let mut notices=NOTICES.lock().unwrap_or_else(|e|e.into_inner());
     if notices.0.is_empty() {return None;}
     let name=display_name(notices.0.remove(0));
-    Some(format!("{name}版本较旧，更新后可同步歌词"))
+    Some(crate::tr!("{name}版本较旧，更新后可同步歌词", "Update {name} to sync lyrics";))
 }
 
 /// 当前播放源的歌词同步是否受版本限制（进度或本机数据不可用）：岛上据此给出提示。

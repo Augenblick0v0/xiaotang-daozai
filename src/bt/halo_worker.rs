@@ -57,7 +57,7 @@ pub(super) struct Receiver {
     pub usb_instance: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Reading {
     pub key: String,
@@ -75,6 +75,16 @@ pub(super) struct Reading {
     age_ms: Option<u64>,
     #[serde(skip)]
     pub sampled_at: Option<Instant>,
+}
+
+impl Reading {
+    fn is_recent_sample(&self, now: Instant) -> bool {
+        // 组件确认型号时也会给出采样时间，设备可能没有电量或充电状态。
+        self.online != Some(false)
+            && self
+                .sampled_at
+                .is_some_and(|at| now.saturating_duration_since(at) <= super::FRESH_FOR)
+    }
 }
 
 pub(super) struct Snapshot {
@@ -119,7 +129,7 @@ impl Shared {
         state.stopped || state.targets.is_none()
     }
 
-    fn publish(&self, targets: &Arc<Targets>, snapshot: Snapshot) {
+    fn publish(&self, targets: &Arc<Targets>, mut snapshot: Snapshot) {
         let mut state = self.state();
         if !state.stopped
             && state
@@ -127,6 +137,29 @@ impl Shared {
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, targets))
         {
+            // 接收器仍在时，沿用同一设备的上次有效读数，保留原始采样时间。
+            snapshot
+                .devices
+                .retain(|reading| reading.is_recent_sample(snapshot.observed));
+            if let Some(previous) = &state.latest {
+                let current: BTreeSet<_> = snapshot
+                    .devices
+                    .iter()
+                    .map(|reading| (reading.usb_instance.as_deref(), reading.key.as_str()))
+                    .collect();
+                let missing: Vec<_> = previous
+                    .devices
+                    .iter()
+                    .filter(|reading| {
+                        reading.is_recent_sample(snapshot.observed)
+                            && !current
+                                .contains(&(reading.usb_instance.as_deref(), reading.key.as_str()))
+                    })
+                    .take(MAX_DEVICES - snapshot.devices.len())
+                    .cloned()
+                    .collect();
+                snapshot.devices.extend(missing);
+            }
             state.latest = Some(Arc::new(snapshot));
         }
     }
@@ -747,6 +780,89 @@ mod tests {
             .devices
             .iter()
             .all(|device| device.sampled_at.is_none()));
+    }
+
+    #[test]
+    fn halo_publishes_verified_receiver_identity_without_a_battery_value() {
+        let worker = Worker { shared: Arc::new(Shared::default()), thread: None };
+        let instance = r"USB\VID_05AC&PID_024F\ZH980-RADIO";
+        worker.set_targets(1, vec![Receiver {
+            vid: 0x05AC, pid: 0x024F, usb_instance: instance.into(),
+        }]);
+        let targets = worker.shared.state().targets.as_ref().unwrap().clone();
+        let now = Instant::now();
+        let report = json!({
+            "key":"zh980", "name":"佐赫 ZH980", "kind":"keyboard",
+            "level":null, "charging":null, "online":true,
+            "vid":0x05AC, "pid":0x024F, "usb_instance":instance, "fresh":true, "age_ms":0
+        });
+        let snapshot = validate_reply(reply(vec![report]), 4, &targets, now, now).unwrap();
+        worker.shared.publish(&targets, snapshot);
+        let snapshot = worker.snapshot(now).unwrap();
+        assert_eq!(snapshot.devices.len(), 1);
+        assert_eq!(snapshot.devices[0].name, "佐赫 ZH980");
+        assert_eq!(snapshot.devices[0].level, None);
+        assert_eq!(snapshot.devices[0].charging, None);
+    }
+
+    #[test]
+    fn halo_retains_last_sample_across_missed_and_offline_replies() {
+        let worker = Worker {
+            shared: Arc::new(Shared::default()),
+            thread: None,
+        };
+        worker.set_targets(1, vec![receiver(FIRST), receiver(SECOND)]);
+        let targets = worker.shared.state().targets.as_ref().unwrap().clone();
+        let now = Instant::now();
+        let publish = |at, readings| {
+            let snapshot = validate_reply(reply(readings), 4, &targets, at, at).unwrap();
+            worker.shared.publish(&targets, snapshot);
+            worker.snapshot(at).unwrap()
+        };
+        assert_eq!(
+            publish(
+                now,
+                vec![
+                    reading(Some(FIRST), true, None),
+                    reading(Some(SECOND), true, None)
+                ]
+            )
+            .devices
+            .len(),
+            2
+        );
+
+        let mut offline = reading(Some(FIRST), false, None);
+        offline["online"] = json!(false);
+        offline["level"] = json!(88);
+        let next = now + Duration::from_secs(60);
+        let snapshot = publish(next, vec![offline]);
+        assert_eq!(snapshot.devices.len(), 2);
+        for device in &snapshot.devices {
+            assert_eq!(device.sampled_at, Some(now));
+            assert_eq!(device.level, Some(0));
+            assert_eq!(device.online, Some(true));
+        }
+
+        let mut new_sample = reading(Some(FIRST), true, None);
+        new_sample["level"] = json!(25);
+        assert_eq!(
+            publish(next, vec![new_sample])
+                .devices
+                .iter()
+                .find(|device| device.usb_instance.as_deref() == Some(FIRST))
+                .unwrap()
+                .level,
+            Some(25)
+        );
+
+        let late = now + super::super::FRESH_FOR + Duration::from_secs(1);
+        let snapshot = publish(late, vec![]);
+        assert_eq!(snapshot.devices.len(), 1);
+        assert_eq!(snapshot.devices[0].sampled_at, Some(next));
+
+        worker.set_targets(2, vec![receiver(FIRST)]);
+        assert!(worker.snapshot(late).is_none());
     }
 
     #[test]

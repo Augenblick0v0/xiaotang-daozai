@@ -137,16 +137,18 @@ mod tests {
 
     #[test]
     fn frame_rate_independent() {
-        let mut a = Spring::new(0.0, 300.0, 0.75);
-        let mut b = a;
-        a.target = 1.0;
-        b.target = 1.0;
-        for _ in 0..30 {
-            a.step(1.0 / 30.0);
+        let mut springs = [Spring::new(0.0, 300.0, 0.75); 3];
+        // 每 1/6 秒三种刷新率都恰好落在同一个时间点，比较运动中的轨迹和反向收起。
+        for target in [1.0, 1.0, 0.0, 0.0] {
+            for (spring, hz) in springs.iter_mut().zip([30, 60, 144]) {
+                spring.target = target;
+                for _ in 0..hz / 6 {
+                    spring.step(1.0 / hz as f32);
+                }
+            }
+            for spring in &springs[1..] {
+                assert!((springs[0].pos - spring.pos).abs() < 0.01);
+            }
         }
-        for _ in 0..144 {
-            b.step(1.0 / 144.0);
-        }
-        assert!((a.pos - b.pos).abs() < 0.01);
     }
 }

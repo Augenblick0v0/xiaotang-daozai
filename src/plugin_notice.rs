@@ -1,3 +1,7 @@
+#[path = "plugin_notice_interaction.rs"]
+mod interaction;
+pub(crate) use interaction::{Answer, Decision, Interaction};
+
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -44,6 +48,7 @@ pub(crate) struct Completion {
     pub markdown: String,
     pub title: Option<String>,
     pub action_label: Option<String>,
+    pub interaction: Option<Interaction>,
 }
 
 #[derive(Debug)]
@@ -95,8 +100,12 @@ enum Action {
         #[serde(flatten)]
         card: CardInput,
         ttl_seconds: u64,
+        interaction: Option<Interaction>,
     },
     StatusClear {
+        id: String,
+    },
+    PollDecision {
         id: String,
     },
     PollOpen,
@@ -141,6 +150,7 @@ impl CardInput {
             markdown: self.markdown.unwrap_or_default(),
             session: self.session,
             action_label: self.action_label,
+            interaction: None,
         })
     }
 }
@@ -156,6 +166,7 @@ struct LiveStatus {
     key: String,
     card: Completion,
     expires: Instant,
+    decision: Option<Decision>,
 }
 
 struct Received {
@@ -265,10 +276,22 @@ impl State {
         let expires = now + ttl;
         let source = card.source.clone();
         let current = self.statuses.get(&source);
+        if current.is_some_and(|status| {
+            status.card.interaction.is_some()
+                && (status.key != key || status.card.session != card.session
+                    || status.card.interaction != card.interaction)
+        }) {
+            return Err("busy");
+        }
+        let mut decision = None;
         if let Some(current) =
-            current.filter(|status| status.key == key && status.card.session == card.session)
+            current.filter(|status| {
+                status.key == key && status.card.session == card.session
+                    && status.card.interaction == card.interaction
+            })
         {
             card.id.clone_from(&current.card.id);
+            decision = current.decision.clone();
             if current.card != card || expires < current.expires {
                 self.dirty_statuses.insert(source.clone());
             }
@@ -283,7 +306,7 @@ impl State {
             self.dirty_statuses.insert(source.clone());
         }
         self.statuses
-            .insert(source, LiveStatus { key, card, expires });
+            .insert(source, LiveStatus { key, card, expires, decision });
         Ok(())
     }
 
@@ -367,6 +390,7 @@ impl State {
                     markdown: markdown.unwrap_or_default(),
                     title: None,
                     action_label: None,
+                    interaction: None,
                 };
                 if let Err(error) = self.queue_notice(card, now) {
                     return failure(error);
@@ -380,12 +404,21 @@ impl State {
                     return failure(error);
                 }
             }
-            Action::StatusUpdate { card, ttl_seconds } => {
-                let Some(card) = card.into_card(&req.source, name) else {
+            Action::StatusUpdate { card, ttl_seconds, interaction } => {
+                let Some(mut card) = card.into_card(&req.source, name) else {
                     return failure("invalid_card");
                 };
                 if !(2..=120).contains(&ttl_seconds) {
                     return failure("invalid_ttl");
+                }
+                if let Some(interaction) = interaction {
+                    if !preview {
+                        return failure("interaction_hidden");
+                    }
+                    if card.session.is_none() || !interaction.valid() {
+                        return failure("invalid_interaction");
+                    }
+                    card.interaction = Some(interaction);
                 }
                 if let Err(error) = self.set_status(card, now, Duration::from_secs(ttl_seconds)) {
                     return failure(error);
@@ -402,6 +435,14 @@ impl State {
                 {
                     self.clear_status(&req.source);
                 }
+            }
+            Action::PollDecision { id } => {
+                let Some(status) = self.statuses.get(&req.source).filter(|status| {
+                    preview && status.key == id && status.card.interaction.is_some()
+                }) else {
+                    return failure("interaction_expired");
+                };
+                return json!({"ok": true, "preview": true, "decision": status.decision});
             }
             Action::PollOpen => {
                 let open = self
@@ -580,8 +621,13 @@ impl Bridge {
                     redact(completion);
                 }
             }
-            for status in state.statuses.values_mut() {
-                redact(&mut status.card);
+            let sources: Vec<_> = state.statuses.keys().cloned().collect();
+            for source in sources {
+                if state.statuses[&source].card.interaction.is_some() {
+                    state.clear_status(&source);
+                } else {
+                    redact(&mut state.statuses.get_mut(&source).unwrap().card);
+                }
             }
         }
         state.preview = preview;
@@ -652,6 +698,22 @@ impl Bridge {
         Ok(())
     }
 
+    pub(crate) fn decide(&self, source: &str, id: &str, decision: Decision) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.muted || !state.preview || !state.sources.contains_key(source) {
+            return false;
+        }
+        state.expire(Instant::now());
+        let Some(status) = state.statuses.get_mut(source).filter(|status| {
+            status.card.id == id && status.decision.is_none()
+                && status.card.interaction.as_ref().is_some_and(|offer| offer.accepts(&decision))
+        }) else {
+            return false;
+        };
+        status.decision = Some(decision);
+        true
+    }
+
     fn write_connection(&self, id: &str, token: &str, port: u16) -> Result<(), String> {
         let descriptor = json!({
             "version": VERSION, "host": "127.0.0.1", "port": port,
@@ -688,6 +750,7 @@ fn valid_text(value: &str, max_bytes: usize) -> bool {
 
 fn redact(card: &mut Completion) {
     card.markdown.clear();
+    card.interaction = None;
     if let Some(title) = &mut card.title {
         title.clear();
     }
@@ -898,6 +961,69 @@ mod tests {
             body[name] = connection[name].clone();
         }
         state.handle(serde_json::from_value(body).unwrap(), now)
+    }
+
+    #[test]
+    fn dsh_interactions_remain_bound_to_the_original_live_request() {
+        let dir = TestDir::new();
+        let mut bridge = Bridge::start(&dir.0, egui::Context::default()).unwrap();
+        bridge.authorize("dsh", "DeepSeek Harness").unwrap();
+        bridge.authorize("other", "其他来源").unwrap();
+        let dsh = descriptor(&bridge, "dsh");
+        let other = descriptor(&bridge, "other");
+        let offer = json!({"method":"status_update","id":"request-1","title":"等待审批",
+            "session":"fixture-session","ttl_seconds":30,"interaction":{"kind":"approval",
+            "tool":"fixture","cwd":"D:/fixture","operation":"echo fixture","reason":"测试"}});
+        assert_eq!(exchange(&dsh, offer.clone())["error"], "interaction_hidden");
+        bridge.display(true, true);
+        assert_eq!(exchange(&dsh, offer.clone())["ok"], true);
+        let events = bridge.drain();
+        let [Event::StatusChanged { card: Some(card), .. }] = events.as_slice() else { panic!("等待审批卡") };
+        assert_eq!(exchange(&other, json!({"method":"poll_decision","id":"request-1"}))["error"], "interaction_expired");
+        assert!(!bridge.decide("dsh", "old", Decision::AllowOnce));
+        assert!(!bridge.decide("other", &card.id, Decision::AllowOnce));
+        assert_eq!(exchange(&dsh, json!({"method":"poll_decision","id":"request-1"}))["decision"], Value::Null);
+        assert!(bridge.decide("dsh", &card.id, Decision::Deny));
+        assert!(!bridge.decide("dsh", &card.id, Decision::AllowOnce));
+        let poll = json!({"method":"poll_decision","id":"request-1"});
+        assert_eq!(exchange(&dsh, poll.clone())["decision"]["decision"], "deny");
+        assert_eq!(exchange(&dsh, poll.clone())["decision"]["decision"], "deny");
+        let mut replacement = offer;
+        replacement["id"] = json!("request-2");
+        {
+            let mut state = bridge.state.lock().unwrap();
+            assert_eq!(request_at(&mut state, &dsh, replacement, Instant::now() + STATUS_INTERVAL)["error"], "busy");
+        }
+        bridge.display(true, false);
+        assert_eq!(exchange(&dsh, poll)["error"], "interaction_expired");
+        assert!(!bridge.decide("dsh", &card.id, Decision::Deny));
+    }
+
+    #[test]
+    fn dsh_question_rejects_mismatched_answers_and_preserves_multiple_choices() {
+        let dir = TestDir::new();
+        let mut bridge = Bridge::start(&dir.0, egui::Context::default()).unwrap();
+        bridge.authorize("dsh", "DeepSeek Harness").unwrap();
+        bridge.display(true, true);
+        let dsh = descriptor(&bridge, "dsh");
+        assert_eq!(exchange(&dsh, json!({"method":"status_update","id":"question","title":"等待回答",
+            "session":"fixture-session","ttl_seconds":4,"interaction":{"kind":"question","questions":[
+                {"id":"one","prompt":"可多选","multiple":true,"options":[{"label":"甲"},{"label":"乙"}]},
+                {"id":"two","prompt":"自行填写"}
+            ]}}))["ok"], true);
+        let events = bridge.drain();
+        let [Event::StatusChanged { card: Some(card), .. }] = events.as_slice() else { panic!("等待提问卡") };
+        assert!(!bridge.decide("dsh", &card.id, Decision::Answer { answers: vec![Answer { id: "other".into(), ..Answer::default() }] }));
+        assert!(bridge.decide("dsh", &card.id, Decision::Answer { answers: vec![
+            Answer { id: "one".into(), selected: vec!["甲".into(), "乙".into()], custom: String::new() },
+            Answer { id: "two".into(), custom: "自己的答案".into(), ..Answer::default() },
+        ] }));
+        let result = exchange(&dsh, json!({"method":"poll_decision","id":"question"}));
+        assert_eq!(result["decision"]["answers"], json!([
+            {"id":"one","selected":["甲","乙"]},{"id":"two","selected":[],"custom":"自己的答案"}
+        ]));
+        assert_eq!(exchange(&dsh, json!({"method":"status_clear","id":"question"}))["ok"], true);
+        assert_eq!(exchange(&dsh, json!({"method":"poll_decision","id":"question"}))["error"], "interaction_expired");
     }
 
     #[test]

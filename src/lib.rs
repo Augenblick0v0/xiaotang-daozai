@@ -18,6 +18,8 @@ mod plugin_notice;
 mod plugin_notice_settings;
 #[cfg(windows)]
 mod plugin_notice_ui;
+#[cfg(all(windows, feature = "sdk-js"))]
+mod codex_live_ui;
 pub mod poll_clock;
 pub mod resources;
 pub mod anim;
@@ -38,6 +40,8 @@ pub mod skin_paint;
 pub mod icons;
 pub mod input;
 pub mod lyrics;
+#[cfg(feature="sdk-js")]
+mod lyrics_style;
 pub mod mail;
 pub mod mail_format;
 mod mail_reader;
@@ -47,6 +51,7 @@ pub mod clipboard;
 pub mod side_dock;
 mod task_picker;
 pub mod model;
+pub mod locale;
 pub mod renderer;
 #[cfg(all(windows, feature = "sdk-material"))]
 pub mod material;

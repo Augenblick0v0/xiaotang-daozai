@@ -35,19 +35,25 @@ pub(crate) struct State {
     snapshot: Option<Snapshot>,
     pending: Option<mpsc::Receiver<Event>>,
     next_check: Option<Instant>,
+    open_check: bool,
 }
 
 enum Event {
     Cached(Snapshot),
-    Checked(Option<Snapshot>, Instant),
+    Checked { snapshot: Option<Snapshot>, next: Instant, attempted: bool },
 }
 
 impl State {
     pub(crate) fn new(cache_dir: PathBuf) -> Self {
-        Self { cache_dir, snapshot: None, pending: None, next_check: None }
+        Self { cache_dir, snapshot: None, pending: None, next_check: None, open_check: false }
     }
 
     pub(crate) fn snapshot(&self) -> Option<&Snapshot> { self.snapshot.as_ref() }
+
+    pub(crate) fn refresh_on_open(&mut self, ctx: &egui::Context) {
+        self.open_check = true;
+        self.refresh(ctx);
+    }
 
     pub(crate) fn refresh(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
@@ -55,8 +61,10 @@ impl State {
             loop {
                 match pending.try_recv() {
                     Ok(Event::Cached(snapshot)) => self.snapshot = Some(snapshot),
-                    Ok(Event::Checked(snapshot, next)) => {
+                    Ok(Event::Checked { snapshot, next, attempted }) => {
                         if let Some(snapshot) = snapshot { self.snapshot = Some(snapshot); }
+                        // 已经联网的任务可以满足同时到达的点击，仅读缓存的任务则继续检查。
+                        if attempted { self.open_check = false; }
                         self.next_check = Some(next);
                         self.pending = None;
                         break;
@@ -64,14 +72,15 @@ impl State {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.next_check = Some(now + RETRY_AFTER);
                         self.pending = None;
-                        return;
+                        break;
                     }
                     Err(mpsc::TryRecvError::Empty) => return,
                 }
             }
         }
-        if cfg!(test) || self.next_check.is_some_and(|next| now < next) { return; }
+        if cfg!(test) || (!self.open_check && self.next_check.is_some_and(|next| now < next)) { return; }
 
+        let force = std::mem::take(&mut self.open_check);
         let cache_dir = self.cache_dir.clone();
         let mut version = self.snapshot.as_ref().map(|s| s.version.clone());
         let viewport = ctx.viewport_id();
@@ -89,10 +98,12 @@ impl State {
                 }
             }
             let known = version.as_deref();
-            let (snapshot, next) = check_when_due(&cache_dir, known, || {
+            let mut attempted = false;
+            let (snapshot, next) = check_when_due(&cache_dir, known, force, || {
+                attempted = true;
                 check(&crate::quota::http_agent(), BASE_URL, known, &cache_dir)
             });
-            let _ = tx.send(Event::Checked(snapshot, next));
+            let _ = tx.send(Event::Checked { snapshot, next, attempted });
             ctx.request_repaint_of(viewport);
         });
         if worker.is_ok() {
@@ -106,11 +117,14 @@ impl State {
 fn check_when_due(
     cache_dir: &Path,
     known: Option<&str>,
+    force: bool,
     fetch: impl FnOnce() -> Result<Option<Snapshot>, ()>,
 ) -> (Option<Snapshot>, Instant) {
     let marker = cache_dir.join(CHECK_FILE);
-    if let Some(remaining) = remaining_wait(&marker, known) {
-        return (None, Instant::now() + remaining);
+    if !force {
+        if let Some(remaining) = remaining_wait(&marker, known) {
+            return (None, Instant::now() + remaining);
+        }
     }
 
     let result = fetch();
@@ -364,24 +378,49 @@ mod tests {
         let (manifest, recent, wall) = fixture();
         let dir = std::env::temp_dir().join(format!("daozai-supporters-check-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap()));
         let snapshot = manifest.snapshot(&recent, &wall).unwrap();
-        assert!(check_when_due(&dir, None, || Ok(Some(snapshot))).0.is_some());
+        assert!(check_when_due(&dir, None, false, || Ok(Some(snapshot))).0.is_some());
         let marker = dir.join(CHECK_FILE);
         let opened = fs::OpenOptions::new().write(true).open(&marker).unwrap();
         let age = Duration::from_secs(60 * 60);
         opened.set_times(FileTimes::new().set_modified(SystemTime::now() - age)).unwrap();
         drop(opened);
-        let (_, next) = check_when_due(&dir, Some(&manifest.version), || panic!("有效缓存应跳过网络"));
+        let (_, next) = check_when_due(&dir, Some(&manifest.version), false, || panic!("有效缓存应跳过网络"));
         let remaining = next.saturating_duration_since(Instant::now());
         assert!(remaining <= CHECK_AFTER - age);
         assert!(remaining > CHECK_AFTER - age - Duration::from_secs(60));
 
+        let newest = manifest_for(108, &recent, &wall);
+        let snapshot = newest.snapshot(&recent, &wall).unwrap();
+        let (updated, _) = check_when_due(&dir, Some(&manifest.version), true, || Ok(Some(snapshot)));
+        assert_eq!(updated.unwrap().version, newest.version);
+        assert_eq!(fs::read(&marker).unwrap(), newest.version.as_bytes());
+
         // 成功标记没有对应快照时，即使同进程刚启动也要去取数据。
-        let (_, retry) = check_when_due(&dir, None, || Err(()));
+        let (_, retry) = check_when_due(&dir, None, false, || Err(()));
         assert!(retry.saturating_duration_since(Instant::now()) <= RETRY_AFTER);
         assert_eq!(fs::read(&marker).unwrap(), CHECK_FAILED);
-        check_when_due(&dir, None, || panic!("首次离线后的重启应遵守失败退避"));
+        check_when_due(&dir, None, false, || panic!("首次离线后的重启应遵守失败退避"));
         fs::remove_file(marker).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn supporters_click_is_only_satisfied_by_a_network_attempt() {
+        let ctx = egui::Context::default();
+        for attempted in [false, true] {
+            let mut state = State::new(PathBuf::new());
+            let (tx, rx) = mpsc::channel();
+            state.pending = Some(rx);
+            state.refresh_on_open(&ctx);
+            assert!(state.open_check);
+
+            let (manifest, recent, wall) = fixture();
+            tx.send(Event::Cached(manifest.snapshot(&recent, &wall).unwrap())).unwrap();
+            tx.send(Event::Checked { snapshot: None, next: Instant::now() + CHECK_AFTER, attempted }).unwrap();
+            state.refresh(&ctx);
+            assert_eq!(state.open_check, !attempted);
+            assert_eq!(state.snapshot().unwrap().version, manifest.version);
+        }
     }
 
     #[test]
@@ -390,7 +429,7 @@ mod tests {
         let mut state = State::new(PathBuf::new());
         let (tx, rx) = mpsc::channel();
         tx.send(Event::Cached(manifest.snapshot(&recent, &wall).unwrap())).unwrap();
-        tx.send(Event::Checked(None, Instant::now() + RETRY_AFTER)).unwrap();
+        tx.send(Event::Checked { snapshot: None, next: Instant::now() + RETRY_AFTER, attempted: true }).unwrap();
         state.pending = Some(rx);
         state.refresh(&egui::Context::default());
         assert_eq!(state.snapshot().unwrap().version, manifest.version);

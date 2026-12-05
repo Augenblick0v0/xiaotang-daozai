@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "岛仔 SDK v1 插件清单（评审稿）",
+  "title": "岛仔 SDK 插件清单（API 1 和 2）",
   "type": "object",
   "properties": {
     "id": {
@@ -49,7 +49,7 @@
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
     },
     "api": {
-      "const": 1,
+      "enum": [1, 2],
       "description": "插件要求的接口主版本。高于宿主支持版本时，安装提示需要更新岛仔。"
     },
     "runtime": {
@@ -108,19 +108,26 @@
           "storage",
           "timer",
           "action",
+          "browser.open",
           "event",
           "notice",
+          "file.drop",
+          "navigation.goto",
+          "codex.tasks",
+          "input.state",
           "network",
           "file.read",
           "appearance.pet",
+          "appearance.pet-body",
           "appearance.icon",
-          "appearance.font"
+          "appearance.font",
+          "appearance.lyrics"
         ]
       },
       "maxItems": 32,
       "uniqueItems": true
     },
-    "refreshSeconds": {"type":"integer","minimum":60,"maximum":86400,"default":60},
+    "refreshSeconds": {"type":"integer","minimum":5,"maximum":86400,"default":60},
     "network": {
       "type": "object",
       "properties": {
@@ -133,32 +140,47 @@
         },
         "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"},
         "sources": {
-          "description": "实验。每个来源的 key 须唯一。URL 占位符只能出现在路径和查询串。",
+          "description": "每个来源的 key 须唯一。URL 路径和查询串可使用 settings 占位符及 UTC 时间占位符。",
           "type": "array", "minItems": 1, "maxItems": 3,
           "items": {
             "type": "object",
             "properties": {
               "key": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
-              "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"}
+              "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"},
+              "credential": {"$ref": "#/$defs/networkCredentialId", "description": "引用 network.credentials 中完全匹配的 ID。使用命名凭据时，省略表示匿名请求。"},
+              "headers": {
+                "type": "object", "maxProperties": 2,
+                "description": "来源的固定公开请求头。名称忽略大小写且须唯一，并与凭据使用的请求头区分。",
+                "propertyNames": {"pattern": "^[Aa][Nn][Tt][Hh][Rr][Oo][Pp][Ii][Cc]-(?:[Vv][Ee][Rr][Ss][Ii][Oo][Nn]|[Bb][Ee][Tt][Aa])$"},
+                "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~](?:[ -~]*[!-~])?$", "not": {"pattern": "[^ -~]"}},
+                "if": {"minProperties": 2},
+                "then": {"not": {"anyOf": [
+                  {"propertyNames": {"pattern": "-[Vv][Ee][Rr][Ss][Ii][Oo][Nn]$"}},
+                  {"propertyNames": {"pattern": "-[Bb][Ee][Tt][Aa]$"}}
+                ]}}
+              }
             },
             "required": ["key", "url"],
             "additionalProperties": false
           }
         },
         "minRefreshSeconds": {"type": "integer", "minimum": 60, "maximum": 86400},
-        "credential": {
-          "type": "object",
-          "properties": {
-            "label": {"type": "string", "minLength": 1, "maxLength": 80},
-            "header": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9!#$%&'*+.^_\u0060|~-]+$"},
-            "prefix": {"type": "string", "maxLength": 80, "pattern": "^[ -~]*$"}
-          },
-          "required": ["label", "header"],
-          "additionalProperties": false
+        "credential": {"$ref": "#/$defs/networkCredential", "unevaluatedProperties": false},
+        "credentials": {
+          "description": "命名凭据。ID 忽略大小写时也须唯一，来源按 ID 引用。",
+          "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/networkCredential",
+            "properties": {"id": {"$ref": "#/$defs/networkCredentialId"}},
+            "required": ["id"], "unevaluatedProperties": false
+          }
         }
       },
       "required": ["hosts"],
-      "not": {"required": ["url", "sources"]},
+      "dependentRequired": {"credentials": ["sources"]},
+      "not": {"anyOf": [{"required": ["url", "sources"]}, {"required": ["credential", "credentials"]}]},
+      "if": {"required": ["sources"], "properties": {"sources": {"contains": {"required": ["credential"]}}}},
+      "then": {"required": ["credentials"]},
       "additionalProperties": false
     },
     "attribution": {
@@ -268,7 +290,24 @@
     },
     "events": {
       "description": "订阅宿主事件，声明 event 能力时必填。",
-      "const": ["focus.finished"]
+      "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
+      "items": {"enum": ["focus.finished", "device.use", "keyboard.key"]}
+    },
+    "keyboardKeys": {
+      "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[0-9]$"}
+    },
+    "fileDrop": {
+      "type": "object", "required": ["extensions"], "additionalProperties": false,
+      "properties": {
+        "mode": {"enum": ["text", "image"], "default": "text"},
+        "extensions": {
+          "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9]{1,10}$"}
+        }
+      },
+      "if": {"required": ["mode"], "properties": {"mode": {"const": "image"}}},
+      "then": {"properties": {"extensions": {"items": {"enum": ["png", "jpg", "jpeg", "webp"]}}}}
     },
     "actions": {
       "description": "待宿主实现。列出可供用户点击或提交的动作名称。",
@@ -338,6 +377,13 @@
       },
       "maxItems": 32
     },
+    "settingsInfo": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {"$ref": "#/$defs/settingsInfoBlock"},
+      "description": "只读设置区，需 API 2。同一插件各区块标题唯一，由宿主检查。"
+    },
     "data": {
       "type": "array",
       "uniqueItems": true,
@@ -373,6 +419,218 @@
   ],
   "additionalProperties": false,
   "$defs": {
+    "statusIslandInteraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "body",
+        "buttons"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "buttons": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "label"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,39}$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8
+              }
+            }
+          }
+        }
+      }
+    },
+    "statusIslandInteractionOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "const": "confirm"
+            },
+            "button": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "button"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "enum": [
+                "cancel",
+                "timeout"
+              ]
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "settingsInfoText": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+      "not": {"pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"}
+    },
+    "settingsInfoKey": {
+      "$ref": "#/$defs/settingsInfoText",
+      "maxLength": 64
+    },
+    "settingsInfoBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "source", "labelField"],
+      "properties": {
+        "title": {"$ref": "#/$defs/settingsInfoText", "maxLength": 80},
+        "description": {"$ref": "#/$defs/settingsInfoText", "maxLength": 240},
+        "collapsed": {"type": "boolean", "default": true},
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file"],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1,
+              "description": "JS 插件引用清单 data 中的确切文件名，无线设备兼容包引用其入口文件。"
+            },
+            "rows": {
+              "$ref": "#/$defs/settingsInfoKey",
+              "description": "顶层数组字段名。省略时使用 JSON 根数组。"
+            }
+          }
+        },
+        "labelField": {"$ref": "#/$defs/settingsInfoKey"},
+        "valueFields": {
+          "type": "array",
+          "default": [],
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/settingsInfoKey"}
+        },
+        "separator": {
+          "type": "string",
+          "default": " ",
+          "maxLength": 8,
+          "not": {"pattern": "[\\u0000-\\u001F\\u007F-\\u009F]"}
+        }
+      }
+    },
+    "networkCredentialId": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,39}$"},
+    "networkCredential": {
+      "type": "object", "required": ["label", "header"],
+      "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": 80},
+        "header": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9!#$%&'*+.^_\u0060|~-]+$"},
+        "prefix": {"type": "string", "maxLength": 80, "pattern": "^[ -~]*$"},
+        "exchange": {
+          "description": "由宿主用已授权凭据换取短效令牌。URL 须使用 network.hosts 中的固定 HTTPS 地址。body 中恰有一个值为 $raw。",
+          "type": "object", "additionalProperties": false,
+          "required": ["url", "method", "body", "token_path", "expires_in_path"],
+          "properties": {
+            "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/?#!@]+(?:/[^?#]*)?$"},
+            "method": {"const": "POST"},
+            "body": {
+              "type": "object", "minProperties": 1, "maxProperties": 8,
+              "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,39}$"},
+              "additionalProperties": {"type": "string", "maxLength": 256, "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"}
+            },
+            "token_path": {"$ref": "#/$defs/credentialExchangePath"},
+            "expires_in_path": {"$ref": "#/$defs/credentialExchangePath"}
+          }
+        }
+      }
+    },
+    "credentialExchangePath": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,39}(?:\\.[A-Za-z_][A-Za-z0-9_-]{0,39}){0,7}$"
+    },
+    "lyricsInk": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+    "lyricsTrack": {
+      "type": "object", "required": ["from", "to"], "additionalProperties": false,
+      "properties": {
+        "from": {"type": "number"}, "to": {"type": "number"},
+        "driver": {"enum": ["line", "segment"], "default": "line"},
+        "easing": {"enum": ["linear", "smooth", "pulse"], "default": "linear"}
+      }
+    },
+    "lyricsSurface": {
+      "type": "object", "minProperties": 1, "additionalProperties": false,
+      "properties": {
+        "base": {"$ref": "#/$defs/lyricsInk"},
+        "highlight": {
+          "type": "object", "required": ["mode", "colors"], "additionalProperties": false,
+          "properties": {
+            "mode": {"enum": ["line", "segment"]},
+            "colors": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/lyricsInk"}}
+          }
+        },
+        "opacity": {"allOf": [
+          {"$ref": "#/$defs/lyricsTrack"},
+          {"properties": {"from": {"minimum": 0.25, "maximum": 1}, "to": {"minimum": 0.25, "maximum": 1}}}
+        ]},
+        "offsetY": {"allOf": [
+          {"$ref": "#/$defs/lyricsTrack"},
+          {"properties": {"from": {"minimum": -3, "maximum": 3}, "to": {"minimum": -3, "maximum": 3}}}
+        ]},
+        "outline": {
+          "type": "object", "required": ["color", "width"], "additionalProperties": false,
+          "properties": {
+            "color": {"$ref": "#/$defs/lyricsInk"},
+            "width": {"type": "number", "minimum": 0.25, "maximum": 1.5}
+          }
+        }
+      }
+    },
+    "lyricsPackEntry": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "version": {"enum": [1, 2], "default": 1},
+        "active": {"$ref": "#/$defs/lyricsInk"},
+        "inactive": {"$ref": "#/$defs/lyricsInk"},
+        "island": {"$ref": "#/$defs/lyricsSurface"},
+        "expanded": {"$ref": "#/$defs/lyricsSurface"}
+      },
+      "if": {"required": ["version"], "properties": {"version": {"const": 2}}},
+      "then": {"anyOf": [{"required": ["island"]}, {"required": ["expanded"]}]},
+      "else": {"allOf": [
+        {"anyOf": [{"required": ["active"]}, {"required": ["inactive"]}]},
+        {"not": {"anyOf": [{"required": ["island"]}, {"required": ["expanded"]}]}}
+      ]}
+    },
     "fontPackEntry": {
       "type": "object", "required": ["fonts"], "additionalProperties": false,
       "properties": {
@@ -530,6 +788,24 @@
         }
       ]
     },
+    "pinnedPrimary": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["view"],
+          "properties": {
+            "view": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
+            "item": {"type": "string", "minLength": 1, "maxLength": 128}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "label"],
+          "properties": {
+            "action": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
+            "label": {"type": "string", "minLength": 1, "maxLength": 6}
+          }
+        }
+      ]
+    },
     "pinnedCanvas": {
       "type": "object",
       "required": ["width", "nodes"],
@@ -537,6 +813,7 @@
       "properties": {
         "width": {"type": "number", "minimum": 1, "maximum": 156},
         "fit_width": {"type": "boolean"},
+        "primary": {"$ref": "#/$defs/pinnedPrimary"},
         "height": {"const": 22},
         "nodes": {"type": "array", "maxItems": 60, "items": {"$ref": "#/$defs/canvasNode"}},
         "binds": {"$ref": "#/$defs/canvas/properties/binds"}
@@ -544,6 +821,7 @@
     },
     "pinnedOutput": {
       "type": "object",
+      "dependentRequired": {"side_canvas": ["canvas"]},
       "oneOf": [
         {"required": ["text"], "not": {"required": ["canvas"]}},
         {"required": ["canvas"], "not": {"anyOf": [{"required": ["text"]}, {"required": ["value"]}, {"required": ["icon"]}]}}
@@ -554,6 +832,8 @@
         "value": {"type": ["string", "number", "object", "null"]},
         "icon": {"enum": ["clock", "chart", "coin", "calendar", "cup", "cloud"]},
         "sensitive": {"type": "boolean"},
+        "primary": {"$ref": "#/$defs/pinnedPrimary"},
+        "side_canvas": {"$ref": "#/$defs/pinnedCanvas"},
         "canvas": {"oneOf": [
           {"$ref": "#/$defs/pinnedCanvas"},
           {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pinnedCanvas"}}
@@ -628,7 +908,7 @@
           "pattern": "^(?!.*\\.\\.)(?!.*[. ]/)(?!.*[\\u0000-\\u001F\\u007F-\\u009F])[^/\\\\:<>\"|?*]+(?:/[^/\\\\:<>\"|?*]+)*\\.(?:[Pp][Nn][Gg]|[Ss][Vv][Gg])$"
         },
         "fit": {"enum": ["cover", "contain"], "default": "contain"},
-        "icon": {"enum": ["heart", "cake", "ring", "plane", "star", "gift", "flag", "calendar", "coffee", "coin", "sun", "moon"]},
+        "icon": {"enum": ["heart", "cake", "ring", "plane", "star", "gift", "flag", "calendar", "coffee", "coin", "sun", "moon", "caps-lock"]},
         "pet": {
           "type": "object", "required": ["at", "size"], "additionalProperties": false,
           "properties": {
@@ -710,7 +990,7 @@
         }
       }
     },
-    "settingIcon": {"enum": ["heart", "cake", "ring", "plane", "star", "gift", "flag", "calendar", "coffee", "coin", "sun", "moon"]},
+    "settingIcon": {"enum": ["heart", "cake", "ring", "plane", "star", "gift", "flag", "calendar", "coffee", "coin", "sun", "moon", "caps-lock"]},
     "settingColor": {"enum": ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"]},
     "statusField": {
       "description": "脚本输出的 status.fields 子项。初始值的长度须符合 max。",
@@ -784,6 +1064,17 @@
   "allOf": [
     {
       "if": {
+        "properties": {
+          "runtime": {"const": "js"},
+          "owner": {"const": "status"},
+          "capabilities": {"contains": {"const": "timer"}},
+          "permissions": {"const": {"source.read": "loopback"}}
+        }
+      },
+      "else": {"properties": {"refreshSeconds": {"minimum": 60}}}
+    },
+    {
+      "if": {
         "properties": {"permissions": {
           "required": ["source.read"],
           "properties": {"source.read": {"const": "https"}}
@@ -801,7 +1092,7 @@
             "capabilities": {"contains": {"const": "action"}},
             "network": {"not": {"anyOf": [
               {"required": ["url"]}, {"required": ["sources"]},
-              {"required": ["credential"]}, {"required": ["minRefreshSeconds"]}
+              {"required": ["credential"]}, {"required": ["credentials"]}, {"required": ["minRefreshSeconds"]}
             ]}}
           }
         }
@@ -810,6 +1101,29 @@
     {
       "if": {"anyOf": [{"required": ["data"]}, {"required": ["timezones"]}]},
       "then": {"properties": {"runtime": {"const": "js"}}}
+    },
+    {
+      "if": {"required": ["settingsInfo"]},
+      "then": {
+        "properties": {"api": {"const": 2}},
+        "anyOf": [
+          {
+            "required": ["data"],
+            "properties": {"runtime": {"const": "js"}, "data": {"minItems": 1}}
+          },
+          {
+            "properties": {
+              "id": {"const": "daozai.wireless-receivers"},
+              "runtime": {"const": "assets"},
+              "settingsInfo": {
+                "items": {"properties": {"source": {"properties": {
+                  "file": {"const": "wireless-receivers.json"}
+                }}}}
+              }
+            }
+          }
+        ]
+      }
     },
     {
       "if": {"anyOf": [{"required": ["statusLayout"]}, {"required": ["titleAccent"]}]},
@@ -851,6 +1165,33 @@
       "else": {"not": {"required": ["events"]}}
     },
     {
+      "if": {"required": ["events"], "properties": {"events": {"contains": {"const": "keyboard.key"}}}},
+      "then": {
+        "required": ["keyboardKeys"],
+        "properties": {"owner": {"const": "status"}, "capabilities": {"contains": {"const": "navigation.goto"}}}
+      },
+      "else": {
+        "not": {"required": ["keyboardKeys"]},
+        "properties": {"capabilities": {"not": {"contains": {"const": "navigation.goto"}}}}
+      }
+    },
+    {
+      "if": {"properties": {"capabilities": {"contains": {"const": "file.drop"}}}},
+      "then": {"required": ["fileDrop"]},
+      "else": {"not": {"required": ["fileDrop"]}}
+    },
+    {
+      "if": {"anyOf": [
+        {"required": ["events"], "properties": {"events": {"contains": {"const": "device.use"}}}},
+        {"properties": {"capabilities": {"contains": {"enum": ["file.drop", "codex.tasks"]}}}}
+      ]},
+      "then": {"properties": {"runtime": {"const": "js"}, "owner": {"const": "status"}}}
+    },
+    {
+      "if": {"properties": {"capabilities": {"contains": {"const": "input.state"}}}},
+      "then": {"properties": {"runtime": {"const": "js"}, "owner": {"enum": ["pages", "status"]}}}
+    },
+    {
       "if": {"properties": {"capabilities": {"contains": {"enum": ["action", "event", "notice"]}}}},
       "then": {
         "properties": {
@@ -871,6 +1212,10 @@
           }
         }
       }
+    },
+    {
+      "if": {"properties": {"capabilities": {"contains": {"const": "browser.open"}}}},
+      "then": {"properties": {"capabilities": {"contains": {"const": "action"}}}}
     },
     {
       "if": {"properties": {"runtime": {"const": "material"}}},
@@ -916,7 +1261,7 @@
     {
       "if": {
         "properties": {
-          "capabilities": {"contains": {"enum": ["appearance.skin", "appearance.pet", "appearance.icon", "appearance.font"]}}
+          "capabilities": {"contains": {"enum": ["appearance.skin", "appearance.pet", "appearance.pet-body", "appearance.icon", "appearance.font", "appearance.lyrics"]}}
         }
       },
       "then": {
@@ -945,8 +1290,16 @@
             "then": {"properties": {"entry": {"const": "expressions.json"}}}
           },
           {
+            "if": {"properties": {"capabilities": {"const": ["appearance.pet-body"]}}},
+            "then": {"properties": {"entry": {"const": "body.json"}}}
+          },
+          {
             "if": {"properties": {"capabilities": {"const": ["appearance.font"]}}},
             "then": {"properties": {"entry": {"const": "fonts.json"}}}
+          },
+          {
+            "if": {"properties": {"capabilities": {"const": ["appearance.lyrics"]}}},
+            "then": {"properties": {"entry": {"const": "lyrics.json"}}}
           }
         ]
       }
@@ -954,13 +1307,13 @@
     {
       "if": {"properties": {"runtime": {"const": "assets"}}},
       "then": {"properties": {"capabilities": {"contains": {
-        "enum": ["appearance.skin", "appearance.pet", "appearance.icon", "appearance.font", "navigation.shortcuts", "mail.view", "wireless.receivers"]
+        "enum": ["appearance.skin", "appearance.pet", "appearance.pet-body", "appearance.icon", "appearance.font", "appearance.lyrics", "navigation.shortcuts", "mail.view", "wireless.receivers"]
       }}}}
     },
     {
       "if": {
         "anyOf": [
-          {"properties": {"owner": {"const": "pages"}}},
+          {"properties": {"owner": {"const": "pages"}, "runtime": {"const": "assets"}}},
           {"properties": {"capabilities": {"contains": {"const": "navigation.shortcuts"}}}}
         ]
       },
@@ -1030,7 +1383,7 @@
           "dataVersion": {"const": 1},
           "entry": {"pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.js$"},
           "capabilities": {
-            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "event", "notice", "island.pinned"]},
+            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "browser.open", "event", "notice", "island.pinned", "file.drop", "navigation.goto", "codex.tasks", "input.state"]},
             "contains": {"const": "status.page"}
           },
           "permissions": {
@@ -1041,6 +1394,16 @@
         "not": {"anyOf": [{"required": ["assets"]}, {"required": ["actions"]}]},
         "if": {"properties": {"settings": {"minItems": 1}}},
         "then": {"properties": {"capabilities": {"contains": {"const": "settings"}}}}
+      }
+    },
+    {
+      "if": {"properties": {"owner": {"const": "pages"}, "runtime": {"const": "js"}}},
+      "then": {
+        "properties": {"capabilities": {
+          "items": {"enum": ["island.pinned", "input.state", "settings", "timer", "storage"]},
+          "contains": {"const": "island.pinned"}
+        }},
+        "not": {"anyOf": [{"required": ["navigationIcon"]}, {"required": ["statusLayout"]}]}
       }
     },
     {

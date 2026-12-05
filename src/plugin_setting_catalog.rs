@@ -19,6 +19,7 @@ pub(crate) const ICONS: &[SettingIcon] = &[
     SettingIcon { name: "coin", label: "硬币", path: "M22 12C22 17.5 17.5 22 12 22C6.5 22 2 17.5 2 12C2 6.5 6.5 2 12 2C17.5 2 22 6.5 22 12Z M8 7L12 12L16 7 M8 12H16 M8 15H16 M12 12V18" },
     SettingIcon { name: "sun", label: "太阳", path: "M17 12C17 15 15 17 12 17C9 17 7 15 7 12C7 9 9 7 12 7C15 7 17 9 17 12Z M12 2V4 M12 20V22 M2 12H4 M20 12H22 M5 5L6 6 M18 18L19 19 M5 19L6 18 M18 6L19 5" },
     SettingIcon { name: "moon", label: "月亮", path: "M20 15C11 18 6 9 12 3C5 3 2 8 3 14C4 22 16 24 20 15Z" },
+    SettingIcon { name: "caps-lock", label: "大写锁定", path: include_str!("../assets/settings-icons/caps-lock.path") },
 ];
 
 pub(crate) fn icon_path(name: &str) -> Option<&'static str> {

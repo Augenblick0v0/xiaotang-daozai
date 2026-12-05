@@ -1,6 +1,6 @@
 [package]
 name = "daozai"
-version = "0.6.71"
+version = "0.6.74"
 edition = "2021"
 license = "MIT"
 description = "岛仔：Windows 顶部的桌面伙伴与信息岛"
@@ -14,6 +14,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "daozai"
 path = "src/main.rs"
+
+[[bin]]
+name = "daozai-codex-adapter"
+path = "src/bin/daozai-codex-adapter.rs"
 
 # 无窗口演示录制器：脚本驱动 + 软件光栅化，输出 RGBA 帧流给 ffmpeg。
 [[bin]]
@@ -134,8 +138,9 @@ windows = { version = "0.58", features = [
   "Win32_Devices_Properties",
   "Win32_Devices_Bluetooth",
   "Devices_Bluetooth", "Devices_Enumeration", "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Bluetooth_Advertisement", "implement",
 ] }
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_EventLog", "Win32_System_ProcessStatus"] }
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Devices_Display", "Win32_Security", "Win32_System_EventLog", "Win32_System_ProcessStatus"] }
 # v0.5.5 邮件：IMAP 走系统 TLS，凭据进 Windows 凭据管理器。
 imap = "2.4"
 imap-proto = "0.10.2"
@@ -145,6 +150,7 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 
 [target.'cfg(windows)'.dev-dependencies]
 egui-wgpu = { version = "0.31", default-features = false, features = ["surface-test"] }
+pollster = "0.4"
 
 [profile.release]
 opt-level = 3

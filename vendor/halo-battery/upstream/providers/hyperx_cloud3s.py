@@ -105,6 +105,10 @@ def _order(d: dict) -> Tuple[int, int]:
     return (0 if page >= 0xFF00 else 1, page)
 
 
+def _can_write(d: dict) -> bool:
+    return (d.get("usage_page"), d.get("usage")) != (0x01C0, 0x0001)
+
+
 class HyperXCloud3SProvider(Provider):
     name = "hyperx_cloud3s"
 
@@ -118,7 +122,7 @@ class HyperXCloud3SProvider(Provider):
         for d in sorted(mine, key=_order):
             dev = hid.device()
             try:
-                dev.open_path(d["path"])
+                dev.open_path(d["path"], read_only=not _can_write(d))
             except (OSError, IOError) as e:
                 self._diag.append(f"  open {d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}: {e}")
                 continue
@@ -146,14 +150,15 @@ class HyperXCloud3SProvider(Provider):
 
     def _send(self, pid: int, handles, cmd: int) -> Optional[bytes]:
         """Send the request to the remembered collection, or find one that takes it."""
+        writers = [(d, dev) for d, dev in handles if _can_write(d)]
         cached = self._path.get(pid)
-        for d, dev in handles:
+        for d, dev in writers:
             if d["path"] == cached:
                 if self._write(dev, cmd):
                     return cached
                 self._path.pop(pid, None)
                 break
-        for d, dev in handles:
+        for d, dev in writers:
             label = f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"
             if self._write(dev, cmd):
                 self._diag.append(f"  cmd {cmd:02x}: output report taken by {label}")

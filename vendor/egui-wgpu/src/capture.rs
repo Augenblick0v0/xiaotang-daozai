@@ -1,7 +1,38 @@
 use egui::{UserData, ViewportId};
 use epaint::ColorImage;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    mpsc, Arc, Mutex,
+};
+
+/// 同时等待读回的截图上限。GPU 迟迟不交回映射时（设备繁忙、窗口被遮挡），
+/// 不再每帧新建一个整窗大小的读回缓冲；本帧跳过截图，调用方下一帧会重新请求。
+const MAX_READBACKS_IN_FLIGHT: usize = 3;
 use wgpu::{BindGroupLayout, MultisampleState, StoreOp};
+
+/// 使用交换链物理像素坐标的截图裁区，原点在左上角。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReadbackRegion {
+    /// 请求截图时的交换链尺寸。
+    pub surface: [u32; 2],
+    /// 裁区左上角。
+    pub origin: [u32; 2],
+    /// 裁区宽高。
+    pub size: [u32; 2],
+}
+
+impl ReadbackRegion {
+    fn is_crop_of(self, surface: [u32; 2]) -> bool {
+        self.surface == surface
+            && self.size != surface
+            && (0..2).all(|axis| {
+                self.size[axis] != 0
+                    && self.origin[axis]
+                        .checked_add(self.size[axis])
+                        .is_some_and(|end| end <= surface[axis])
+            })
+    }
+}
 
 /// A texture and a buffer for reading the rendered frame back to the cpu.
 /// The texture is required since [`wgpu::TextureUsages::COPY_SRC`] is not an allowed
@@ -12,10 +43,11 @@ use wgpu::{BindGroupLayout, MultisampleState, StoreOp};
 /// to the cpu.
 pub struct CaptureState {
     available_buffer: Arc<Mutex<Option<wgpu::Buffer>>>,
-    padding: BufferPadding,
     pub texture: wgpu::Texture,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
+    /// 已提交、尚未交回映射的读回数。
+    in_flight: Arc<AtomicUsize>,
 }
 
 pub type CaptureReceiver = mpsc::Receiver<(ViewportId, Vec<UserData>, ColorImage)>;
@@ -53,15 +85,14 @@ impl CaptureState {
 
         let bind_group_layout = pipeline.get_bind_group_layout(0);
 
-        let (texture, padding, bind_group) =
-            Self::create_texture(device, surface_texture, &bind_group_layout);
+        let (texture, bind_group) = Self::create_texture(device, surface_texture, &bind_group_layout);
 
         Self {
             available_buffer: Default::default(),
-            padding,
             texture,
             pipeline,
             bind_group,
+            in_flight: Default::default(),
         }
     }
 
@@ -69,7 +100,7 @@ impl CaptureState {
         device: &wgpu::Device,
         surface_texture: &wgpu::Texture,
         layout: &BindGroupLayout,
-    ) -> (wgpu::Texture, BufferPadding, wgpu::BindGroup) {
+    ) -> (wgpu::Texture, wgpu::BindGroup) {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("egui_screen_capture_texture"),
             size: surface_texture.size(),
@@ -83,8 +114,6 @@ impl CaptureState {
             view_formats: &[],
         });
 
-        let padding = BufferPadding::new(surface_texture.width());
-
         let view = texture.create_view(&Default::default());
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -96,16 +125,20 @@ impl CaptureState {
             label: None,
         });
 
-        (texture, padding, bind_group)
+        (texture, bind_group)
+    }
+
+    /// 还能再提交一次读回：在途读回未达上限。
+    pub fn can_capture(&self) -> bool {
+        self.in_flight.load(Ordering::Acquire) < MAX_READBACKS_IN_FLIGHT
     }
 
     /// Updates the [`CaptureState`] if the size of the surface texture has changed
     pub fn update(&mut self, device: &wgpu::Device, texture: &wgpu::Texture) {
         if self.texture.size() != texture.size() {
-            let (new_texture, padding, bind_group) =
+            let (new_texture, bind_group) =
                 Self::create_texture(device, texture, &self.pipeline.get_bind_group_layout(0));
             self.texture = new_texture;
-            self.padding = padding;
             self.bind_group = bind_group;
         }
     }
@@ -118,13 +151,26 @@ impl CaptureState {
         output_frame: &wgpu::SurfaceTexture,
         encoder: &mut wgpu::CommandEncoder,
     ) -> wgpu::Buffer {
+        self.copy_textures_with_region(device, output_frame, encoder, None)
+            .0
+    }
+
+    pub(crate) fn copy_textures_with_region(
+        &mut self,
+        device: &wgpu::Device,
+        output_frame: &wgpu::SurfaceTexture,
+        encoder: &mut wgpu::CommandEncoder,
+        region: Option<ReadbackRegion>,
+    ) -> (wgpu::Buffer, Option<ReadbackRegion>) {
         debug_assert_eq!(
             self.texture.size(),
             output_frame.texture.size(),
             "Texture sizes must match, `CaptureState::update` was probably not called"
         );
 
-        let buffer = self.copy_to_buffer(device, encoder);
+        let surface = [output_frame.texture.width(), output_frame.texture.height()];
+        let region = region.filter(|region| region.is_crop_of(surface));
+        let buffer = self.copy_to_buffer(device, encoder, region);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("texture_copy"),
@@ -145,15 +191,24 @@ impl CaptureState {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..3, 0..1);
 
-        buffer
+        (buffer, region)
     }
 
     fn copy_to_buffer(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
+        region: Option<ReadbackRegion>,
     ) -> wgpu::Buffer {
-        let size = u64::from(self.padding.padded_bytes_per_row) * u64::from(self.texture.height());
+        let mut source = self.texture.as_image_copy();
+        let mut extent = self.texture.size();
+        if let Some(region) = region {
+            let [x, y] = region.origin;
+            source.origin = wgpu::Origin3d { x, y, z: 0 };
+            [extent.width, extent.height] = region.size;
+        }
+        let padding = BufferPadding::new(extent.width);
+        let size = u64::from(padding.padded_bytes_per_row) * u64::from(extent.height);
         // 只复用已解除映射且大小匹配的缓冲；上一帧仍在读回时照常提交新帧。
         let available = self.available_buffer.lock().unwrap().take();
         let buffer = available.filter(|b| b.size() == size).unwrap_or_else(|| {
@@ -165,16 +220,16 @@ impl CaptureState {
             })
         });
         encoder.copy_texture_to_buffer(
-            self.texture.as_image_copy(),
+            source,
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(self.padding.padded_bytes_per_row),
+                    bytes_per_row: Some(padding.padded_bytes_per_row),
                     rows_per_image: None,
                 },
             },
-            self.texture.size(),
+            extent,
         );
 
         buffer
@@ -192,12 +247,28 @@ impl CaptureState {
         tx: CaptureSender,
         viewport_id: ViewportId,
     ) {
+        self.read_screen_rgba_with_region(ctx, buffer, data, tx, viewport_id, None);
+    }
+
+    pub(crate) fn read_screen_rgba_with_region(
+        &self,
+        ctx: egui::Context,
+        buffer: wgpu::Buffer,
+        mut data: Vec<UserData>,
+        tx: CaptureSender,
+        viewport_id: ViewportId,
+        region: Option<ReadbackRegion>,
+    ) {
         let available = self.available_buffer.clone();
+        let in_flight = self.in_flight.clone();
         let buffer_clone = buffer.clone();
         let buffer_slice = buffer_clone.slice(..);
         let format = self.texture.format();
-        let tex_extent = self.texture.size();
-        let padding = self.padding;
+        let size = region.map_or(
+            [self.texture.width(), self.texture.height()],
+            |crop| crop.size,
+        );
+        let padding = BufferPadding::new(size[0]);
         let bgra = match format {
             wgpu::TextureFormat::Rgba8Unorm => false,
             wgpu::TextureFormat::Bgra8Unorm => true,
@@ -206,7 +277,9 @@ impl CaptureState {
                 return;
             }
         };
+        in_flight.fetch_add(1, Ordering::AcqRel);
         buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
+            in_flight.fetch_sub(1, Ordering::AcqRel);
             if let Err(err) = result {
                 log::error!("Failed to map buffer for reading: {:?}", err);
                 return;
@@ -217,11 +290,14 @@ impl CaptureState {
             buffer.unmap();
             *available.lock().unwrap() = Some(buffer);
 
+            if let (Some(region), [request]) = (region, data.as_mut_slice()) {
+                *request = UserData::new(region);
+            }
             tx.send((
                 viewport_id,
                 data,
                 ColorImage {
-                    size: [tex_extent.width as usize, tex_extent.height as usize],
+                    size: size.map(|dimension| dimension as usize),
                     pixels,
                 },
             ))
@@ -267,6 +343,57 @@ fn captures_both_channel_orders_without_row_padding() {
         let pixels = capture_pixels(&rows, padding, bgra);
         assert_eq!(bytemuck::cast_slice::<_, [u8; 4]>(&pixels), &expected);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn accepts_only_a_nonempty_crop_inside_the_current_surface() {
+    let crop = ReadbackRegion {
+        surface: [800, 400],
+        origin: [600, 300],
+        size: [200, 100],
+    };
+    assert!(crop.is_crop_of(crop.surface));
+    assert!(!crop.is_crop_of([801, 400]));
+    for invalid in [
+        ReadbackRegion {
+            size: [0, 100],
+            ..crop
+        },
+        ReadbackRegion {
+            size: [200, 101],
+            ..crop
+        },
+        ReadbackRegion {
+            origin: [u32::MAX, 0],
+            ..crop
+        },
+        ReadbackRegion {
+            origin: [0, 0],
+            size: crop.surface,
+            ..crop
+        },
+    ] {
+        assert!(!invalid.is_crop_of(crop.surface));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn decodes_a_crop_with_aligned_rows() {
+    let padding = BufferPadding::new(65);
+    let stride = padding.padded_bytes_per_row as usize;
+    assert_eq!(stride, 512);
+    let mut rows = vec![255; stride * 2];
+    let first = [8, 4, 2, 16];
+    let second = [3, 6, 9, 12];
+    rows[256..260].copy_from_slice(&first);
+    rows[stride..stride + 4].copy_from_slice(&second);
+
+    let pixels = capture_pixels(&rows, padding, false);
+    assert_eq!(pixels.len(), 65 * 2);
+    assert_eq!(pixels[64].to_array(), first);
+    assert_eq!(pixels[65].to_array(), second);
 }
 
 impl BufferPadding {

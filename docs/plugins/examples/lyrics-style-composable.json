@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "island": {
+    "base": "#D1D5DB",
+    "highlight": {
+      "mode": "segment",
+      "colors": [
+        "#38BDF8",
+        "#A78BFA",
+        "#F9A8D4"
+      ]
+    },
+    "offsetY": {
+      "from": 0,
+      "to": -2,
+      "driver": "segment",
+      "easing": "pulse"
+    }
+  },
+  "expanded": {
+    "base": "#FFFFFF",
+    "outline": {
+      "color": "#111827",
+      "width": 1
+    }
+  }
+}

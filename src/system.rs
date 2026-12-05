@@ -16,7 +16,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetLastInputInfo, LASTINPUTINFO,
+    GetKeyState, GetLastInputInfo, LASTINPUTINFO, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Notifications::Management::{
@@ -26,7 +26,7 @@ use windows::UI::Notifications::{NotificationKinds, UserNotification, UserNotifi
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 
 #[path="notification_wake.rs"]
-mod notification_wake;
+pub(crate) mod notification_wake;
 use notification_wake::{NotificationEvent, NotificationLog};
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub struct Snapshot {
     pub volume: Option<(u32, bool)>,
     pub audio_endpoint: Option<String>,
     pub caps: bool,
+    pub num: bool,
+    pub scroll: bool,
     pub network: bool,
     pub network_kind: NetworkKind,
 }
@@ -42,6 +44,8 @@ pub struct Snapshot {
 pub struct Observation {
     pub system: Snapshot,
     pub input: Option<crate::input::State>,
+    #[cfg(feature="sdk-js")]
+    pub plugin_input_state: crate::input::PluginInputState,
     pub fullscreen: Option<crate::display_layout::Bounds>,
 }
 
@@ -49,8 +53,11 @@ pub struct Observation {
 pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::input::State>)->Receiver<Observation> {
     let(tx,rx)=mpsc::sync_channel(1);
     std::thread::Builder::new().name("daozai-system".into()).spawn(move||{
-        let mut current=Observation{system:initial,input,fullscreen:None};
+        let mut current=Observation{system:initial,input,fullscreen:None,
+            #[cfg(feature="sdk-js")] plugin_input_state:Default::default()};
         let mut delivered=None;
+        #[cfg(feature="sdk-js")]
+        let mut previous_input=None;
         let mut sampled=crate::poll_clock::PollClock::default();
         let mut input_at=sampled;
         loop {
@@ -61,6 +68,11 @@ pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::in
             }
             if sampled.ready(std::time::Duration::from_millis(500)){
                 current.system=Snapshot::read();current.fullscreen=fullscreen();sampled=crate::poll_clock::PollClock::now();
+            }
+            #[cfg(feature="sdk-js")]
+            {
+                current.plugin_input_state.update(previous_input,current.input,current.system.caps,current.system.num,current.system.scroll);
+                previous_input=current.input;
             }
             if delivered.as_ref()!=Some(&current) {
                 match tx.try_send(current.clone()) {
@@ -98,7 +110,10 @@ impl Snapshot {
                 else if p.NetworkAdapter().ok().and_then(|a|a.IanaInterfaceType().ok())==Some(6){NetworkKind::Ethernet}
                 else{NetworkKind::Other}
             }).unwrap_or_default();
-            Self{volume,audio_endpoint,network,network_kind,caps:GetKeyState(0x14)&1!=0}
+            // 采样线程没有窗口循环，先检查自己的消息队列，再读取三个锁定键的切换位。
+            let _=PeekMessageW(&mut MSG::default(),None,WM_KEYFIRST,WM_KEYLAST,PM_NOREMOVE);
+            let toggled=|key:windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY|GetKeyState(i32::from(key.0))&1!=0;
+            Self{volume,audio_endpoint,network,network_kind,caps:toggled(VK_CAPITAL),num:toggled(VK_NUMLOCK),scroll:toggled(VK_SCROLL)}
         }
     }
     pub fn changes(&self, old: &Self) -> Vec<(String, String)> {
@@ -744,11 +759,11 @@ fn channel_status(client:crate::messenger::Messenger)->String{
     use windows::UI::Notifications::{NotificationSetting,ToastNotificationManager};
     let name=client.name();
     match ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(client.adapter().notification_id)).and_then(|notifier|notifier.Setting()){
-        Ok(NotificationSetting::Enabled)=>format!("{name} 系统通知通道可用"),
-        Ok(NotificationSetting::DisabledForApplication)=>format!("{name} 系统通知已关闭，请在 Windows 通知设置中开启后重新连接"),
-        Ok(NotificationSetting::DisabledForUser)=>"Windows 系统通知已关闭，请开启后重新连接".into(),
-        Ok(NotificationSetting::DisabledByGroupPolicy)=>"系统策略禁止通知".into(),
-        _=>format!("{name} 系统通知通道未就绪，请检查安装和通知设置后重新连接"),
+        Ok(NotificationSetting::Enabled)=>crate::tr!("{name} 系统通知通道可用", "{name} notifications are available";),
+        Ok(NotificationSetting::DisabledForApplication)=>crate::tr!("{name} 系统通知已关闭，请在 Windows 通知设置中开启后重新连接", "{name} notifications are off. Enable them in Windows settings and reconnect.";),
+        Ok(NotificationSetting::DisabledForUser)=>crate::tr!("Windows 系统通知已关闭，请开启后重新连接", "Windows notifications are off. Turn them on and reconnect.").into(),
+        Ok(NotificationSetting::DisabledByGroupPolicy)=>crate::tr!("系统策略禁止通知", "System policy blocks notifications").into(),
+        _=>crate::tr!("{name} 系统通知通道未就绪，请检查安装和通知设置后重新连接", "{name} notifications are unavailable. Check the app and its notification settings, then reconnect.";),
     }
 }
 
@@ -783,7 +798,7 @@ fn connect_inner(ctx:eframe::egui::Context,filter:crate::messenger::Notification
             let _apartment=Apartment;
             if request.get()? != UserNotificationListenerAccessStatus::Allowed {
                 send(Incoming::Revoked);
-                send(Incoming::Status("Windows 未授予通知读取权限，可在系统设置中调整。".into()));
+                send(Incoming::Status(crate::tr!("Windows 未授予通知读取权限，可在系统设置中调整。", "Windows denied notification access. You can change it in system settings.").into()));
                 return Ok(());
             }
             let listener = UserNotificationListener::Current()?;
@@ -819,9 +834,9 @@ fn connect_inner(ctx:eframe::egui::Context,filter:crate::messenger::Notification
                     Ok(Some((items,count)))
                 }){
                     Ok(Some(items))=>items,
-                    Ok(None)=>{send(Incoming::Revoked);send(Incoming::Status("通知权限已被关闭".into()));return Ok(());}
+                    Ok(None)=>{send(Incoming::Revoked);send(Incoming::Status(crate::tr!("通知权限已被关闭", "Notification access was turned off").into()));return Ok(());}
                     Err(error)=>{
-                        let status=format!("Windows 通知暂时读取失败：{} · 将自动重试",error.code());
+                        let status=crate::tr!("Windows 通知暂时读取失败：{} · 将自动重试", "Could not read Windows notifications: {} · Retrying automatically";error.code());
                         if status!=last_status{send(Incoming::Status(status.clone()));last_status=status;}
                         if !wait_for_notification_refresh(&stopped,&change,subscription.is_some(),&mut log,true,||accounts.lock().unwrap_or_else(|poison|poison.into_inner()).sample())?{return Ok(());}
                         continue;
@@ -874,7 +889,7 @@ fn connect_inner(ctx:eframe::egui::Context,filter:crate::messenger::Notification
                 for (_,app,id,body,target,toast) in messages {
                     if !send(Incoming::Message(app,id,body,target,toast)){return Ok(());}
                 }
-                let status=match filter{crate::messenger::NotificationFilter::Only(client)=>format!("仅监听 {} · {channels}",client.name()),crate::messenger::NotificationFilter::All=>format!("正在监听 Windows 通知 · 当前可见 {count} 条\n{channels}")};
+                let status=match filter{crate::messenger::NotificationFilter::Only(client)=>crate::tr!("仅监听 {} · {channels}", "Listening to {} only · {channels}";client.name()),crate::messenger::NotificationFilter::All=>crate::tr!("正在监听 Windows 通知 · 当前可见 {count} 条\n{channels}", "Listening to Windows notifications · Visible: {count}\n{channels}";)};
                 if status!=last_status {
                     if !send(Incoming::Status(status.clone())){return Ok(());}
                     last_status=status;
@@ -883,7 +898,7 @@ fn connect_inner(ctx:eframe::egui::Context,filter:crate::messenger::Notification
             }
         };
         if let Err(e) = run() {
-            send(Incoming::Status(format!("Windows 暂不允许读取通知：{}。请检查通知访问权限与应用身份。",e.code())));
+            send(Incoming::Status(crate::tr!("Windows 暂不允许读取通知：{}。请检查通知访问权限与应用身份。", "Windows denied notification access: {}. Check permissions and app identity.";e.code())));
         }
         sampler.store(false,std::sync::atomic::Ordering::Relaxed);
     }).map_err(|_|windows::core::Error::from_win32())?;
@@ -891,7 +906,7 @@ fn connect_inner(ctx:eframe::egui::Context,filter:crate::messenger::Notification
 }
 
 pub fn pick_files() -> Result<Vec<std::path::PathBuf>> {
-    pick_files_for("添加文件到置物架",true)
+    pick_files_for(crate::tr!("添加文件到置物架", "Add files to the shelf"),true)
 }
 
 pub fn pick_files_for(title:&str,multiple:bool) -> Result<Vec<std::path::PathBuf>> {
@@ -1100,13 +1115,13 @@ mod tests {
     }
     #[test]
     fn network_connection_uses_connected_wording() {
-        let old=Snapshot{volume:None,audio_endpoint:None,caps:false,network:false,network_kind:NetworkKind::Other};
+        let old=Snapshot::default();
         let mut connected=old.clone();connected.network=true;
         assert_eq!(connected.changes(&old),vec![("网络连接".into(),"网络已连接".into())]);
     }
     #[test]
     fn network_switches_transport_and_keeps_the_disconnected_type() {
-        let wifi=Snapshot{volume:None,audio_endpoint:None,caps:false,network:true,network_kind:NetworkKind::Wifi};
+        let wifi=Snapshot{network:true,network_kind:NetworkKind::Wifi,..Default::default()};
         let mut cable=wifi.clone();cable.network_kind=NetworkKind::Ethernet;
         assert_eq!(cable.changes(&wifi),vec![("网络连接".into(),"以太网 · 网络已连接".into())]);
         let mut off=cable.clone();off.network=false;off.network_kind=NetworkKind::Other;
@@ -1115,7 +1130,7 @@ mod tests {
     }
     #[test]
     fn switching_audio_endpoints_is_not_a_volume_adjustment() {
-        let old=Snapshot{volume:Some((20,false)),audio_endpoint:Some("speakers".into()),caps:false,network:true,network_kind:NetworkKind::Other};
+        let old=Snapshot{volume:Some((20,false)),audio_endpoint:Some("speakers".into()),network:true,..Default::default()};
         let mut new=old.clone();
         new.audio_endpoint=Some("headphones".into());new.volume=Some((80,false));new.caps=true;
         assert_eq!(new.changes(&old),vec![("大写锁定".into(),"已开启".into())]);

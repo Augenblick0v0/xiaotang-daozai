@@ -66,6 +66,7 @@ pub(crate) struct InteractionResponse {
     pub(crate) gained_focus: bool,
     pub(crate) canvas_animating: bool,
     pub(crate) canvas_scroll: Option<egui::Rect>,
+    pub(crate) form_scroll_areas: Vec<egui::Rect>,
     pub(crate) canvas_repaint: Option<std::time::Duration>,
 }
 
@@ -254,7 +255,11 @@ impl<'a> Interaction<'a> {
                 .layer_id(c.painter.layer_id())
                 .style(c.ui.style().clone()),
         );
-        ui.set_clip_rect(rect.intersect(c.painter.clip_rect()));
+        let clip = rect.intersect(c.painter.clip_rect());
+        ui.set_clip_rect(clip);
+        if field.multiline && c.live && clip.is_positive() {
+            self.response.form_scroll_areas.push(clip);
+        }
         ui.multiply_opacity(c.painter.opacity());
         let value = self.form.entry(field.key.clone()).or_default();
         let input_id = id.with("value");

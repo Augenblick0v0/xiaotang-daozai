@@ -8,25 +8,25 @@ use windows_sys::Win32::System::EventLog::{
     EvtClose, EvtNext, EvtSubscribe, EvtSubscribeToFutureEvents, EVT_HANDLE,
 };
 
-pub(super) struct NotificationEvent(OwnedHandle);
+pub(crate) struct NotificationEvent(OwnedHandle);
 
 impl NotificationEvent {
-    pub(super) fn new(manual_reset: bool) -> Result<Self> {
+    pub(crate) fn new(manual_reset: bool) -> Result<Self> {
         let event = unsafe { CreateEventW(None, manual_reset, false, PCWSTR::null())? };
         Ok(Self(unsafe { OwnedHandle::from_raw_handle(event.0) }))
     }
 
-    pub(super) fn handle(&self) -> HANDLE {
+    pub(crate) fn handle(&self) -> HANDLE {
         HANDLE(self.0.as_raw_handle())
     }
 
-    pub(super) fn signal(&self) {
+    pub(crate) fn signal(&self) {
         unsafe {
             let _ = SetEvent(self.handle());
         }
     }
 
-    pub(super) fn is_signaled(&self) -> bool {
+    pub(crate) fn is_signaled(&self) -> bool {
         unsafe { WaitForSingleObject(self.handle(), 0) == WAIT_OBJECT_0 }
     }
 }

@@ -95,6 +95,34 @@ pub(crate) struct StatusAction {
     pub label: String,
     pub open: Option<String>,
     pub copy: Option<String>,
+    pub interaction: Option<StatusInteraction>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StatusInteraction {
+    pub title: String,
+    pub body: String,
+    pub buttons: Vec<StatusInteractionButton>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StatusInteractionButton {
+    pub id: String,
+    pub label: String,
+}
+
+impl StatusInteraction {
+    fn valid(&self) -> bool {
+        fn safe(text: &str, limit: usize) -> bool {
+            valid_text(text, limit) && !text.contains(|c: char| matches!(c,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        }
+        safe(&self.title, 32) && safe(&self.body, 200) && (1..=2).contains(&self.buttons.len())
+            && self.buttons.iter().enumerate().all(|(i, button)| valid_control_id(&button.id)
+                && safe(&button.label, 8) && self.buttons[..i].iter().all(|old| old.id != button.id))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -334,6 +362,8 @@ impl PluginStatus {
                 valid_control_id(&action.id)
                     && valid_text(&action.label, 6)
                     && valid_host_action(action.open.as_deref(), action.copy.as_deref())
+                    && action.interaction.as_ref().is_none_or(|interaction|
+                        action.open.is_none() && action.copy.is_none() && interaction.valid())
                     && self.actions[..index].iter().all(|other| other.id != action.id)
             })
             && self.items.len() <= MAX_ITEMS

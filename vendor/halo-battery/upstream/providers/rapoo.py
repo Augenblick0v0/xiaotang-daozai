@@ -76,6 +76,11 @@ from .base import DeviceStatus, Provider, hexdump, log
 RAPOO_VID = 0x24AE
 VT7_RECEIVER = 0x1413      # the mouse's 2.4 GHz receiver
 VT9_PRO_RECEIVER = 0x185A  # older VT9 Pro, passive BB family from issue #109
+# 雷柏 V 系列驱动 1.6.29 的 VT9PRO_MINI_WIRELESS 项。
+VT9_PRO_MINI_RECEIVER = 0x1861
+# A HUB 的 07 号通知，同一布局已在 VT3S 的 FF00:0002 上实测。
+# https://github.com/wushuai0802/myfinder-device-battery/issues/120
+PASSIVE_VT = {0x1411: "雷柏 VT3S", 0x1417: "雷柏 VT3 MAX", 0x1466: "雷柏 VT9 V2"}
 VT7_CABLE = 0x4613         # ... and the same mouse on its charging cable
 V700DIY_KEYBOARD = 0x4824  # the keyboard on its cable / plugged in
 V700DIY_RECEIVER = 0x1924  # ... and its own 2.4 GHz receiver
@@ -88,6 +93,8 @@ PIDS = {
     V700DIY_KEYBOARD: ("Rapoo V700DIY-98", "keyboard", V700DIY_KEYBOARD),
     0x14A9: ("Rapoo VT9 Pro V2", "mouse", 0x14A9),
     VT9_PRO_RECEIVER: ("Rapoo VT9 Pro", "mouse", VT9_PRO_RECEIVER),
+    VT9_PRO_MINI_RECEIVER: ("雷柏 VT9 Pro Mini", "mouse", VT9_PRO_MINI_RECEIVER),
+    **{pid: (name, "mouse", pid) for pid, name in PASSIVE_VT.items()},
 }
 
 VENDOR_PAGE = 0xFF00
@@ -187,6 +194,14 @@ def parse_report(r) -> Optional[Reading]:
     return level, status == CHARGING
 
 
+def parse_passive_vt(r) -> Optional[Reading]:
+    if not 13 <= len(r) <= 64 or r[0] != REPORT_ID or r[1] & 0x0F:
+        return None
+    if r[STATUS_INDEX] in (1, 2, 3) and r[LEVEL_INDEX] <= 100:
+        return r[LEVEL_INDEX], r[STATUS_INDEX] != 1
+    return None
+
+
 def candidates(ifaces: List[dict]) -> List[dict]:
     """The collections to listen on, best first: vendor page, then the rest.
 
@@ -232,7 +247,7 @@ class RapooProvider(Provider):
         """Read what the device pushes; nothing is ever sent."""
         dev = hid.device()
         try:
-            dev.open_path(path)
+            dev.open_path(path, read_only=True)
         except (OSError, IOError) as e:
             self._diag.append(f"    open: {e}")
             return None
@@ -271,7 +286,12 @@ class RapooProvider(Provider):
         found: Dict[str, List[Tuple[int, bool, str, str]]] = {}   # key -> readings
         for pid, (name, kind, logical) in PIDS.items():
             mine = [d for d in infos if d["product_id"] == pid]
-            if pid == VT9_PRO_RECEIVER:
+            old_vt9 = pid in (VT9_PRO_RECEIVER, VT9_PRO_MINI_RECEIVER)
+            if pid in PASSIVE_VT:
+                mine = [d for d in mine if d.get("rapoo_passive_vt_report_verified") is True]
+                if len(mine) != 1:
+                    continue
+            if old_vt9:
                 # #109 identifies two vendor top-level collections on iface 1.
                 # The capture cannot say which Windows collection receives BB;
                 # listen on these two, never on the pointer/key/consumer faces.
@@ -279,8 +299,10 @@ class RapooProvider(Provider):
                         and d.get("interface_number") == 1
                         and d.get("usage_page") == VENDOR_PAGE
                         and d.get("usage") in PREFERRED_USAGES]
+                if pid == VT9_PRO_MINI_RECEIVER:
+                    mine = [d for d in mine if d.get("rapoo_vt9_mini_report_verified") is True]
             if not mine:
-                if pid == VT9_PRO_RECEIVER:
+                if old_vt9:
                     self._last.pop(f"rapoo:{logical:04x}", None)
                     self._chosen.pop(pid, None)
                     self._quiet.pop(pid, None)
@@ -297,7 +319,7 @@ class RapooProvider(Provider):
             quiet = self._quiet.get(pid, 0)
             deep = self._chosen.get(pid) is None and (
                 quiet == 0 or quiet % QUIET_RESCAN_EVERY == 0)
-            max_candidates = 2 if pid == VT9_PRO_RECEIVER else MAX_CANDIDATES
+            max_candidates = 2 if old_vt9 else MAX_CANDIDATES
             budget = order[:max_candidates] if deep else order[:1]
             got = None
             for n, d in enumerate(budget):
@@ -306,8 +328,10 @@ class RapooProvider(Provider):
                 # The first candidate is the one that carries the pushes, and it gets the
                 # full window (one push period); the extra candidates of a full scan only
                 # a short one - they are a fallback for a device that moved.
-                if pid == VT9_PRO_RECEIVER:
+                if old_vt9:
                     got = self._listen(d["path"], VT9_PRO_ATTEMPTS, parser=parse_vt9pro)
+                elif pid in PASSIVE_VT:
+                    got = self._listen(d["path"], 14, parser=parse_passive_vt)
                 else:
                     got = self._listen(d["path"],
                                        READ_ATTEMPTS if n == 0 else SWEEP_ATTEMPTS)

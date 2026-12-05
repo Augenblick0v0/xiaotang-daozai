@@ -10,6 +10,7 @@ from worker import Engine, Gateway, Receiver, ScopedProvider
 
 with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
     import mouse_receivers
+    from providers import hyperx_cloud3s, moondrop, rapoo
 
 
 RAPOO_REPLY = bytes.fromhex("01 01 5E") + bytes(28)
@@ -22,12 +23,14 @@ class FakeDevice:
         self.caps = {"input": input_size, "output": output_size}
         self.replies = deque(replies)
         self.opened = []
+        self.open_read_only = []
         self.writes = []
         self.reads = []
         self.closed = 0
 
-    def open_path(self, path):
+    def open_path(self, path, *, read_only=False):
         self.opened.append(path)
+        self.open_read_only.append(read_only)
 
     def close(self):
         self.closed += 1
@@ -59,6 +62,24 @@ def metadata(vid, pid, page, usage, path="control", interface=1):
 
 
 class MouseReceiversTests(unittest.TestCase):
+    def test_gm01_uses_the_battery_collection_and_leaves_charging_unknown(self):
+        response = bytes.fromhex("4B 80 27 06 00 00 00 00 01 32") + bytes(54)
+        device = FakeDevice(64, 64, [b"\x54" + bytes(63), response])
+        controls = [dict(path=b"volume", gm01_report_verified=False),
+                    dict(path=b"battery", gm01_report_verified=True)]
+        hid = SimpleNamespace(enumerate=lambda *_: controls, device=lambda: device)
+        with patch.object(moondrop, "hid", hid):
+            result, = moondrop.MoondropProvider().poll()
+            self.assertEqual((result.level, result.charging_known), (50, False))
+            self.assertEqual(device.opened, [b"battery"])
+            self.assertEqual(device.writes, [bytes.fromhex("4B 80 27 00") + bytes(60)])
+            controls.append(dict(path=b"duplicate", gm01_report_verified=True))
+            self.assertEqual(moondrop.MoondropProvider().poll(), [])
+            self.assertEqual(device.opened, [b"battery"])
+        for invalid in (response[:9], response[:8] + b"\x00" + response[9:],
+                        response[:3] + b"\xFF" + response[4:]):
+            self.assertIsNone(moondrop.parse_battery(invalid))
+
     def test_rapoo_retries_control_input_and_accepts_windows_and_prefixed_reports(self):
         provider = mouse_receivers.RapooVt9AirProvider
         rows = [metadata(0x24AE, 0x1200, 0xFF00, 0x000E),
@@ -86,7 +107,162 @@ class MouseReceiversTests(unittest.TestCase):
                 with patch.object(mouse_receivers, "hid", hid), patch.object(mouse_receivers, "sleep"):
                     results = mouse_receivers.RapooVt9AirProvider().poll()
                 self.assertEqual([(r.level, r.charging) for r in results], expected)
-                self.assertLessEqual(len(device.writes), 4)
+                self.assertLessEqual(len(device.writes), 6)
+
+    def test_rapoo_accepts_verified_channel_without_a_product_string(self):
+        row = metadata(0x24AE, 0x1200, 0xFF00, 0x000E)
+        row.update(product_string=None, vt9_air_report_verified=True)
+        device = FakeDevice(32, 32, [RAPOO_REPLY])
+        hid = SimpleNamespace(enumerate=lambda *_: [row], device=lambda: device)
+        with patch.object(mouse_receivers, "hid", hid), patch.object(mouse_receivers, "sleep"):
+            result, = mouse_receivers.RapooVt9AirProvider().poll()
+        self.assertEqual(result.level, 94)
+        self.assertEqual(device.opened, [b"control"])
+
+    def test_rapoo_resends_when_only_the_sixth_request_gets_a_reply(self):
+        row = metadata(0x24AE, 0x1200, 0xFF00, 0x000E)
+
+        class DelayedReply(FakeDevice):
+            def get_input_report(self, report_id, size):
+                return RAPOO_REPLY if len(self.writes) == 6 else b""
+
+        device = DelayedReply(32, 32, [])
+        hid = SimpleNamespace(enumerate=lambda *_: [row], device=lambda: device)
+        with patch.object(mouse_receivers, "hid", hid), patch.object(mouse_receivers, "sleep"):
+            result, = mouse_receivers.RapooVt9AirProvider().poll()
+        self.assertEqual(result.level, 94)
+        self.assertEqual(len(device.writes), 6)
+        self.assertEqual({frame[1] for frame in device.writes}, {0})
+
+    def test_rapoo_vt9_air_remembers_the_live_connection_and_recovers_after_it_changes(self):
+        row = metadata(0x24AE, 0x1200, 0xFF00, 0x000E)
+        device = FakeDevice(32, 32, [])
+        hid = SimpleNamespace(enumerate=lambda *_: [row], device=lambda: device)
+        provider = mouse_receivers.RapooVt9AirProvider()
+        with patch.object(mouse_receivers, "hid", hid), patch.object(mouse_receivers, "sleep"):
+            for connection, expected in ((0xA5, [0, 0xA5]), (0xA5, [0xA5]),
+                                         (2, [0xA5, 0, 2]), (2, [2]), (0, [2, 0])):
+                device.writes.clear()
+                replies = iter([b"\x02\x00"] * 3 + [b"\x01\x02\x64"])
+                device.get_input_report = lambda *_: (
+                    next(replies) if device.writes[-1][1] == connection else b"\x00\x00"
+                )
+                status, = provider.poll()
+                self.assertEqual((status.level, status.charging), (100, True))
+                self.assertEqual([frame[1] for frame in device.writes], expected)
+
+    def test_rapoo_retries_another_connection_on_the_next_poll_after_io_failure(self):
+        row = metadata(0x24AE, 0x1200, 0xFF00, 0x000E)
+        for failure in ("read-timeout", "write-error", "short-write"):
+            with self.subTest(failure=failure):
+                class Device(FakeDevice):
+                    def write(self, data):
+                        size = super().write(data)
+                        if data[1] != 0x02 and failure == "write-error":
+                            raise OSError("写入失败")
+                        if data[1] != 0x02 and failure == "short-write":
+                            return size - 1
+                        return size
+
+                    def get_input_report(self, report_id, size):
+                        if self.writes[-1][1] != 0x02:
+                            raise TimeoutError("读取超时")
+                        return RAPOO_REPLY
+
+                device = Device(32, 32, [])
+                hid = SimpleNamespace(enumerate=lambda *_: [row], device=lambda: device)
+                provider = mouse_receivers.RapooVt9AirProvider()
+                with patch.object(mouse_receivers, "hid", hid), patch.object(mouse_receivers, "sleep"):
+                    levels = [[r.level for r in provider.poll()] for _ in range(4)]
+                    self.assertEqual(levels, [[], [], [94], [94]])
+                    self.assertEqual([query[1] for query in device.writes], [0, 0xA5, 2, 2])
+                    self.assertEqual(mouse_receivers.RapooVt9AirProvider().poll(), [])
+                    self.assertEqual(device.writes[-1][1], 0)
+
+    def test_cloud_iii_s_only_writes_to_query_collections(self):
+        command = metadata(0x03F0, 0x02CC, 0xFF13, 1, "command", 3)
+        notice = metadata(0x03F0, 0x02CC, 0x01C0, 1, "notice", 3)
+        sender = FakeDevice(64, 64, [])
+        listener = FakeDevice(0, 64, [])
+        devices = iter([sender, listener])
+        with patch.object(hyperx_cloud3s, "hid", SimpleNamespace(device=lambda: next(devices))):
+            provider = hyperx_cloud3s.HyperXCloud3SProvider()
+            handles = provider._open([notice, command])
+            provider._path[0x02CC] = notice["path"]
+            self.assertEqual(provider._send(0x02CC, handles, 0x06), command["path"])
+            provider._close(handles)
+        self.assertEqual(sender.open_read_only, [False])
+        self.assertEqual(listener.open_read_only, [True])
+        self.assertEqual(sender.writes, [bytes(hyperx_cloud3s.make_request(0x06))])
+        self.assertEqual(listener.writes, [])
+
+    def test_rapoo_vt3s_listens_passively_only_on_verified_report_07(self):
+        row = metadata(0x24AE, 0x1411, 0xFF00, 2)
+        valid = dict(row, rapoo_passive_vt_report_verified=True)
+        device = FakeDevice(0, 19, [])
+        frames = deque([bytes.fromhex("07 12 00 00 00 00 00 01 50") + bytes(10),
+                        bytes.fromhex("07 10 00 00 00 00 00 03 5E") + bytes(10)])
+        device.read = lambda *_: frames.popleft()
+        with (patch.object(rapoo, "hid", SimpleNamespace(device=lambda: device)),
+              patch.object(rapoo.hidlist, "enumerate", return_value=[row, valid]),
+              patch.object(rapoo.time, "sleep")):
+            status, = rapoo.RapooProvider().poll()
+        self.assertEqual((status.level, status.charging), (94, True))
+        self.assertEqual(device.opened, [b"control"])
+        self.assertEqual(device.open_read_only, [True])
+        self.assertEqual(device.writes, [])
+        self.assertEqual(device.closed, 1)
+
+    def test_rapoo_other_passive_models_open_read_only(self):
+        for pid in (0x1417, 0x1466):
+            with self.subTest(pid=pid):
+                row = dict(metadata(0x24AE, pid, 0xFF00, 2),
+                           rapoo_passive_vt_report_verified=True)
+                device = FakeDevice(0, 19, [])
+                device.read = lambda *_: bytes.fromhex("07 10 00 00 00 00 00 01 5E") + bytes(10)
+                with (patch.object(rapoo, "hid", SimpleNamespace(device=lambda: device)),
+                      patch.object(rapoo.hidlist, "enumerate", return_value=[row])):
+                    status, = rapoo.RapooProvider().poll()
+                self.assertEqual((status.level, status.charging), (94, False))
+                self.assertEqual(device.open_read_only, [True])
+                self.assertEqual(device.writes, [])
+                self.assertEqual(device.closed, 1)
+
+    def test_rapoo_vt3s_does_not_fallback_to_write_access(self):
+        class ReadDenied(FakeDevice):
+            def open_path(self, path, *, read_only=False):
+                super().open_path(path, read_only=read_only)
+                if read_only:
+                    raise OSError("read access denied")
+
+        row = dict(metadata(0x24AE, 0x1411, 0xFF00, 2),
+                   rapoo_passive_vt_report_verified=True)
+        device = ReadDenied(0, 19, [])
+        with (patch.object(rapoo, "hid", SimpleNamespace(device=lambda: device)),
+              patch.object(rapoo.hidlist, "enumerate", return_value=[row])):
+            self.assertEqual(rapoo.RapooProvider().poll(), [])
+        self.assertEqual(device.open_read_only, [True])
+        self.assertEqual(device.writes, [])
+        self.assertEqual(device.reads, [])
+
+    def test_atk_nano_only_reads_a_verified_report_08_collection(self):
+        for page in (0xFF02, 0xFF04):
+            with self.subTest(page=page):
+                row = metadata(0x373B, 0x11FE, page, 2)
+                row["atk_nano_report_verified"] = True
+                adjacent = {**row, "product_id": 0x11D9, "path": b"adjacent"}
+                unverified = {**row, "atk_nano_report_verified": False, "path": b"unverified"}
+                device = FakeDevice(17, 17, [VGN_QUERY, VGN_REPLY])
+                hid = SimpleNamespace(enumerate=lambda *_: [row, adjacent, unverified],
+                                      device=lambda: device)
+                with patch.object(mouse_receivers, "hid", hid):
+                    result, = mouse_receivers.AtkNanoReceiverProvider().poll()
+                    self.assertEqual((result.level, result.charging), (95, False))
+                    self.assertEqual(device.opened, [b"control"])
+                    self.assertEqual(device.writes, [VGN_QUERY])
+                    hid.enumerate = lambda *_: [row, {**row, "path": b"duplicate"}]
+                    self.assertEqual(mouse_receivers.AtkNanoReceiverProvider().poll(), [])
+                    self.assertEqual(device.opened, [b"control"])
 
     def test_vgn_validates_reply_and_ignores_events_echo_bad_checksum(self):
         rows = [metadata(0x3554, 0xF503, 0xFF02, 0x0002),

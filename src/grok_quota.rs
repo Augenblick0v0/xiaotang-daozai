@@ -18,8 +18,10 @@ pub fn parse(v:&Value)->Result<Snapshot,String>{
     let used=super::number(&v["usagePercent"]).filter(|n|(0.0..=100.0).contains(n)).ok_or("服务未返回有效的额度百分比")?;
     let reset=super::reset(&v["nextResetTimestampUtc"]);
     let seconds=super::reset(&v["currentPeriodStart"]).zip(reset).and_then(|(start,end)|end.checked_sub(start)).filter(|n|*n>0);
-    let plan=["grokPlanLabel","cursorPlanName"].iter().find_map(|key|v[key].as_str().filter(|s|!s.trim().is_empty())).unwrap_or_default().to_owned();
-    Ok(Snapshot{plan,at:chrono::Utc::now().timestamp(),windows:vec![Window{label:if v["isUnified"].as_bool()==Some(true){"共享周额度"}else{"本周"}.into(),seconds,remaining:(100.0-used) as f32,reset,amount:None}],extra:vec![],..Default::default()})
+    let unified=v["isUnified"].as_bool()==Some(true);
+    let plan_keys=if unified{["cursorPlanName","grokPlanLabel"]}else{["grokPlanLabel","cursorPlanName"]};
+    let plan=plan_keys.iter().find_map(|key|v[key].as_str().filter(|s|!s.trim().is_empty())).unwrap_or_default().to_owned();
+    Ok(Snapshot{plan,at:chrono::Utc::now().timestamp(),windows:vec![Window{label:if unified{"共享周额度"}else{"本周"}.into(),seconds,remaining:(100.0-used) as f32,reset,amount:None}],extra:vec![],..Default::default()})
 }
 
 pub fn native_path()->Option<PathBuf>{std::env::var_os("APPDATA").map(|p|PathBuf::from(p).join("Grok Bot/sand-secrets.json")).filter(|p|p.is_file())}
@@ -209,6 +211,18 @@ mod tests {
         value["usagePercent"]=json!(0);assert_eq!(parse(&value).unwrap().windows[0].remaining,100.0);
         value["usagePercent"]=json!("100");assert_eq!(parse(&value).unwrap().windows[0].remaining,0.0);
         value["isUnified"]=json!(true);assert_eq!(parse(&value).unwrap().windows[0].label,"共享周额度");
+    }
+    #[test]
+    fn unified_quota_shows_the_subscription_tier(){
+        let mut value=json!({"usagePercent":10.205850487540628,"isUnified":true,"grokPlanLabel":"Grok Bot Plan","cursorPlanName":"Premium"});
+        assert_eq!(parse(&value).unwrap().plan,"Premium");
+        value["cursorPlanName"]=json!(" ");
+        assert_eq!(parse(&value).unwrap().plan,"Grok Bot Plan");
+        value["isUnified"]=json!(false);
+        value["cursorPlanName"]=json!("Pro");
+        assert_eq!(parse(&value).unwrap().plan,"Grok Bot Plan");
+        value["grokPlanLabel"]=Value::Null;
+        assert_eq!(parse(&value).unwrap().plan,"Pro");
     }
     #[test]
     fn missing_or_invalid_readings_are_never_an_unused_allowance(){

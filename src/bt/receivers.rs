@@ -16,15 +16,29 @@ use windows::{
     core::{w, GUID, PCWSTR},
     Win32::Devices::{
         DeviceAndDriverInstallation::*,
-        Properties::{DEVPKEY_Device_LastArrivalDate, DEVPROPTYPE, DEVPROP_TYPE_FILETIME},
+        Properties::{
+            DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_LastArrivalDate, DEVPROPTYPE,
+            DEVPROP_TYPE_FILETIME, DEVPROP_TYPE_STRING,
+        },
     },
 };
 
 const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID::from_u128(0xa5dcbf10_6530_11d2_901f_00c04fb951ed);
+const GANSS_GS3104T_PRO_RECEIVER: &str = "GANSS GS3104T Pro 2.4G 接收器";
+const SONIX_024F_RECEIVER: &str = "Sonix 2.4G 键盘接收器";
+const NUT108_RECEIVER: &str = "维咖 NUT108 2.4G 接收器";
 
 fn receiver_snapshot(
     pack: Option<&Package>,
     instances: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Vec<Device> {
+    receiver_snapshot_with_product(pack, instances, usb_product_name)
+}
+
+fn receiver_snapshot_with_product(
+    pack: Option<&Package>,
+    instances: impl IntoIterator<Item = impl AsRef<str>>,
+    product_name: impl Fn(&str) -> Option<String>,
 ) -> Vec<Device> {
     let builtin = builtin_receivers();
     let mut devices: Vec<_> = instances
@@ -36,13 +50,96 @@ fn receiver_snapshot(
                 return None;
             }
             // 只匹配完整 USB 设备的硬件 ID，复合设备的 MI_* 子接口不会单独出现。
-            let name = builtin
-                .receiver_name(hardware)
-                .or_else(|| pack?.receiver_name(hardware))?;
+            let is_haute_4ds = hardware == "VID_054C&PID_0CE6";
+            let name = if is_haute_4ds {
+                if !super::usb_battery_protocols::haute_4ds_present(&instance) {
+                    return None;
+                }
+                "DualSense（Haute 4DS）"
+            } else if hardware == "VID_342D&PID_E554" {
+                // NUT108 有线和 2.4G 使用同一个 ID，产品字符串明确区分连接方式。
+                let product = product_name(&instance)?;
+                if !product.trim().eq_ignore_ascii_case("NUT108 2.4G WIRELESS") {
+                    return None;
+                }
+                NUT108_RECEIVER
+            } else if hardware == "VID_05AC&PID_024F" {
+                // 苹果有线键盘也使用这个 ID，只接纳已核对的无线产品名。
+                let product = product_name(&instance)?;
+                let product = product.trim();
+                if product.eq_ignore_ascii_case("GS3104T-PRO 2.4G") {
+                    GANSS_GS3104T_PRO_RECEIVER
+                } else if product.eq_ignore_ascii_case("2.4G Dongle") {
+                    SONIX_024F_RECEIVER
+                } else if product.eq_ignore_ascii_case("2.4G Wireless Receiver") {
+                    "2.4G 键盘接收器"
+                } else {
+                    return None;
+                }
+            } else {
+                let listed = builtin
+                    .receiver_name(hardware)
+                    .or_else(|| pack?.receiver_name(hardware))?;
+                let read_product = || {
+                    product_name(&instance)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                };
+                match hardware {
+                    "VID_0C45&PID_FEF9" if read_product() == "x87 v2" => {
+                        "前行者 X87 V2 2.4G 接收器"
+                    }
+                    "VID_0C45&PID_FEFA" if read_product() == "eweadn x87" => {
+                        "前行者 X87 V2 (1K) 2.4G 接收器"
+                    }
+                    "VID_04F3&PID_026F" => match read_product().as_str() {
+                        "mbf1000 pro" | "mofii mbf1000 pro" => "魔比风 MBF1000 Pro",
+                        "x23 pro" | "eweadn x23 pro" => "前行者 X23 Pro 无线接收器",
+                        _ => "04F3:026F 2.4G 鼠标接收器",
+                    },
+                    "VID_3554&PID_FB3E" => match read_product().as_str() {
+                        "vgn y2 pro+" => "VGN Y2 Pro+ 2.4G 接收器",
+                        "vgn dragonfly f2 pro max" | "vgn f2 pro max" => "VGN 蜻蜓 F2 Pro Max 2.4G 接收器",
+                        _ => "VGN 2.4G 鼠标接收器",
+                    },
+                    "VID_3837&PID_1014" => match read_product().as_str() {
+                        "mchose k7 v2 ultra+" => "迈从 K7 V2 Ultra+ 2.4G 接收器",
+                        "mchose a7 v3 ultra+" => "迈从 A7 V3 Ultra+ 2.4G 接收器",
+                        _ => "迈从 2.4G 接收器",
+                    },
+                    "VID_3837&PID_1015" => {
+                        let product = read_product();
+                        match product.trim_end_matches(" 2.4g") {
+                            "mchose k87 v3" => "迈从 K87 V3 2.4G 接收器",
+                            "mchose g87 v3" => "迈从 G87 V3 2.4G 接收器",
+                            "mchose g98 v3" => "迈从 G98 V3 2.4G 接收器",
+                            _ => "迈从 2.4G 键盘接收器",
+                        }
+                    }
+                    "VID_3837&PID_1018" => match read_product().as_str() {
+                        "mchose a7 v3 ultra+" => "迈从 A7 V3 Ultra+ 2.4G 接收器",
+                        "mchose a7 v3 pro" => "迈从 A7 V3 Pro 2.4G 接收器",
+                        "mchose k5 ultra" => "迈从 K5 Ultra 2.4G 接收器",
+                        "mchose k7 v2 ultra+" => "迈从 K7 V2 Ultra+ 2.4G 接收器",
+                        _ => "迈从 2.4G 鼠标接收器",
+                    },
+                    "VID_258A&PID_01BB" => match read_product().trim_end_matches(" 2.4g") {
+                        "rk r87 pro" => "RK R87 Pro 2.4G 接收器",
+                        "mchose g98 pro" => "迈从 G98 Pro 2.4G 接收器",
+                        _ => listed,
+                    },
+                    "VID_046D&PID_C53F" => match read_product().as_str() {
+                        "hw098sc-2" | "bow hw098sc-2" | "航世 hw098sc-2" => "航世 HW098SC-2 2.4G 接收器",
+                        _ => listed,
+                    },
+                    _ => listed,
+                }
+            };
             Some(Device {
                 id: format!("usb:{instance}"),
                 name: name.into(),
-                kind: DeviceKind::Receiver24G,
+                kind: if is_haute_4ds { DeviceKind::Gamepad } else { DeviceKind::Receiver24G },
                 ..Default::default()
             })
         })
@@ -77,19 +174,44 @@ fn present_usb_instances() -> Option<Vec<String>> {
     None
 }
 
-fn last_arrival(id: &str) -> Option<u64> {
-    let instance: Vec<_> = id.strip_prefix("usb:")?.encode_utf16().chain([0]).collect();
+fn locate_usb_node(instance: &str) -> Option<u32> {
+    let instance: Vec<_> = instance.encode_utf16().chain([0]).collect();
     let mut node = 0;
-    if unsafe {
+    let result = unsafe {
         CM_Locate_DevNodeW(
             &mut node,
             PCWSTR(instance.as_ptr()),
             CM_LOCATE_DEVNODE_NORMAL,
         )
-    } != CR_SUCCESS
-    {
+    };
+    (result == CR_SUCCESS).then_some(node)
+}
+
+fn usb_product_name(instance: &str) -> Option<String> {
+    let node = locate_usb_node(instance)?;
+    let mut text = [0u16; 128];
+    let mut size = std::mem::size_of_val(&text) as u32;
+    let mut kind = DEVPROPTYPE::default();
+    let result = unsafe {
+        CM_Get_DevNode_PropertyW(
+            node,
+            &DEVPKEY_Device_BusReportedDeviceDesc,
+            &mut kind,
+            Some(text.as_mut_ptr().cast()),
+            &mut size,
+            0,
+        )
+    };
+    if result != CR_SUCCESS || kind != DEVPROP_TYPE_STRING {
         return None;
     }
+    let text = text.get(..size as usize / 2)?;
+    let end = text.iter().position(|&ch| ch == 0)?;
+    String::from_utf16(&text[..end]).ok()
+}
+
+fn last_arrival(id: &str) -> Option<u64> {
+    let node = locate_usb_node(id.strip_prefix("usb:")?)?;
     let mut kind = DEVPROPTYPE::default();
     let mut value = 0u64;
     let value_size = std::mem::size_of::<u64>() as u32;
@@ -298,6 +420,28 @@ fn worker_receiver(id: &str) -> Option<halo_worker::Receiver> {
     })
 }
 
+fn enhancement_receiver(device: &Device) -> Option<halo_worker::Receiver> {
+    let target = worker_receiver(&device.id)?;
+    // 05AC:024F 只开放已核对过 HID 接口与只读命令的接收器。
+    ((target.vid, target.pid) != (0x05AC, 0x024F)
+        || matches!(
+            device.name.as_str(),
+            GANSS_GS3104T_PRO_RECEIVER | SONIX_024F_RECEIVER
+        ))
+    .then_some(target)
+}
+
+fn enhanced_icon_kind(kind: &str) -> Option<DeviceKind> {
+    match kind {
+        "mouse" => Some(DeviceKind::Mouse),
+        "keyboard" => Some(DeviceKind::Keyboard),
+        "headset" => Some(DeviceKind::Headphones),
+        "gamepad" => Some(DeviceKind::Gamepad),
+        "microphone" => Some(DeviceKind::Mic),
+        _ => None,
+    }
+}
+
 fn merge_enhanced(
     devices: &[Device],
     snapshot: &halo_worker::Snapshot,
@@ -340,6 +484,7 @@ fn merge_enhanced(
             device.id.push('#');
             device.id.push_str(&observed.key);
             device.name.clone_from(&observed.name);
+            device.receiver_icon_kind = enhanced_icon_kind(&observed.kind);
             device.battery = observed.level;
             device.reading = observed
                 .level
@@ -403,7 +548,7 @@ fn run_scans(
                 .as_ref()
                 .map(|ids| receiver_snapshot(active.as_deref(), ids));
             if let Some(devices) = &latest {
-                battery.sync(devices, active.as_deref(), now);
+                battery.sync(devices, active.as_deref(), now, enhanced_executable.is_some());
                 let changed_ids = if scanned {
                     // 两次扫描之间重插时，实例 ID 可能相同，Windows 的到达时间会变化。
                     if enhanced_executable.is_some() {
@@ -429,7 +574,7 @@ fn run_scans(
                     let devices = devices
                         .iter()
                         .filter(|device| !usb_battery::is_reading(&device.id))
-                        .filter_map(|device| worker_receiver(&device.id))
+                        .filter_map(enhancement_receiver)
                         .filter(|target| !native.contains(target.usb_instance.as_str()))
                         .collect();
                     let reassigned = enhancement
@@ -493,9 +638,9 @@ mod tests {
         second.id = format!("usb:{SECOND}");
         let now = Instant::now();
         let started = now - Duration::from_secs(5);
-        let make_reading = |instance: &str, key: &str, level: Option<u8>, time: Instant| {
+        let make_reading = |instance: &str, key: &str, kind: &str, level: Option<u8>, time: Instant| {
             let mut reading: halo_worker::Reading = serde_json::from_value(json!({
-                "key": key, "name": key, "kind": "mouse",
+                "key": key, "name": key, "kind": kind,
                 "level": level, "charging": true, "online": true,
                 "vid": 0x0B05, "pid": 0x1ACE, "usb_instance": instance,
                 "fresh": true, "age_ms": 0
@@ -508,9 +653,9 @@ mod tests {
             generation: 2,
             observed: now,
             devices: vec![
-                make_reading(FIRST, "A", Some(0), now),
-                make_reading(FIRST, "B", None, now),
-                make_reading(SECOND, "C", Some(100), started - Duration::from_millis(1)),
+                make_reading(FIRST, "A", "mouse", Some(0), now),
+                make_reading(FIRST, "B", "headset", None, now),
+                make_reading(SECOND, "C", "keyboard", Some(100), started - Duration::from_millis(1)),
             ],
         };
         assert_eq!(worker_receiver(&first.id).unwrap().usb_instance, FIRST);
@@ -519,6 +664,10 @@ mod tests {
         assert_eq!(merged.len(), 3);
         assert_eq!(merged[0].id, format!("{}#A", first.id));
         assert_eq!(merged[0].battery, Some(0));
+        assert_eq!(merged[0].kind, DeviceKind::Receiver24G);
+        assert_eq!(merged[0].icon_kind(), DeviceKind::Mouse);
+        assert_eq!(merged[1].icon_kind(), DeviceKind::Headphones);
+        assert_eq!(merged[2].icon_kind(), DeviceKind::Receiver24G);
         assert_eq!(merged[1].battery, None);
         assert_eq!(merged[1].charging_only, Some((true, now)));
         assert_eq!(merged[2], second);
@@ -532,6 +681,46 @@ mod tests {
         snapshot.devices[1].online = Some(true);
         let only_second = merge_enhanced(&[first], &snapshot, started, now).unwrap();
         assert_eq!(only_second, merged[1..2]);
+    }
+
+    #[test]
+    fn verified_receiver_name_is_shown_without_battery_or_charging() {
+        const INSTANCE: &str = r"USB\VID_05AC&PID_024F\ZH980-RADIO";
+        let devices = receiver_snapshot_with_product(None, [INSTANCE], |_| Some("2.4G Dongle".into()));
+        let now = Instant::now();
+        let mut reading: halo_worker::Reading = serde_json::from_value(json!({
+            "key": "zh980", "name": "佐赫 ZH980", "kind": "keyboard",
+            "level": null, "charging": null, "online": true,
+            "vid": 0x05AC, "pid": 0x024F, "usb_instance": INSTANCE,
+            "fresh": true, "age_ms": 0
+        }))
+        .unwrap();
+        reading.sampled_at = Some(now);
+        let snapshot = halo_worker::Snapshot {
+            generation: 1,
+            observed: now,
+            devices: vec![reading],
+        };
+        let merged = merge_enhanced(&devices, &snapshot, now, now).unwrap();
+        assert_eq!(merged[0].name, "佐赫 ZH980");
+        assert_eq!(merged[0].icon_kind(), DeviceKind::Keyboard);
+        assert_eq!(merged[0].battery, None);
+        assert_eq!(merged[0].charging_only, None);
+    }
+
+    #[test]
+    fn enhanced_icon_maps_only_known_device_types() {
+        for (kind, expected) in [
+            ("mouse", Some(DeviceKind::Mouse)),
+            ("keyboard", Some(DeviceKind::Keyboard)),
+            ("headset", Some(DeviceKind::Headphones)),
+            ("gamepad", Some(DeviceKind::Gamepad)),
+            ("microphone", Some(DeviceKind::Mic)),
+            ("", None),
+            ("unknown", None),
+        ] {
+            assert_eq!(enhanced_icon_kind(kind), expected, "{kind}");
+        }
     }
 
     #[test]
@@ -563,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn receiver_snapshot_native_catalog_covers_all_23_without_plugin() {
+    fn receiver_snapshot_native_catalog_covers_all_without_plugin() {
         let rows = builtin_data();
         let instances: Vec<_> = rows
             .iter()
@@ -576,7 +765,7 @@ mod tests {
             })
             .collect();
         let devices = receiver_snapshot(None, &instances);
-        assert_eq!(devices.len(), 23);
+        assert_eq!(devices.len(), rows.len());
         for (instance, row) in instances.iter().zip(rows) {
             let device = devices
                 .iter()
@@ -595,7 +784,7 @@ mod tests {
             let (_events, changes) = mpsc::sync_channel(1);
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = stop.clone();
-            let service = crate::bt::Service { rx, stop };
+            let service = crate::bt::Service { rx, stop, airpods_active: None };
             let worker_store = store.clone();
             let scans = &scans;
             scope.spawn(move || {
@@ -716,6 +905,91 @@ mod tests {
     }
 
     #[test]
+    fn apple_shared_id_recognizes_only_confirmed_wireless_product_names() {
+        let devices = receiver_snapshot_with_product(
+            None,
+            [
+                r"USB\VID_05AC&PID_024F\GANSS",
+                r"USB\VID_05AC&PID_024F\K99",
+                r"USB\VID_05AC&PID_024F\APPLE",
+                r"USB\VID_05AC&PID_024F\UNKNOWN",
+                r"USB\VID_05AC&PID_024F\ZH980-RADIO",
+                r"USB\VID_05AC&PID_024F\ZH980-WIRED",
+                r"USB\VID_05AC&PID_024F&MI_00\KEYBOARD",
+            ],
+            |instance| match instance.rsplit('\\').next().unwrap() {
+                "GANSS" => Some(" GS3104T-PRO 2.4g ".into()),
+                "K99" => Some("2.4G Wireless Receiver".into()),
+                "APPLE" => Some("Apple Keyboard".into()),
+                "UNKNOWN" => None,
+                "ZH980-RADIO" => Some("2.4G Dongle".into()),
+                "ZH980-WIRED" => Some("ZH980".into()),
+                _ => panic!("子接口不应查询产品名"),
+            },
+        );
+        assert_eq!(devices.len(), 3);
+        assert_eq!(devices[0].name, "GANSS GS3104T Pro 2.4G 接收器");
+        assert_eq!(devices[1].name, "2.4G 键盘接收器");
+        assert!(enhancement_receiver(&devices[0]).is_some());
+        assert!(enhancement_receiver(&devices[1]).is_none());
+        assert_eq!(devices[2].name, SONIX_024F_RECEIVER);
+        assert!(enhancement_receiver(&devices[2]).is_some());
+    }
+
+    #[test]
+    fn mchose_1018_labels_each_receiver_before_battery_is_available() {
+        let manifest = json!({
+            "id": "daozai.wireless-receivers", "api_version": 1, "version": "1.5.5",
+            "receivers": [{"vid": "3837", "pid": "1018", "name": "迈从 2.4G 鼠标接收器"}]
+        });
+        let package = Package::parse(&serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let first = r"USB\VID_3837&PID_1018\FIRST";
+        let second = r"USB\VID_3837&PID_1018\SECOND";
+        for ([first_product, second_product], expected) in [
+            ([Some("MCHOSE A7 V3 Ultra+"), Some(" MCHOSE K5 Ultra ")],
+             ["迈从 A7 V3 Ultra+ 2.4G 接收器", "迈从 K5 Ultra 2.4G 接收器"]),
+            ([Some("MCHOSE A7 V3 Pro"), Some("MCHOSE K7 V2 Ultra+")],
+             ["迈从 A7 V3 Pro 2.4G 接收器", "迈从 K7 V2 Ultra+ 2.4G 接收器"]),
+            ([Some("MCHOSE K5 Ultra Max"), None],
+             ["迈从 2.4G 鼠标接收器", "迈从 2.4G 鼠标接收器"]),
+        ] {
+            let devices = receiver_snapshot_with_product(Some(&package), [second, first], |instance| {
+                (if instance == first { first_product } else { second_product }).map(str::to_owned)
+            });
+            assert_eq!(devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), expected);
+            assert!(devices.iter().all(|device| device.battery.is_none() && device.reading.is_none()));
+        }
+    }
+
+    #[test]
+    fn x87_v2_shared_ids_require_specific_product_names_for_static_labels() {
+        let devices = receiver_snapshot_with_product(
+            None,
+            [
+                r"USB\VID_0C45&PID_FEF9\GENERIC",
+                r"USB\VID_0C45&PID_FEF9\X87",
+                r"USB\VID_0C45&PID_FEFA\X87",
+                r"USB\VID_0C45&PID_FEFA\GENERIC",
+                r"USB\VID_0C45&PID_80BB\WIRED",
+            ],
+            |instance| match instance {
+                r"USB\VID_0C45&PID_FEF9\X87" => Some("X87 V2".into()),
+                r"USB\VID_0C45&PID_FEFA\X87" => Some("EWEADN X87".into()),
+                _ => Some("2.4G Dongle".into()),
+            },
+        );
+        assert_eq!(
+            devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            [
+                "Sonix 2.4G 键盘接收器",
+                "前行者 X87 V2 2.4G 接收器",
+                "Sonix 2.4G 键盘接收器",
+                "前行者 X87 V2 (1K) 2.4G 接收器",
+            ]
+        );
+    }
+
+    #[test]
     fn receiver_snapshot_excludes_unverified_vid_pid_and_non_usb_nodes() {
         assert!(receiver_snapshot(
             None,
@@ -733,6 +1007,28 @@ mod tests {
             receiver_snapshot(None, [r"USB\VID_046D&PID_C548\A"])[0].name,
             "罗技 Bolt 接收器"
         );
+    }
+
+    #[test]
+    fn nut108_snapshot_accepts_only_the_wireless_product() {
+        let devices = receiver_snapshot_with_product(
+            None,
+            [
+                r"USB\VID_342D&PID_E554\WIRELESS",
+                r"USB\VID_342D&PID_E554\WIRED",
+                r"USB\VID_342D&PID_E554\UNKNOWN",
+                r"USB\VID_342D&PID_E554&MI_00\WIRELESS",
+            ],
+            |instance| match instance.rsplit('\\').next().unwrap() {
+                "WIRELESS" => Some(" NUT108 2.4G WIRELESS ".into()),
+                "WIRED" => Some("NUT108".into()),
+                "UNKNOWN" => None,
+                _ => unreachable!(),
+            },
+        );
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, NUT108_RECEIVER);
+        assert!(devices[0].id.ends_with(r"\WIRELESS"));
     }
 
     #[test]

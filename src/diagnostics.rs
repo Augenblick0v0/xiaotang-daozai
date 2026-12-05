@@ -98,6 +98,32 @@ fn relaunch_after_failure(reason: &str) -> bool {
     spawn_replacement()
 }
 
+/// 兼容渲染为换显卡或换后端主动重启：记进自动重启记录，诊断里能看到原因。
+pub fn note_renderer_restart(reason: &str) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let uptime = STARTED.get().map(|at| at.elapsed().as_secs()).unwrap_or(0);
+    let reason: String = reason.chars().filter(|c| !c.is_control()).take(160).collect();
+    daozai::resources::append_log(&diagnostics_dir(), "auto-restart", &format!("{now} 运行 {uptime} 秒后{reason}，已自动重启"));
+}
+
+/// 换屏后为换用显卡而重启，10 分钟内最多一次：新显卡用不了时不会反复重启。
+pub fn display_adapter_restart_allowed() -> bool {
+    let path = diagnostics_dir().join("display-adapter-restart.txt");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let last = std::fs::read_to_string(&path).ok().and_then(|text| text.trim().parse::<u64>().ok());
+    if last.is_some_and(|last| now.saturating_sub(last) < 600) { return false; }
+    let _ = std::fs::create_dir_all(diagnostics_dir());
+    std::fs::write(path, now.to_string()).is_ok()
+}
+
+/// wgpu 因内存耗尽而出错（#351 中 DX12 涨到几十 GB 后建缓冲失败）。只检查，不把内容写进日志。
+fn wgpu_out_of_memory(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    let in_wgpu = info.location().is_some_and(|place| place.file().contains("wgpu"));
+    let message = info.payload().downcast_ref::<String>().map(String::as_str)
+        .or_else(|| info.payload().downcast_ref::<&str>().copied()).unwrap_or_default();
+    in_wgpu && (message.contains("OutOfMemory") || message.contains("out of memory") || message.contains("Not enough memory"))
+}
+
 /// 自动重启的新进程：等上一个岛仔退出（最多 15 秒）再继续，避免单实例检查把自己挡住。
 pub fn wait_for_previous_instance() {
     let mut args = std::env::args();
@@ -181,7 +207,11 @@ pub fn install() {
         // 不写入 panic 的数据载荷，避免把邮件、凭据或登录信息带进日志。
         let location = info.location().map(|p| format!("{}:{}:{}", p.file(), p.line(), p.column()))
             .unwrap_or_else(|| "未知".into());
-        let details = format!("代码位置：{location}\n调用栈：\n{}", std::backtrace::Backtrace::force_capture());
+        let mut details = format!("代码位置：{location}\n调用栈：\n{}", std::backtrace::Backtrace::force_capture());
+        // DX12 内存耗尽：下次启动改用 Vulkan，避免重启后再涨一次。
+        if wgpu_out_of_memory(info) && daozai::renderer::request_backend_fallback("图形内存耗尽") {
+            details.push_str("\n判断：Direct3D 12 内存耗尽，下次启动改用 Vulkan。\n");
+        }
         // 主线程出错会让整个岛仔退出：记下原因后直接自动重启，不弹窗打断。后台线程出错不影响主界面，仍按原样提示。
         if std::thread::current().name() == Some("main") && relaunch_after_failure("程序异常") {
             let _ = write_report(&diagnostics_dir(), "岛仔发生异常，已自动重新启动。", &details);

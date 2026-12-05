@@ -197,7 +197,7 @@ PIDS: Dict[int, Dict[int, str]] = {
     },
     0x373B: {
         0x11B6: "ATK A9 Ultimate (wired)",
-        0x11D9: "ATK A9 Ultimate (2.4 GHz dongle)",
+        0x11D9: "ATK/VXE 8K Dongle-L 接收器",
         0x10C9: "ATK A9 SE (2.4 GHz)",
         0x1085: "ATK VXE R1 SE+ (2.4 GHz)",
         0x101A: "ATK X1 Pro (2.4 GHz)",

@@ -9,14 +9,24 @@ use std::{fs,io::Read,path::PathBuf,sync::{mpsc,Arc,atomic::{AtomicBool,Ordering
 mod browser;
 
 const ENDPOINT:&str="https://gemini.google.com/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery";
-const SIGNATURE:&str="2/dWbCvkVB0X16r9NPnxifeOAAqdCqMf0xeWvau9yPy7g=";
+const SIGNATURE:&str="2/oee4e7iJB+YlSRDtGuxpv36rfWVddgii370z2JvCuVM=";
 const LOGIN_ERROR:&str="Gemini 登录已失效，请重新连接浏览器账号";
+const PERMISSION_ERROR:&str="当前账号无权读取 Gemini 额度，请核对账号或重新连接";
 const PARSE_ERROR:&str="Gemini 额度接口已变化，暂时无法读取";
 
 pub fn parse(value:&Value)->Result<Snapshot,String>{
-    let data=value.as_array().ok_or(PARSE_ERROR)?.iter().filter_map(|v|v.get("data")).find(|d|d.get("viewer").is_some()).ok_or(PARSE_ERROR)?;
-    if data["viewer"].is_null(){return Err(LOGIN_ERROR.into());}
-    let usage=data.pointer("/viewer/rpcs/getUsageInfo").ok_or(PARSE_ERROR)?;
+    let entry=value.as_array().ok_or(PARSE_ERROR)?.iter().find(|v|v.pointer("/data/viewer").is_some()).ok_or(PARSE_ERROR)?;
+    let viewer=&entry["data"]["viewer"];
+    if viewer.is_null(){return Err(LOGIN_ERROR.into());}
+    let usage=&viewer["rpcs"]["getUsageInfo"];
+    if usage.is_null(){
+        let message=entry["errors"].as_array().and_then(|errors|errors.iter()
+            .filter(|error|error["path"]==json!(["viewer","rpcs","getUsageInfo"]))
+            .find_map(|error|match error.pointer("/extensions/status/code").and_then(Value::as_i64){
+                Some(7)=>Some(PERMISSION_ERROR),Some(16)=>Some(LOGIN_ERROR),_=>None,
+            }));
+        return Err(message.unwrap_or(PARSE_ERROR).into());
+    }
     let pools=usage["pools"].as_array().ok_or(PARSE_ERROR)?;
     let windows=[("GXU_FIVE_HOURLY",18000,"5 小时"),("GXU_WEEKLY",604800,"本周")].into_iter().filter_map(|(kind,seconds,label)|{
         let pool=pools.iter().find(|p|p["poolType"]==kind)?;
@@ -139,6 +149,23 @@ pub(crate) fn simulated_connected()->Connected{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gemini_usage_permission_errors_are_scoped_to_the_quota_result(){
+        let denied=json!({"path":["viewer","rpcs","getUsageInfo"],"extensions":{"status":{"code":7}}});
+        let mut payload=json!([{"data":{"viewer":{"rpcs":{"getUsageInfo":null}}},"errors":[denied]}]);
+        for (code,message) in [(7,PERMISSION_ERROR),(16,LOGIN_ERROR)] {
+            payload[0]["errors"][0]["extensions"]["status"]["code"]=json!(code);
+            assert_eq!(parse(&payload).unwrap_err(),message);
+        }
+        payload[0]["errors"][0]["extensions"]["status"]["code"]=json!(3);
+        assert_eq!(parse(&payload).unwrap_err(),PARSE_ERROR);
+        payload[0]["errors"][0]=json!({"path":["viewer","rpcs","getG1Interventions"],"extensions":{"status":{"code":7}}});
+        payload.as_array_mut().unwrap().push(json!({"errors":[denied]}));
+        assert_eq!(parse(&payload).unwrap_err(),PARSE_ERROR);
+        let mut valid=response(json!(0.24),json!(0.5));
+        valid[0]["errors"]=payload[0]["errors"].clone();
+        assert_eq!(parse(&valid).unwrap().windows.len(),2);
+    }
     fn response(five:Value,week:Value)->Value{json!([{"data":{"viewer":{"rpcs":{"getUsageInfo":{"subscriptionTier":"TIER1","pools":[{"poolType":"GXU_FIVE_HOURLY","percentageUsed":five,"gxu":{"windowRefreshesAt":"2030-01-01T08:24:11Z"}},{"poolType":"GXU_WEEKLY","percentageUsed":week,"gxu":{"windowRefreshesAt":"2030-01-04T03:24:11Z"}}]}}}},"errors":[{"message":"unrelated upsell"}]}])}
     #[test] fn gemini_fractional_usage_and_real_resets(){let s=parse(&response(json!(0.24),json!(0.01786011))).unwrap();assert_eq!(s.plan,"AI Pro");assert_eq!(s.rings().len(),2);assert_eq!(s.windows[0].remaining,76.0);assert!((s.windows[1].remaining-98.21399).abs()<0.001);assert_eq!(s.windows[0].reset,Some(1893486251));assert_eq!(s.windows[0].seconds,Some(18000));assert_eq!(s.windows[1].seconds,Some(604800));}
     #[test] fn gemini_zero_exhaustion_and_missing_windows(){let s=parse(&response(json!(0),json!(1))).unwrap();assert_eq!(s.windows[0].remaining,100.0);assert_eq!(s.windows[1].remaining,0.0);for bad in [Value::Null,json!(-1),json!("0.25"),json!("NaN")]{let s=parse(&response(bad.clone(),json!(0.5))).unwrap();assert_eq!(s.rings().len(),1);assert_eq!(s.rings()[0].label,"本周");assert!(parse(&response(bad.clone(),bad)).is_err());}assert_eq!(parse(&response(json!(1.2),Value::Null)).unwrap().windows[0].remaining,0.0);}

@@ -1,0 +1,11 @@
+{
+  "inputState": {
+    "language": "zh-CN",
+    "method": "微软拼音",
+    "mode": "alphanumeric",
+    "capsLock": true,
+    "numLock": true,
+    "scrollLock": true
+  },
+  "settings": {"num":"always"}
+}

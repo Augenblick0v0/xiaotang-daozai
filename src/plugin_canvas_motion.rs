@@ -34,9 +34,11 @@ use std::{
 #[derive(Clone, Copy)]
 pub(crate) struct LiveOptions {
     pub now: DateTime<Utc>,
+    pub interaction_interval: Duration,
     pub revision: u64,
     pub allow_action: bool,
     pub interactive: bool,
+    pub pinned_elapsed: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -74,7 +76,6 @@ struct Roll {
     at: f64,
 }
 
-#[cfg(test)]
 pub(crate) fn draw_live(
     c: &Card<'_>,
     id: &str,
@@ -95,21 +96,6 @@ pub(crate) fn draw_live_with_pet(
     theme: CanvasTheme,
     options: LiveOptions,
     sheets: Option<Arc<ExpressionSheets>>,
-    image: impl FnMut(&str, Vec2, Fit) -> Option<(egui::TextureId, Vec2)>,
-) -> LiveResult {
-    draw_live_frame(c, id, canvas, area, theme, options, sheets, None, image)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_live_frame(
-    c: &Card<'_>,
-    id: &str,
-    canvas: &Arc<Canvas>,
-    area: Rect,
-    theme: CanvasTheme,
-    options: LiveOptions,
-    sheets: Option<Arc<ExpressionSheets>>,
-    pinned_elapsed: Option<Duration>,
     image: impl FnMut(&str, Vec2, Fit) -> Option<(egui::TextureId, Vec2)>,
 ) -> LiveResult {
     let input = Input {
@@ -177,7 +163,7 @@ pub(super) fn draw_live_frame(
         let frame_needs_work = needs_work(&prepared.nodes, options.interactive);
         let tip = if frame_needs_work {
             let nodes = &mut Arc::make_mut(&mut prepared).nodes;
-            if let Some(elapsed) = pinned_elapsed {
+            if let Some(elapsed) = options.pinned_elapsed {
                 looping = pinned_text_flow(c, nodes, Transform::new(c.s), area.width(), elapsed);
             }
             state.effects(
@@ -204,7 +190,7 @@ pub(super) fn draw_live_frame(
             result.hit = None;
         }
         if result.animating {
-            result.schedule(Duration::from_nanos(16_666_667));
+            result.schedule(options.interaction_interval);
         } else if looping {
             result.schedule(Duration::from_nanos(33_333_334));
         }
@@ -281,7 +267,7 @@ impl LiveState {
             if let Some(effect) = node.looping.as_ref() {
                 *looping = true;
                 let period = f64::from(effect.period_ms) / 1000.0;
-                // 循环相位按 30 Hz 取样，短过渡仍可按 60 Hz 绘制。
+                // 循环相位按 30 Hz 取样，短过渡按屏幕刷新节奏绘制。
                 let phase = (((time * 30.0).floor() / 30.0).rem_euclid(period) / period) as f32;
                 match effect.kind {
                     LoopKind::Pulse => {

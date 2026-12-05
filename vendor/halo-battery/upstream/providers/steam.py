@@ -170,7 +170,7 @@ class SteamProvider(Provider):
                 try:
                     dev = hid.device()
                     opened.append(dev)
-                    dev.open_path(path)
+                    dev.open_path(path, read_only=True)
                     # A failed nonblocking setup is not permission to make an
                     # unbounded read and occupy a shared provider worker.
                     dev.set_nonblocking(True)

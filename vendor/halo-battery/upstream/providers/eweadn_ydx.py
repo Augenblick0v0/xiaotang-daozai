@@ -247,11 +247,17 @@ class EweadnYdxProvider(Provider):
         for index, (path, by_path) in enumerate(ordered):
             entries = list(by_path.values())
             key = "eweadn_ydx:" + hashlib.sha1(path).hexdigest()[:12]
-            self._diag.append(f"[EWEADN YDX] X23 Pro 04f3:026f ({len(entries)} collections)")
+            products = {(entry.get("product_string") or "").strip().casefold() for entry in entries}
+            name = "04F3:026F 2.4G 鼠标接收器"
+            if products.intersection({"mofii mbf1000 pro", "mbf1000 pro"}):
+                name = "魔比风 MBF1000 Pro"
+            elif products.intersection({"eweadn x23 pro", "x23 pro"}):
+                name = "EWEADN X23 Pro"
+            self._diag.append(f"[EWEADN YDX] {name} 04f3:026f ({len(entries)} collections)")
             now = time.monotonic()
             result = self._read(entries, deadline, len(ordered) - index) if now < deadline else DEFERRED
             if result is DEFERRED:
-                previous = self._last.get(key, DeviceStatus(key, "EWEADN X23 Pro",
+                previous = self._last.get(key, DeviceStatus(key, name,
                                                            source=self.name, kind="mouse"))
                 out.append(replace(previous, online=False, charging=False,
                                    charging_known=False, polling_stale=True,
@@ -260,7 +266,7 @@ class EweadnYdxProvider(Provider):
                 self._diag.append("  status deferred; cached value is not a fresh reading")
                 continue
             level, charging, online, known = result or (None, False, False, False)
-            status = DeviceStatus(key, "EWEADN X23 Pro", level, charging, online,
+            status = DeviceStatus(key, name, level, charging, online,
                                   self.name, kind="mouse", wake_on_input=True,
                                   charging_known=known)
             out.append(status)

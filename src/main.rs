@@ -15,13 +15,18 @@ mod graphics;
 struct Shell {
     app: App,
     t0: Instant,
+    interaction_interval: Duration,
     #[cfg(windows)]
     frame_at: Instant,
+    #[cfg(windows)]
+    had_interactive_capture: bool,
     /// 兼容渲染上一次请求读回画面的时刻（无输入的持续动画按约 30 帧/秒读回）。
     #[cfg(windows)]
     readback_at: Option<Instant>,
     #[cfg(windows)]
     was_interactive_transition: bool,
+    #[cfg(windows)]
+    layered_capture_bounds: egui::Rect,
     media: smtc::Shared,
     seek_rx: Option<(&'static str,std::sync::mpsc::Receiver<bool>)>,
     media_control:Option<smtc::ControlWorker>,
@@ -29,6 +34,9 @@ struct Shell {
     _resource_monitor:Option<daozai::resources::Monitor>,
     resource_at:PollClock,
     guard_notified:bool,
+    /// 兼容渲染（DX12）的显卡与内存检查：岛换到别的显卡驱动的屏幕、或内存失控时重启岛仔。
+    #[cfg(windows)]
+    renderer_watch:RendererWatch,
     media_enabled: smtc::Poller,
     /// 刚点过播放控制或音量时，短时间内按最快频率采样，让按钮状态及时回显。
     media_fast_until: Option<Instant>,
@@ -87,7 +95,7 @@ struct Shell {
     #[cfg(windows)]
     tray: Option<daozai::tray::Tray>,
     #[cfg(windows)]
-    autostart: bool,
+    autostart: (daozai::model::AutostartState, PollClock),
     /// v0.5.4：蓝牙音频设备（后台线程推送）与音量回声的静默窗口。
     #[cfg(windows)]
     bt_rx: Option<daozai::bt::Service>,
@@ -112,7 +120,7 @@ struct Shell {
     quota_at: PollClock,
 }
 
-const MODULE_OFF:&str="该功能已在「页面管理」中关闭";
+fn module_off() -> &'static str { daozai::tr!("该功能已在「页面管理」中关闭", "This feature is disabled in Pages") }
 
 impl Shell {
     /// 按模块开关启停后台服务：关闭的模块不保留任何线程，重新开启时从头对齐配置。
@@ -143,7 +151,7 @@ impl Shell {
         for unread in self.messengers.exited(&self.app.pending_messengers){
             messenger::windows::trace(format!("清除已退出的{}提醒 账号 {}",unread.source.name(),unread.pid));
             if self.tray_opening.as_ref().is_some_and(|(target,_)|*target==unread) || self.opening_messenger.is_some_and(|(target,_)|target==unread){
-                self.app.messenger_unavailable(format!("{} 账号已退出",unread.source.name()));
+                self.app.messenger_unavailable(daozai::tr!("{} 账号已退出", "{} has closed";unread.source.name()));
             }
             self.app.discard_unread(unread);
             ctx.request_repaint();
@@ -168,7 +176,7 @@ impl Shell {
                     window.take_capture_exclusion_error()
                 })
             }),
-            None => desired.then(|| "当前窗口无法应用截图和录屏隐藏。".into()),
+            None => desired.then(|| daozai::tr!("当前窗口无法应用截图和录屏隐藏。", "This window could not be excluded from screenshots and recordings.").into()),
         };
         let applied = desired && error.is_none();
         if was_enabled != applied {
@@ -178,7 +186,7 @@ impl Shell {
         let failed = error.is_some();
         if failed {
             if was_enabled && !app.settings_open {
-                app.say("截图和录屏隐藏未生效");
+                app.say(daozai::tr!("截图和录屏隐藏未生效", "Could not exclude Daozai from screen capture"));
             }
             app.capture_exclusion_error = error;
         }
@@ -250,9 +258,19 @@ impl Shell {
         }
     }
 
+    /// 先拉起新进程（它会等本进程退出），再像托盘「退出」一样摘图标后结束。拉起失败时返回 false。
+    fn restart_app(&mut self)->bool {
+        let args:&[&str]=if profiling_island(){&["--sdk-profile-island"]}else{&[]};
+        if !diagnostics::spawn_replacement_with_args(args){return false;}
+        self.app.save_window_before_exit();
+        #[cfg(windows)] if let Some(tray)=&self.tray {tray.exit_process();}
+        std::process::exit(0);
+    }
+
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         diagnostics::graphics(cc);
         let running_compat=cc.wgpu_render_state.is_some();
+        daozai::renderer::set_compat_dx12(cc.wgpu_render_state.as_ref().is_some_and(|state|state.adapter.get_info().backend==eframe::wgpu::Backend::Dx12));
         diagnostics::startup("加载本地配置");
         let mut app = App::new(&cc.egui_ctx, Options::default());
         #[cfg(all(windows, feature = "sdk-material"))]
@@ -276,18 +294,15 @@ impl Shell {
         let media_enabled=smtc::spawn_poller(media.clone(),cc.egui_ctx.clone());
         media_enabled.store(app.settings.visible_pages[0],std::sync::atomic::Ordering::Relaxed);
         #[cfg(windows)]
-        let autostart = daozai::tray::autostart_enabled();
-        #[cfg(windows)]
         let tray = if profiling_island(){None}else{app.start_tray(daozai::tray::State {
             pet: app.settings.pet,
             minimal: app.settings.minimal,
-            autostart,
         })};
         diagnostics::startup("初始化通知监听");
         #[cfg(windows)]
         app.start_plugin_notices(&cc.egui_ctx);
         #[cfg(windows)]
-        let incoming=if app.settings.read_notifications {match daozai::system::connect_with_settings(cc.egui_ctx.clone(),&app.settings){Ok(rx)=>Some(rx),Err(e)=>{app.listener_status=format!("Windows 无法读取通知：{}",e.code());None}}}else{None};
+        let incoming=if app.settings.read_notifications {match daozai::system::connect_with_settings(cc.egui_ctx.clone(),&app.settings){Ok(rx)=>Some(rx),Err(e)=>{app.listener_status=daozai::tr!("Windows 无法读取通知：{}", "Could not read Windows notifications: {}";e.code());None}}}else{None};
         // 音频、网络与输入法查询由后台完成，避免首帧等待系统服务。
         diagnostics::startup("创建后台采样与窗口");
         let initial_input=None;
@@ -318,7 +333,7 @@ impl Shell {
             }
             app.alert("材质加载失败", error, 0, false);
         } else if daozai::material::falling_back() {
-            app.say("材质加载失败，已恢复普通绘制");
+            app.say(daozai::tr!("材质加载失败，已恢复普通绘制", "Material failed to load. Standard rendering restored."));
         } else {
             #[cfg(feature = "sdk-js")]
             if !material_debug
@@ -326,7 +341,7 @@ impl Shell {
                 && app.material_spec().is_some()
                 && native.as_ref().and_then(daozai::native::Window::material_window).is_none()
             {
-                let error = "无法使用 Direct3D 12 透明交换链，已恢复普通绘制";
+                let error = daozai::tr!("无法使用 Direct3D 12 透明交换链，已恢复普通绘制", "Direct3D 12 transparency is unavailable. Standard rendering restored.");
                 daozai::material::Runtime::report_failure(error);
                 persist_material_failure(&mut app);
                 app.alert("材质加载失败", error, 0, false);
@@ -350,18 +365,25 @@ impl Shell {
         Self {
             app,
             t0: Instant::now(),
+            interaction_interval: daozai::display_layout::DEFAULT_INTERACTION_INTERVAL,
             #[cfg(windows)]
             frame_at: Instant::now(),
+            #[cfg(windows)]
+            had_interactive_capture: false,
             #[cfg(windows)]
             readback_at: None,
             #[cfg(windows)]
             was_interactive_transition: false,
+            #[cfg(windows)]
+            layered_capture_bounds: egui::Rect::NOTHING,
             media,
             seek_rx: None,
             media_control:None,
             music_volume_rx:None,
             _resource_monitor:daozai::resources::Monitor::start(daozai::model::config_dir().join("diagnostics")),
             resource_at:PollClock::default(),
+            #[cfg(windows)]
+            renderer_watch:RendererWatch::new(),
             guard_notified:false,
             media_enabled,
             media_fast_until: None,
@@ -404,7 +426,7 @@ impl Shell {
             #[cfg(windows)]
             tray,
             #[cfg(windows)]
-            autostart,
+            autostart: Default::default(),
             #[cfg(windows)]
             bt_rx: None,
             bt: Vec::new(),
@@ -432,27 +454,43 @@ impl Shell {
                 Event::OpenCalendar=>self.app.open_calendar(None),
                 Event::TogglePet => {
                     self.app.set_pet(!self.app.settings.pet);
-                    self.app.say(if self.app.settings.pet { "吉祥物已打开" } else { "吉祥物已关闭" });
+                    self.app.say(if self.app.settings.pet { daozai::tr!("吉祥物已打开", "Mascot enabled") } else { daozai::tr!("吉祥物已关闭", "Mascot disabled") });
                 }
                 Event::ToggleMinimal => {
                     self.app.set_minimal(!self.app.settings.minimal);
-                    self.app.say(if self.app.settings.minimal { "极简刘海已打开" } else { "极简刘海已关闭" });
+                    self.app.say(if self.app.settings.minimal { daozai::tr!("极简刘海已打开", "Minimal notch enabled") } else { daozai::tr!("极简刘海已关闭", "Minimal notch disabled") });
                 }
-                Event::ToggleAutostart => {
-                    let want = !self.autostart;
-                    match tray::set_autostart(want) {
-                        Ok(()) => {
-                            self.autostart = want;
-                            self.app.say(if want { "已设为开机启动" } else { "已取消开机启动" });
-                        }
-                        Err(e) => self.app.say(e),
-                    }
-                }
+                Event::SetAutostart(on) => self.set_autostart(on),
             }
         }
         if let Some(t) = &self.tray {
-            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal, autostart: self.autostart });
+            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal });
         }
+    }
+
+    #[cfg(windows)]
+    fn set_autostart(&mut self, on: bool) {
+        use daozai::model::AutostartState;
+        let result = daozai::tray::set_autostart(on);
+        let status = daozai::tray::autostart_status();
+        self.autostart = (status, PollClock::now());
+        if let Err(error) = result {
+            self.app.say(error);
+            return;
+        }
+        let message = match (on, status) {
+            (true, AutostartState::DisabledByWindows) => {
+                if open_path(std::path::Path::new("ms-settings:startupapps")).is_ok() {
+                    daozai::tr!("请在 Windows「启动应用」中启用岛仔", "Enable Daozai in Windows Startup apps")
+                } else {
+                    daozai::tr!("请在任务管理器的「启动应用」中启用岛仔", "Enable Daozai in Task Manager's Startup apps")
+                }
+            }
+            (true, AutostartState::On) => daozai::tr!("已设为开机启动", "Starts with Windows"),
+            (false, AutostartState::Off) => daozai::tr!("已取消开机启动", "Launch at startup disabled"),
+            _ => daozai::tr!("无法确认开机启动状态", "Could not verify startup status"),
+        };
+        self.app.say(message);
     }
 
     #[cfg(windows)]
@@ -469,7 +507,7 @@ impl Shell {
         if let Some((source,rx))=&self.music_volume_rx {
             if let Ok(success)=rx.try_recv() {
                 if !success && self.media.lock().is_ok_and(|media|media.source==*source) {
-                    self.app.say("音乐应用音量暂不可调，请稍后重试");
+                    self.app.say(daozai::tr!("音乐应用音量暂不可调，请稍后重试", "Music app volume is unavailable. Try again shortly."));
                 }
                 self.music_volume_rx=None;
             }
@@ -478,8 +516,8 @@ impl Shell {
         // 电量变化很慢，每 5 秒读一次就够
         if self.sys.2.ready(Duration::from_secs(5)) {
             let (b, c) = read_power();
-            if self.app.settings.show_battery && self.sys.0.is_some() && self.sys.1!=c && self.app.settings.system_hud {self.app.alert(if c {"电源已连接"}else{"已切换电池供电"},b.map(|v|format!("当前电量 {v}%")).unwrap_or_else(||"桌面电源状态已更新".into()),5,false);}
-            if self.app.settings.show_battery && b.is_some_and(|v|v<=20) && !c && self.sys.0.is_some_and(|v|v>20) {self.app.alert("电量偏低",format!("剩余 {}% · 请连接电源",b.unwrap()),5,true);}
+            if self.app.settings.show_battery && self.sys.0.is_some() && self.sys.1!=c && self.app.settings.system_hud {self.app.alert(if c {"电源已连接"}else{"已切换电池供电"},b.map(|v|daozai::tr!("当前电量 {v}%", "Battery {v}%";)).unwrap_or_else(||daozai::tr!("桌面电源状态已更新", "Power status changed").into()),5,false);}
+            if self.app.settings.show_battery && b.is_some_and(|v|v<=20) && !c && self.sys.0.is_some_and(|v|v>20) {self.app.alert("电量偏低",daozai::tr!("剩余 {}% · 请连接电源", "{}% left · Connect to power";b.unwrap()),5,true);}
             self.sys = (b, c, PollClock::now());
         }
         let ppp = ctx.pixels_per_point();
@@ -507,6 +545,7 @@ impl Shell {
         let screen_locked=false;
         Env {
             t: self.t0.elapsed().as_secs_f64(),
+            interaction_interval: self.interaction_interval,
             clock,
             today,
             date,
@@ -571,7 +610,9 @@ impl eframe::App for Shell {
 
     #[cfg(windows)]
     fn raw_input_hook(&mut self, ctx:&egui::Context, input:&mut egui::RawInput) {
-        if input.viewport_id != egui::ViewportId::ROOT || self.native.is_none() {return;}
+        if input.viewport_id != egui::ViewportId::ROOT {return;}
+        input.predicted_dt=self.interaction_interval.as_secs_f32();
+        if self.native.is_none() {return;}
         let size=if self.app.settings.dock.is_side() {
             egui::vec2(daozai::side_dock::SIDE_W,daozai::side_dock::SIDE_H)
         } else {
@@ -600,14 +641,29 @@ impl eframe::App for Shell {
             daozai::resources::TEXTURES.store(count,std::sync::atomic::Ordering::Relaxed);
             daozai::resources::TEXTURE_BYTES.store(bytes,std::sync::atomic::Ordering::Relaxed);
             daozai::resources::GALLEYS.store(ctx.fonts(|fonts|fonts.num_galleys_in_cache()),std::sync::atomic::Ordering::Relaxed);
+            if let Some(report)=_frame.wgpu_render_state().and_then(|state|state.device.generate_allocator_report()) {
+                let values=[report.total_allocated_bytes as usize,report.total_reserved_bytes as usize,report.allocations.len(),report.blocks.len()];
+                for (slot,value) in daozai::resources::GPU_ALLOCATOR.iter().zip(values) {slot.store(value,std::sync::atomic::Ordering::Relaxed);}
+            }
+            #[cfg(windows)]
+            if let Some(usage)=_frame.wgpu_render_state().and_then(|state|dxgi_memory_usage(&state.adapter)) {
+                for (slot,value) in daozai::resources::GPU_SEGMENTS.iter().zip(usage) {slot.store(value,std::sync::atomic::Ordering::Relaxed);}
+            }
             self.resource_at=PollClock::now();
         }
         let music_on=self.app.module_on(app::MUSIC_PAGE);
         let guarded=daozai::resources::GUARD.tripped();
+        #[cfg(windows)]
+        if let Some(state)=_frame.wgpu_render_state() {
+            if let Some(reason)=self.renderer_watch.check(state,guarded) {
+                diagnostics::note_renderer_restart(&reason);
+                self.restart_app();
+            }
+        }
         if music_on && guarded && !self.guard_notified {
             // 资源保护熔断：停止音乐会话轮询（含封面、网易云日志）与歌词查询，保住用户电脑，重启后恢复。
             self.guard_notified=true;self.app.opts.fetch_lyrics=false;
-            self.app.alert("岛仔已暂停音乐功能","检测到资源占用异常，已暂停读取音乐信息和歌词。重启岛仔即可恢复；诊断记录在数据目录的 diagnostics 文件夹。",0,false);
+            self.app.alert("岛仔已暂停音乐功能",daozai::tr!("检测到资源占用异常，已暂停读取音乐信息和歌词。重启岛仔即可恢复；诊断记录在数据目录的 diagnostics 文件夹。", "High resource usage detected. Restart Daozai to resume music and lyrics. Details are in the diagnostics folder."),0,false);
         }
         self.media_enabled.store(music_on && !guarded,std::sync::atomic::Ordering::Relaxed);
         if !music_on {
@@ -619,23 +675,6 @@ impl eframe::App for Shell {
         self.media_enabled.set_interval(if self.media_fast_until.is_some(){smtc::POLL_FAST}else{self.app.media_poll_interval()});
         // 设置里改了岛体大小：下一帧起主窗口按新倍率栅格化，定位逻辑随像素比变化同步调整画布。
         #[cfg(windows)] eframe::set_root_viewport_scale(self.app.settings.island_scale());
-        #[cfg(windows)]
-        thread_local!{static AFTER_INTERACTIVE_CAPTURE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
-        #[cfg(windows)]
-        if let Some(start)=_frame.interactive_frame_start {
-            self.frame_at=start;
-            AFTER_INTERACTIVE_CAPTURE.set(true);
-        } else if AFTER_INTERACTIVE_CAPTURE.replace(false) {
-            // 交互截图帧之后紧跟的这一帧负责把读回画面交给分层窗口，只隔几毫秒就会到来。
-            // 再按帧间隔睡一次会错过下一次屏幕刷新，切页等动画掉到 30 帧；节奏已由交互截图的截止时间控制。
-            self.frame_at=Instant::now();
-        } else {
-            // 用帧间隔限制刷新，绕过部分 Intel 驱动在垂直同步中的忙等待。
-            let delay=Duration::from_secs_f64(1.0/60.0).saturating_sub(self.frame_at.elapsed());
-            if !delay.is_zero(){std::thread::sleep(delay);}
-            self.frame_at=Instant::now();
-        }
-        mark!("帧间隔等待");
         #[cfg(windows)]
         self.poll_tray();
         #[cfg(windows)]
@@ -651,7 +690,12 @@ impl eframe::App for Shell {
         let shift=self.oled_shift;
         // 拖动时位置不取整，按万分之一比例比较，窗口逐帧平滑跟随。
         #[cfg(windows)]
-        if self.native.as_ref().is_some_and(|w|w.take_display_change()) {self.placement_at=PollClock::default();}
+        let display_changed=self.native.as_ref().is_some_and(|w|w.take_display_change());
+        #[cfg(windows)]
+        if display_changed {
+            daozai::display_layout::invalidate_refresh_rates();
+            self.placement_at=PollClock::default();
+        }
         #[cfg(windows)]
         let placement_key=(self.app.settings.display_id.clone(),(offset*10000.0).round() as i32,self.app.settings.dock,self.app.settings.avoids_top_bar(),shift);
         #[cfg(windows)]
@@ -663,6 +707,26 @@ impl eframe::App for Shell {
         }
         #[cfg(windows)]
         let display=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id);
+        #[cfg(windows)]
+        {
+            let period=display.map_or(daozai::display_layout::DEFAULT_INTERACTION_INTERVAL,|d|d.interaction_interval());
+            let capture_start=_frame.interactive_frame_start;
+            let previous_capture=std::mem::replace(&mut self.had_interactive_capture,capture_start.is_some());
+            // 截图回包立即交付；换屏后从新屏幕的第一帧开始计时。
+            let reset=display_changed || self.placement_key.0!=placement_key.0 || self.interaction_interval!=period
+                || previous_capture && capture_start.is_none();
+            self.interaction_interval=period;
+            let target=self.frame_at+period;
+            let actual=if let Some(start)=capture_start {
+                start
+            } else {
+                let wait=if reset {Duration::ZERO} else {target.saturating_duration_since(Instant::now())};
+                if !wait.is_zero(){std::thread::sleep(wait);}
+                Instant::now()
+            };
+            self.frame_at=paced_frame_start(target,actual,period,reset);
+        }
+        mark!("帧间隔等待");
         #[cfg(windows)]
         let bounds=display.map(|d|d.dock_bounds(self.app.settings.dock,self.app.settings.avoids_top_bar()));
         #[cfg(windows)]
@@ -699,6 +763,8 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         {
             while let Ok(observation)=self.system_rx.try_recv(){
+                #[cfg(feature="sdk-js")]
+                self.app.set_plugin_input_state(observation.plugin_input_state);
                 let next=observation.input;
                 let manual=next.is_some_and(|state|self.input_keys.as_ref().is_some_and(|keys|keys.allows(state.context)));
                 if let Some(label)=self.input_state.observe(next,manual){
@@ -736,13 +802,14 @@ impl eframe::App for Shell {
             mark!("系统状态与取样");
             let wireless_on=self.app.module_on(app::BLUETOOTH_PAGE);
             if self.app.settings.bluetooth_notifications || wireless_on {
-                if self.bt_rx.is_none() {self.bt_rx=Some(daozai::bt::spawn());}
+                if self.bt_rx.is_none() {self.bt_rx=Some(daozai::bt::spawn(self.app.wireless_compat_store()));}
             } else {
                 self.bt_rx=None;
                 self.bt.clear();
                 self.bt_ready=false;
             }
             if let Some(service)=&self.bt_rx {
+                service.set_airpods_active(wireless_on);
                 while let Ok(found)=service.rx.try_recv(){ self.bt=found; self.bt_ready=true; }
             }
             if wireless_on {
@@ -821,7 +888,7 @@ impl eframe::App for Shell {
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected)=>{
                         messenger::windows::trace(format!("唤起 {} 账号 {}：唤起线程异常结束，未返回结果",unread.source.name(),unread.pid));
-                        self.tray_opening=None;self.app.messenger_unavailable(format!("{} 暂时无法响应，请重试",unread.source.name()));
+                        self.tray_opening=None;self.app.messenger_unavailable(daozai::tr!("{} 暂时无法响应，请重试", "{} is unavailable. Try again.";unread.source.name()));
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty)=>{}
                 }
@@ -832,7 +899,7 @@ impl eframe::App for Shell {
                     self.opening_messenger=None;
                     if !self.confirm_messenger_open(unread){
                         messenger::windows::trace(format!("唤起 {} 账号 {}：等待原窗口到前台超时（前台是 {}）",unread.source.name(),unread.pid,messenger::windows::describe_foreground()));
-                        self.app.messenger_unavailable(format!("{}尚未切到前台，可点图标重试",unread.source.name()));
+                        self.app.messenger_unavailable(daozai::tr!("{}尚未切到前台，可点图标重试", "{} did not come to the foreground. Click the icon to retry.";unread.source.name()));
                     }
                 }
             }
@@ -924,6 +991,10 @@ impl eframe::App for Shell {
         let draw_cost=frame_start.elapsed()-pre_cost;
         #[allow(unused_mut)]
         let mut native_cost=Duration::ZERO;
+        #[allow(unused_mut)]
+        let mut readback_trace = ([0_usize; 2], Duration::ZERO, false);
+        #[cfg(windows)]
+        let mut window_timings=None;
         #[cfg(all(windows, feature = "sdk-material"))]
         let mut out = out;
         #[cfg(windows)]
@@ -933,6 +1004,8 @@ impl eframe::App for Shell {
             && !self.app.is_plugin_status_page() && ctx.requested_repaint_last_pass();
         #[cfg(windows)]
         let interactive_transition = !self.hidden && (out.interactive_transition || page_animating);
+        #[cfg(windows)]
+        let visual_interval=if page_animating || !out.animating {self.interaction_interval} else {out.repaint_after.max(self.interaction_interval)};
         #[cfg(windows)]
         let last_transition_frame = std::mem::replace(&mut self.was_interactive_transition,interactive_transition);
 
@@ -958,36 +1031,68 @@ impl eframe::App for Shell {
 
         #[cfg(windows)]
         if let Some(native) = &mut self.native {
-            native.begin_crop_frame(_frame.root_gl_front_ready);
+            if ctx.output(|out|out.num_completed_passes==0) {
+                native.begin_crop_frame(_frame.root_gl_front_ready);
+            }
             // 兼容渲染：读回的画面交给分层窗口，边缘保留抗锯齿。画面变化（或有其他输入）时才请求下一次读回，
             // 读回完成本身触发的那一帧若画面没变就停下，静止时不会一直空转。
             if native.wants_frames() {
                 let (shot,other_input)=ctx.input(|i|(
-                    i.events.iter().rev().find_map(|e|match e{egui::Event::Screenshot{image,..}=>Some(image.clone()),_=>None}),
+                    i.events.iter().rev().find_map(|e| match e {
+                        egui::Event::Screenshot { image, user_data, .. } => {
+                            let region = user_data.data.as_ref()
+                                .and_then(|data| data.downcast_ref::<eframe::egui_wgpu::capture::ReadbackRegion>())
+                                .copied();
+                            Some((image.clone(), region))
+                        }
+                        _ => None,
+                    }),
                     i.events.iter().any(|e|!matches!(e,egui::Event::Screenshot{..})),
                 ));
-                let changed=shot.as_ref().is_some_and(|image|native.present_frame(image.size,image.as_raw()));
+                let result = shot.as_ref().and_then(|(image, region)| {
+                    let start = Instant::now();
+                    let result = native.present_readback(image.size, image.as_raw(), *region);
+                    readback_trace = (image.size, start.elapsed(), result == Some(true));
+                    result
+                });
+                let retry_full = shot.is_some() && result.is_none();
                 let startup_capture=(!self.hidden && native.waiting_for_first_layered_frame())
-                    .then(||self.frame_at+Duration::from_secs_f64(1.0/60.0));
+                    .then(||self.frame_at+self.interaction_interval);
                 // 若首张截图没产生回调，也继续尝试，直到正常交接或走轮廓回退。
                 if let Some(deadline)=startup_capture {schedule_repaint(ctx,deadline.saturating_duration_since(Instant::now()));}
                 // 动画刚停稳时也交付最后一帧，避免最终位置延迟到下一次闲置刷新。
                 let capture_transition=interactive_transition || (last_transition_frame && !self.hidden);
+                if !capture_transition {
+                    self.layered_capture_bounds = egui::Rect::NOTHING;
+                }
                 let interactive=other_input || capture_transition || startup_capture.is_some();
-                if shot.is_none() || changed || interactive {
+                if result != Some(false) || interactive {
                     // 输入结束后，短暂的切换过渡仍需逐帧交付。
                     let now=Instant::now();
-                    match daozai::layered::readback_delay(self.readback_at,now,interactive,out.repaint_after) {
+                    // 循环画布的下一次采样交给事件循环，等待期间仍可立即响应输入。
+                    let wait=if capture_transition {
+                        transition_readback_wait(self.readback_at,now,self.interaction_interval,visual_interval,
+                            other_input || retry_full || startup_capture.is_some() || !interactive_transition)
+                    } else {daozai::layered::readback_delay(self.readback_at,now,interactive,out.repaint_after)};
+                    match wait {
                         None=>{
                             self.readback_at=Some(now);
                             let data=if let Some(deadline)=startup_capture {
-                                egui::UserData::new(eframe::InteractiveCapture(deadline))
+                                egui::UserData::new(eframe::InteractiveCapture { deadline, region: None })
                             } else if capture_transition && self.app.render_compat_running {
-                                egui::UserData::new(eframe::InteractiveCapture(self.frame_at+Duration::from_secs_f64(1.0/60.0)))
+                                let region = native.layered_readback_surface().filter(|_| !retry_full).and_then(|surface| {
+                                    self.layered_capture_bounds = self.layered_capture_bounds.union(ctx.paint_bounds()).union(out.region);
+                                    daozai::layered::readback_region(surface, self.layered_capture_bounds, ctx.pixels_per_point())
+                                });
+                                egui::UserData::new(eframe::InteractiveCapture {
+                                    // 已取的帧在下个刷新周期交付，低频内容的取帧间隔单独控制。
+                                    deadline: self.frame_at + self.interaction_interval,
+                                    region,
+                                })
                             } else {Default::default()};
                             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(data));
                         }
-                        Some(wait)=>ctx.request_repaint_after(wait),
+                        Some(wait)=>schedule_repaint(ctx,wait),
                     }
                 }
             }
@@ -1009,14 +1114,19 @@ impl eframe::App for Shell {
             });
             native.request_crop(tight,out.geometry_transitioning);
             let native_start=Instant::now();
-            if let Some(wait)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()}) {
+            let (wait,timings)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()});
+            let repaint_start=Instant::now();
+            if let Some(wait)=wait {
                 ctx.request_repaint_after(wait);
             }
             let pill_hover=(!self.hidden && out.resident_clip.is_some()
                 && self.app.settings.island_shape==daozai::model::IslandShape::Pill).then_some(out.hit);
             let outside_hover_cursor=env.desktop_cursor.filter(|_| !self.hidden && out.watch_outside_hover);
+            let hover_start=Instant::now();
             native.watch_outside_hover(pill_hover,outside_hover_cursor,ppp,self.app.settings.dock);
-            native_cost=native_start.elapsed();
+            let now=Instant::now();
+            native_cost=now-native_start;
+            window_timings=Some((timings,hover_start-repaint_start,now-hover_start));
             _frame.root_window_offset=native.paint_offset();
             native.set_page_scroll_area(out.page_scroll_area.filter(|_|!self.hidden && out.expanded),ppp);
             if !self.hidden && self.app.settings.dock==daozai::model::Dock::Top {
@@ -1031,7 +1141,7 @@ impl eframe::App for Shell {
         #[cfg(all(windows, feature = "sdk-material"))]
         if let Some((material, window)) = self.material.as_mut().zip(self.native.as_mut()) {
             // 原生定位、裁剪及样式更新完毕后，再确认截图排除和采样位置。
-            match material.finish(ctx, window, &mut out, env.t, env.desktop_cursor) {
+            match material.finish(ctx, window, &mut out, env.t, env.desktop_cursor, env.interaction_interval) {
                 Ok(delay) => {
                     self.app.material_capture_forced |= material.capture_ready();
                     if let Some(delay) = delay { schedule_repaint(ctx, delay); }
@@ -1055,13 +1165,13 @@ impl eframe::App for Shell {
                     if !self.app.module_on(app::MUSIC_PAGE) {continue;}
                     self.media_fast_until=Some(Instant::now()+Duration::from_secs(3));self.media_enabled.set_interval(smtc::POLL_FAST);
                     let source=self.media.lock().map(|media|media.source.clone()).unwrap_or_default();
-                    let message=if source.eq_ignore_ascii_case("cloudmusic.exe"){"网易云暂未适配进度跳转，请在客户端调整"}
-                        else if source.eq_ignore_ascii_case("bodian_pc.exe"){"波点音乐暂未适配进度跳转，请在客户端调整"}
-                        else if source.eq_ignore_ascii_case("kwmusic.exe"){"酷我音乐暂未适配进度跳转，请在客户端调整"}
-                        else{"播放器未完成跳转，请打开客户端后重试"};
+                    let message=if source.eq_ignore_ascii_case("cloudmusic.exe"){daozai::tr!("网易云暂未适配进度跳转，请在客户端调整", "Seek in the NetEase Cloud Music app")}
+                        else if source.eq_ignore_ascii_case("bodian_pc.exe"){daozai::tr!("波点音乐暂未适配进度跳转，请在客户端调整", "Seek in the BoDian Music app")}
+                        else if source.eq_ignore_ascii_case("kwmusic.exe"){daozai::tr!("酷我音乐暂未适配进度跳转，请在客户端调整", "Seek in the Kuwo Music app")}
+                        else{daozai::tr!("播放器未完成跳转，请打开客户端后重试", "Could not seek. Open your music app and try again.")};
                     if self.media_control.is_none(){self.media_control=smtc::ControlWorker::start(ctx.clone());}
                     match self.media_control.as_ref().ok_or(()).and_then(|worker|worker.submit(t,source)){
-                        Ok(Some(rx))=>self.seek_rx=Some((message,rx)),Ok(None)=>{},Err(())=>self.app.say("播放器正在响应，请稍后重试"),
+                        Ok(Some(rx))=>self.seek_rx=Some((message,rx)),Ok(None)=>{},Err(())=>self.app.say(daozai::tr!("播放器正在响应，请稍后重试", "The music app is busy. Try again shortly.")),
                     }
                 }
                 Cmd::MusicVolume(command,source)=>{
@@ -1070,7 +1180,7 @@ impl eframe::App for Shell {
                     if self.media_control.is_none(){self.media_control=smtc::ControlWorker::start(ctx.clone());}
                     match self.media_control.as_ref().ok_or(()).and_then(|worker|worker.submit(command,source.clone())){
                         Ok(Some(rx))=>self.music_volume_rx=Some((source,rx)),
-                        _=>self.app.say("音乐应用音量暂不可调，请稍后重试"),
+                        _=>self.app.say(daozai::tr!("音乐应用音量暂不可调，请稍后重试", "Music app volume is unavailable. Try again shortly.")),
                     }
                 }
                 #[cfg(windows)]
@@ -1112,21 +1222,16 @@ impl eframe::App for Shell {
                     }
                 }
                 Cmd::RestartApp=>{
-                    // 先拉起新进程（它会等本进程退出），再像托盘「退出」一样摘图标后结束。
-                    if diagnostics::spawn_replacement(){
-                        self.app.save_window_before_exit();
-                        #[cfg(windows)] if let Some(tray)=&self.tray {tray.exit_process();}
-                        std::process::exit(0);
-                    }else{self.app.say("无法重新启动岛仔，请从托盘退出后手动打开");}
+                    if !self.restart_app(){self.app.say(daozai::tr!("无法重新启动岛仔，请从托盘退出后手动打开", "Could not restart Daozai. Quit from the tray and reopen it."));}
                 }
                 Cmd::Open(p) => {if let Err(e)=open_path(&p){self.app.say(e);}},
                 Cmd::OpenUrl(url)=>{
                     if let Some(url)=daozai::mail::web_url(&url) {
-                        if open_path(std::path::Path::new(&url)).is_err(){self.app.say("无法打开默认浏览器，请检查 Windows 默认应用设置");}
+                        if open_path(std::path::Path::new(&url)).is_err(){self.app.say(daozai::tr!("无法打开默认浏览器，请检查 Windows 默认应用设置", "Could not open the browser. Check the Windows default apps."));}
                     }
                 },
                 Cmd::CalendarImport=>{
-                    #[cfg(windows)] match daozai::system::pick_files_for("选择要导入的日历文件（.ics）",true){
+                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择要导入的日历文件（.ics）", "Choose calendar files to import (.ics)"),true){
                         Ok(files)=>if !files.is_empty(){
                             let read:Vec<(String,String)>=files.iter().map(|path|{
                                 let name=path.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1135,17 +1240,17 @@ impl eframe::App for Shell {
                             }).collect();
                             let note=self.app.import_ics(&read);self.app.say(note);
                         },
-                        Err(e)=>self.app.say(format!("无法选择文件：{}",e.code())),
+                        Err(e)=>self.app.say(daozai::tr!("无法选择文件：{}", "Could not select files: {}";e.code())),
                     }
                 },
                 Cmd::AddFiles=>{
-                    #[cfg(windows)] match daozai::system::pick_files(){Ok(files)=>if !files.is_empty(){self.app.on_drop(files);self.app.show_page(3);},Err(e)=>self.app.say(format!("无法选择文件：{}",e.code()))}
+                    #[cfg(windows)] match daozai::system::pick_files(){Ok(files)=>if !files.is_empty(){self.app.on_drop(files);self.app.show_page(3);},Err(e)=>self.app.say(daozai::tr!("无法选择文件：{}", "Could not select files: {}";e.code()))}
                 },
                 Cmd::DragFile(p)=>{
-                    #[cfg(windows)] if let Err(e)=daozai::system::drag_file(&p){self.app.say(format!("无法拖出文件：{}",e.code()));}
+                    #[cfg(windows)] if let Err(e)=daozai::system::drag_file(&p){self.app.say(daozai::tr!("无法拖出文件：{}", "Could not drag out the file: {}";e.code()));}
                     ctx.input_mut(|i| i.pointer=Default::default());
                 },
-                Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status="已断开，不再读取 Windows 通知".into();}},
+                Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status=daozai::tr!("已断开，不再读取 Windows 通知", "Disconnected from Windows notifications").into();}},
                 Cmd::Reveal(p)=>{let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));},
                 Cmd::DownloadDelete(p)=>{
                     // 送回收站，不是真删：失败时只在 stderr 留一行，岛上不弹窗（列表下一轮自己会消失）。
@@ -1174,17 +1279,18 @@ impl eframe::App for Shell {
                     ctx.request_repaint();
                 },
                 Cmd::QuotaChooseFile=>{
-                    #[cfg(windows)] match daozai::system::pick_files_for("选择 AI 账号的登录 JSON 文件",false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say("无法选择登录文件")}
+                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择 AI 账号的登录 JSON 文件", "Choose the AI account sign-in JSON file"),false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say(daozai::tr!("无法选择登录文件", "Could not select the sign-in file"))}
                 },
                 Cmd::QuotaRefresh=>{
                     if self.quota_at.ready(Duration::from_secs(15)) {
                         let (active,config)=(self.app.quota_active(),self.app.quota_config());let accounts:Vec<_>=config.accounts.iter().filter(|a|active && a.enabled).cloned().collect();
                         if self.quota.refresh(accounts.clone()){self.app.quota_pending(&accounts);self.quota_at=PollClock::now();}
-                    }else{self.app.say("请稍后再刷新");}
+                    }else{self.app.say(daozai::tr!("请稍后再刷新", "Try refreshing again shortly"));}
                 },
                 Cmd::QuotaConnected=>{self.quota_sig=None;},
-                Cmd::ToggleAutostart=>{
-                    #[cfg(windows)] {let want=!self.autostart;match daozai::tray::set_autostart(want){Ok(())=>self.autostart=want,Err(e)=>self.app.say(e)}}
+                Cmd::SetAutostart(on)=>{
+                    #[cfg(windows)] self.set_autostart(on);
+                    #[cfg(not(windows))] let _=on;
                 },
                 Cmd::SetVolume(v)=>{
                     #[cfg(windows)] daozai::system::set_volume(v);
@@ -1194,15 +1300,17 @@ impl eframe::App for Shell {
                     #[cfg(windows)] daozai::system::toggle_mute();
                     self.volume_quiet=PollClock::now();
                 },
-                Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say("已复制");},
+                Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say(daozai::tr!("已复制", "Copied"));},
                 Cmd::Notify(title,body,sound)=>{
                     #[cfg(windows)] {
                         if sound==app::NotificationSound::Health {daozai::tray::play_health_sound();}
-                        if let Some(tray)=&self.tray {tray.notify(&title,&body,sound==app::NotificationSound::System);}
+                        if let Some(tray)=&self.tray {
+                            tray.notify(App::notification_title(&title),App::notification_body(&title,&body).as_ref(),sound==app::NotificationSound::System);
+                        }
                     }
                 },
                 cmd @ (Cmd::RequestNotifications|Cmd::RequestQqNotifications)=>{
-                    #[cfg(windows)] {self.app.settings.qq_only=matches!(cmd,Cmd::RequestQqNotifications);self.app.settings.read_notifications=true;self.app.settings.save();self.incoming=None;match daozai::system::connect_with_settings(ctx.clone(),&self.app.settings){Ok(rx)=>{self.incoming=Some(rx);self.app.listener_status="正在请求 Windows 通知权限…".into();},Err(e)=>self.app.listener_status=format!("Windows 未允许读取通知：{}。需要相应的系统权限或应用身份。",e.code())}}
+                    #[cfg(windows)] {self.app.settings.qq_only=matches!(cmd,Cmd::RequestQqNotifications);self.app.settings.read_notifications=true;self.app.settings.save();self.incoming=None;match daozai::system::connect_with_settings(ctx.clone(),&self.app.settings){Ok(rx)=>{self.incoming=Some(rx);self.app.listener_status=daozai::tr!("正在请求 Windows 通知权限…", "Requesting access to Windows notifications…").into();},Err(e)=>self.app.listener_status=daozai::tr!("Windows 未允许读取通知：{}。需要相应的系统权限或应用身份。", "Windows denied access to notifications: {}. Check permissions and app identity.";e.code())}}
                 },
                 // 模块关闭时设置项已置灰；万一仍有命令到达，只提示，不为它临时启动服务。
                 Cmd::MailSync=>if let Some(mail)=&self.mail {
@@ -1211,10 +1319,10 @@ impl eframe::App for Shell {
                     mail.sync(&accounts,self.app.settings.mail_interval);
                     self.mail_sig=Some((enabled,self.app.settings.mail_interval,self.app.mail_accounts().to_vec()));
                 },
-                Cmd::MailTest(account,password)=>match &self.mail {Some(mail)=>mail.test(account,password),None=>self.app.say(MODULE_OFF)},
-                Cmd::MailManage(request)=>match &self.mail {Some(mail)=>mail.manage(request),None=>self.app.say(MODULE_OFF)},
-                Cmd::CalendarTest(cfg,password)=>match &self.cal {Some(cal)=>cal.test(cfg,password),None=>self.app.say(MODULE_OFF)},
-                Cmd::CalendarSync=>match &self.cal {Some(cal)=>cal.sync_now(),None=>self.app.say(MODULE_OFF)},
+                Cmd::MailTest(account,password)=>match &self.mail {Some(mail)=>mail.test(account,password),None=>self.app.say(module_off())},
+                Cmd::MailManage(request)=>match &self.mail {Some(mail)=>mail.manage(request),None=>self.app.say(module_off())},
+                Cmd::CalendarTest(cfg,password)=>match &self.cal {Some(cal)=>cal.test(cfg,password),None=>self.app.say(module_off())},
+                Cmd::CalendarSync=>match &self.cal {Some(cal)=>cal.sync_now(),None=>self.app.say(module_off())},
                 Cmd::CalendarMonth(month)=>if let Some(cal)=&self.cal {cal.view_month(month);},
                 Cmd::CalendarForget=>{
                     if let Err(error)=daozai::calendar::forget_config(){self.app.say(&error);continue;}
@@ -1230,8 +1338,19 @@ impl eframe::App for Shell {
         }
 
 
-        #[cfg(windows)] let autostart = self.autostart;
-        #[cfg(not(windows))] let autostart = false;
+        #[cfg(windows)]
+        let autostart = {
+            if self.app.settings_open {
+                if self.autostart.1.ready(Duration::from_secs(1)) {
+                    self.autostart = (daozai::tray::autostart_status(), PollClock::now());
+                }
+                ctx.request_repaint_after(Duration::from_secs(1));
+            } else {
+                self.autostart.1 = PollClock::default();
+            }
+            self.autostart.0
+        };
+        #[cfg(not(windows))] let autostart = daozai::model::AutostartState::Off;
         let settings_start=Instant::now();
         self.app.settings_ui(ctx, autostart);
         let settings_cost=settings_start.elapsed();
@@ -1242,7 +1361,7 @@ impl eframe::App for Shell {
         self.app.mail_reader_ui(ctx);
         // 交互切换以帧起点为准，扣掉本帧已经花费的时间。
         #[cfg(windows)] let repaint_after=if self.hidden {Duration::from_secs(1)}
-            else if interactive_transition {out.repaint_after.saturating_sub(self.frame_at.elapsed())}
+            else if interactive_transition {visual_interval.saturating_sub(self.frame_at.elapsed())}
             else {out.repaint_after};
         #[cfg(not(windows))] let repaint_after=out.repaint_after;
         schedule_repaint(ctx,repaint_after);
@@ -1250,36 +1369,47 @@ impl eframe::App for Shell {
         let elapsed=frame_start.elapsed();
         if elapsed>=Duration::from_millis(60) {
             let (page,open)=self.app.debug_state();
+            let timestamp=chrono::Utc::now().timestamp_millis();
+            let pid=std::process::id();
+            #[cfg(windows)]
+            let window_details=window_timings.map(|(timings,repaint,hover)|{
+                format!("｜窗口分段（ms） {timings}、重绘调度 {:.1}、悬停 {:.1}",
+                    repaint.as_secs_f64()*1000.0,hover.as_secs_f64()*1000.0)
+            }).unwrap_or_default();
+            #[cfg(not(windows))]
+            let window_details="";
             daozai::resources::append_log(&daozai::model::config_dir().join("diagnostics"),"frames",
-                &format!("帧 {:.0} ms｜页面 {}｜展开 {}｜前置 {:.0}｜岛体 {:.0}（插件 {:.1}）｜窗口 {:.0}｜设置 {:.0}",
+                &format!("帧 {:.0} ms｜页面 {}｜展开 {}｜前置 {:.0}｜岛体 {:.0}（插件 {:.1}）｜窗口 {:.0}｜设置 {:.0}｜time_ms={timestamp} pid={pid} compat={}{window_details}",
                     elapsed.as_secs_f64()*1000.0,page,open,pre_cost.as_secs_f64()*1000.0,draw_cost.as_secs_f64()*1000.0,
                     daozai::resources::PLUGIN_FRAME_US.load(std::sync::atomic::Ordering::Relaxed) as f64/1000.0,
-                    native_cost.as_secs_f64()*1000.0,settings_cost.as_secs_f64()*1000.0));
+                    native_cost.as_secs_f64()*1000.0,settings_cost.as_secs_f64()*1000.0,self.app.render_compat_running));
         }
         // 设了 DAOZAI_FRAME_TRACE 时逐帧记下动画帧：上一帧逻辑和逻辑之外（绘制、读回、提交、等待）各占多少。
         thread_local!{
-            static PREVIOUS_FRAME:std::cell::Cell<Option<(Instant,Duration)>>=const{std::cell::Cell::new(None)};
+            static PREVIOUS_FRAME:std::cell::Cell<Option<(Instant,Duration,Instant)>>=const{std::cell::Cell::new(None)};
             static PREVIOUS_PARTS:std::cell::Cell<[Duration;4]>=const{std::cell::Cell::new([Duration::ZERO;4])};
         }
         let parts=PREVIOUS_PARTS.replace([pre_cost,settings_cost,elapsed.saturating_sub(pre_cost+draw_cost+native_cost+settings_cost),update_start.elapsed().saturating_sub(elapsed)]);
         // 动画帧会请求很快的下一帧；闲置和定时刷新不计。
         let animating=out.repaint_after<=Duration::from_millis(34)
             || ctx.requested_repaint_last_pass() && std::env::var_os("DAOZAI_FRAME_TRACE").is_some();
-        if let Some((start,logic))=PREVIOUS_FRAME.get().filter(|_|animating) {
+        if let Some((start,logic,previous_update))=PREVIOUS_FRAME.get().filter(|_|animating) {
             let interval=frame_start.duration_since(start);
             if std::env::var_os("DAOZAI_FRAME_TRACE").is_some() {
                 let (page,open)=self.app.debug_state();
                 daozai::resources::append_log(&daozai::model::config_dir().join("diagnostics"),"frames",
-                    &format!("间隔 {:.0} ms｜页面 {}｜展开 {}｜上帧逻辑 {:.1}（前置 {:.1}、设置窗口 {:.1}、其余 {:.1}、材质与提醒 {:.1}）｜逻辑之外 {:.1}｜本帧岛体 {:.1}（插件 {:.1}）｜窗口 {:.1}｜本帧前置：{}｜过渡 {} 交互起点 {} 兼容 {}",
+                    &format!("间隔 {:.0} ms｜页面 {}｜展开 {}｜上帧逻辑 {:.1}（前置 {:.1}、设置窗口 {:.1}、其余 {:.1}、材质与提醒 {:.1}）｜逻辑之外 {:.1}｜本帧岛体 {:.1}（插件 {:.1}）｜窗口 {:.1}｜本帧前置：{}｜过渡 {} 交互起点 {} 兼容 {}｜读回 {}×{}｜分层呈现 {} {:.2} ms｜屏幕目标 {:.2} ms｜更新间隔 {:.2} ms｜设置 {}",
                         interval.as_secs_f64()*1000.0,page,open,logic.as_secs_f64()*1000.0,
                         parts[0].as_secs_f64()*1000.0,parts[1].as_secs_f64()*1000.0,parts[2].as_secs_f64()*1000.0,parts[3].as_secs_f64()*1000.0,
                         interval.saturating_sub(logic).as_secs_f64()*1000.0,draw_cost.as_secs_f64()*1000.0,
                         daozai::resources::PLUGIN_FRAME_US.load(std::sync::atomic::Ordering::Relaxed) as f64/1000.0,
                         native_cost.as_secs_f64()*1000.0,pre_parts,out.interactive_transition,
-                        _frame.interactive_frame_start.is_some(),self.app.render_compat_running));
+                        _frame.interactive_frame_start.is_some(),self.app.render_compat_running,
+                        readback_trace.0[0], readback_trace.0[1], readback_trace.2, readback_trace.1.as_secs_f64() * 1000.0,
+                        self.interaction_interval.as_secs_f64()*1000.0,update_start.duration_since(previous_update).as_secs_f64()*1000.0,self.app.settings_open));
             }
         }
-        PREVIOUS_FRAME.set(Some((frame_start,elapsed)));
+        PREVIOUS_FRAME.set(Some((frame_start,elapsed,update_start)));
     }
 }
 
@@ -1305,8 +1435,8 @@ fn messenger_foreground_sources(pending:&[app::Unread],changed:bool,poll_due:boo
     let mut sources=Vec::new();
     if changed || poll_due{
         for unread in pending{
-            // 办公窗口的前台事件可能早于最小化状态的恢复，同一窗口恢复后无需再次换前台。
-            if !changed && (unread.pid==0 || !app::Messenger::OFFICE.contains(&unread.source)){continue;}
+            // 任务栏窗口切到前台时可能仍在最小化，定期复查已知账号，覆盖同一窗口恢复的情况。
+            if !changed && (unread.pid==0 || unread.source.adapter().capture!=messenger::Capture::Taskbar){continue;}
             if !sources.contains(&unread.source){sources.push(unread.source);}
         }
     }
@@ -1319,15 +1449,16 @@ mod messenger_foreground_tests {
     use app::{Messenger,Unread};
 
     #[test]
-    fn a_restored_office_window_gets_rechecked_without_another_foreground_event(){
+    fn restored_taskbar_clients_get_rechecked_without_another_foreground_event(){
         let pending=[
             Unread{source:Messenger::Feishu,pid:21,window:42},
             Unread::of(Messenger::DingTalk),
             Unread{source:Messenger::Wechat,pid:22,window:43},
+            Unread{source:Messenger::Qq,pid:23,window:44},
         ];
-        assert_eq!(messenger_foreground_sources(&pending,true,false),[Messenger::Feishu,Messenger::DingTalk,Messenger::Wechat]);
+        assert_eq!(messenger_foreground_sources(&pending,true,false),[Messenger::Feishu,Messenger::DingTalk,Messenger::Wechat,Messenger::Qq]);
         assert!(messenger_foreground_sources(&pending,false,false).is_empty());
-        assert_eq!(messenger_foreground_sources(&pending,false,true),[Messenger::Feishu]);
+        assert_eq!(messenger_foreground_sources(&pending,false,true),[Messenger::Feishu,Messenger::Wechat]);
     }
 }
 
@@ -1368,6 +1499,19 @@ mod quota_sig_tests {
 
 // ---------------- 系统信息 ----------------
 
+#[cfg(any(windows,test))]
+fn paced_frame_start(target:Instant,actual:Instant,interval:Duration,reset:bool)->Instant {
+    // 一帧内的小幅迟醒沿用原时基，错过较多则从现在起算，避免连续补帧。
+    if reset || actual.saturating_duration_since(target)>interval/4 {actual} else {target.min(actual)}
+}
+
+#[cfg(any(windows,test))]
+fn transition_readback_wait(last:Option<Instant>,now:Instant,screen:Duration,visual:Duration,immediate:bool)->Option<Duration>{
+    if immediate || visual<=screen {return None;}
+    let wait=visual.saturating_sub(now.saturating_duration_since(last?));
+    (!wait.is_zero()).then_some(wait)
+}
+
 fn schedule_repaint(ctx:&egui::Context,interval:Duration){
     // egui 会预减一帧；本程序自行调度刷新，补回后才能保持实际的等待间隔。
     let predicted=ctx.input(|i|Duration::from_secs_f32(i.predicted_dt));
@@ -1378,11 +1522,11 @@ fn schedule_repaint(ctx:&egui::Context,interval:Duration){
 mod repaint_tests {
     use super::*;
 
-    fn scheduled_delay(interval:Duration,immediate:bool)->Duration{
+    fn scheduled_delay(interval:Duration,predicted_dt:f32,immediate:bool)->Duration{
         let ctx=egui::Context::default();
         let mut delay=Duration::ZERO;
         for frame in 0..4 {
-            let output=ctx.run(egui::RawInput{time:Some(frame as f64),predicted_dt:1.0/60.0,..Default::default()},|ctx|{
+            let output=ctx.run(egui::RawInput{time:Some(frame as f64),predicted_dt,..Default::default()},|ctx|{
                 if immediate{ctx.request_repaint();}
                 schedule_repaint(ctx,interval);
             });
@@ -1393,16 +1537,56 @@ mod repaint_tests {
 
     #[test]
     fn background_repaint_keeps_the_requested_frame_interval(){
-        for fps in [60.0,30.0,20.0,10.0,1.0] {
+        for fps in [240.0,144.0,120.0,60.0,30.0,20.0,10.0,1.0] {
             let interval=Duration::from_secs_f64(1.0/fps);
-            let actual=scheduled_delay(interval,false);
-            assert!(actual.abs_diff(interval)<Duration::from_micros(1),"目标 {fps} 帧不应被提前唤醒：{actual:?}");
+            for screen_hz in [60.0,120.0,144.0] {
+                let actual=scheduled_delay(interval,1.0/screen_hz,false);
+                assert!(actual.abs_diff(interval)<Duration::from_micros(1),"屏幕 {screen_hz} Hz，目标 {fps} 帧：{actual:?}");
+            }
         }
     }
 
     #[test]
     fn interaction_and_service_events_still_repaint_immediately(){
-        assert_eq!(scheduled_delay(Duration::from_secs(1),true),Duration::ZERO);
+        assert_eq!(scheduled_delay(Duration::from_secs(1),1.0/144.0,true),Duration::ZERO);
+    }
+
+    #[test]
+    fn slight_wakeup_jitter_does_not_drift_over_many_frames(){
+        let start=Instant::now();
+        for hz in [60.0,144.0] {
+            let period=Duration::from_secs_f64(1.0/hz);
+            let mut frame=start;
+            for tick in 1..=240 {
+                let target=frame+period;
+                frame=paced_frame_start(target,target+Duration::from_millis(1),period,false);
+                assert_eq!(frame,start+period*tick,"{hz} Hz 的第 {tick} 帧丢失了时基");
+            }
+        }
+    }
+
+    #[test]
+    fn long_idle_or_a_missed_frame_starts_a_new_period(){
+        let target=Instant::now();
+        let period=Duration::from_secs_f64(1.0/120.0);
+        for late in [period/2,period*2,Duration::from_secs(2)] {
+            let now=target+late;
+            assert_eq!(paced_frame_start(target,now,period,false)+period,now+period);
+        }
+        let switched=target+Duration::from_millis(1);
+        assert_eq!(paced_frame_start(target,switched,period,true),switched);
+    }
+
+    #[test]
+    fn layered_canvas_keeps_its_rate_and_input_can_interrupt_the_wait(){
+        let at=Instant::now();
+        let screen=Duration::from_secs_f64(1.0/144.0);
+        let visual=Duration::from_secs_f64(1.0/30.0);
+        let elapsed=Duration::from_millis(10);
+        assert_eq!(transition_readback_wait(Some(at),at+elapsed,screen,visual,false),Some(visual-elapsed));
+        assert_eq!(transition_readback_wait(Some(at),at+elapsed,screen,visual,true),None);
+        assert_eq!(transition_readback_wait(Some(at),at+visual,screen,visual,false),None);
+        assert_eq!(transition_readback_wait(Some(at),at,screen,screen,false),None);
     }
 }
 
@@ -1411,10 +1595,18 @@ fn local_now() -> (String, String, String) {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     let st = unsafe { GetLocalTime() };
     let wd = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    let weekday = (st.wDayOfWeek as usize).min(6);
+    let date = if daozai::locale::is_english() {
+        let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        format!("{}, {} {}", days[weekday], months[st.wMonth.clamp(1,12) as usize-1], st.wDay)
+    } else {
+        format!("{}月{}日 {}", st.wMonth, st.wDay, wd[weekday])
+    };
     (
         format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond),
         format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay),
-        format!("{}月{}日 {}", st.wMonth, st.wDay, wd[(st.wDayOfWeek as usize).min(6)]),
+        date,
     )
 }
 
@@ -1422,7 +1614,7 @@ fn local_now() -> (String, String, String) {
 fn local_now() -> (String, String, String) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
-    (format!("{h:02}:{m:02}:{s:02}"), "1970-01-01".into(), "1月1日 周四".into())
+    (format!("{h:02}:{m:02}:{s:02}"), "1970-01-01".into(), daozai::tr!("1月1日 周四", "Thu, Jan 1").into())
 }
 
 #[cfg(windows)]
@@ -1479,7 +1671,7 @@ fn open_path_result(p:&std::path::Path,result:windows::core::Result<()>,choose:i
     };
     match result{
         Err(error) if error.code()==windows::core::HRESULT::from_win32(ERROR_CANCELLED.0)=>Ok(()),
-        other=>other.map_err(|_|"无法打开，请检查文件位置和默认应用".into()),
+        other=>other.map_err(|_|daozai::tr!("无法打开，请检查文件位置和默认应用", "Could not open. Check the file location and default apps.").into()),
     }
 }
 
@@ -1612,27 +1804,121 @@ mod trash_tests {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(all(windows, feature = "sdk-js"))]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--codex-task-hook") {
+        daozai::sdk_spike::codex_tasks::run_hook();
+        return std::process::ExitCode::SUCCESS;
+    }
     #[cfg(any(feature="sdk-js",feature="sdk-wasm"))]
     if let Some(code)=daozai::sdk_spike::command(){return code;}
+    daozai::locale::set(daozai::model::Settings::load().language);
     diagnostics::install();
     // 收集诊断：在单实例检查、创建窗口和初始化显卡之前处理，岛仔启动即崩溃、卡死时也能用。
     #[cfg(windows)]
     if daozai::diagnostics_tool::requested(std::env::args()) {
         return match daozai::diagnostics_tool::run(&daozai::model::config_dir()) {
             Ok(_) => std::process::ExitCode::SUCCESS,
-            Err(error) => {diagnostics::report("诊断收集未完成。", &error); std::process::ExitCode::FAILURE}
+            Err(error) => {diagnostics::report(daozai::tr!("诊断收集未完成。", "Could not finish collecting diagnostics."), &error); std::process::ExitCode::FAILURE}
         };
     }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            diagnostics::report("岛仔启动或运行失败。", &error.to_string());
+            diagnostics::report(daozai::tr!("岛仔启动或运行失败。", "Daozai could not start or encountered an error."), &error.to_string());
             std::process::ExitCode::FAILURE
         }
     }
 }
 
 // 性能复测使用独立数据目录，避开日常岛仔的托盘和安装信息。
+/// 本进程在 DX12 适配器上的显存（本地段）与共享内存（非本地段）占用，由系统按进程统计，含驱动内部分配。
+#[cfg(windows)]
+fn dxgi_memory_usage(adapter:&eframe::wgpu::Adapter)->Option<[usize;2]> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::{IDXGIAdapter3,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL};
+    let raw=unsafe{adapter.as_hal::<eframe::wgpu::hal::api::Dx12,_,_>(|hal|hal.map(|adapter|adapter.raw_dxgi_adapter().clone()))}?;
+    let adapter:IDXGIAdapter3=raw.cast().ok()?;
+    let query=|group|{
+        let mut info=windows::Win32::Graphics::Dxgi::DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        unsafe{adapter.QueryVideoMemoryInfo(0,group,&mut info)}.ok().map(|()|info.CurrentUsage as usize)
+    };
+    Some([query(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?,query(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)?])
+}
+
+/// 兼容渲染（DX12）运行中的检查，见 `graphics::select_display_adapter`。
+#[cfg(windows)]
+#[derive(Default)]
+struct RendererWatch {
+    checked:PollClock,
+    startup_monitor:Option<isize>,
+    mismatch:Option<(isize,u8)>,
+    done:bool,
+}
+
+#[cfg(windows)]
+impl RendererWatch {
+    fn new()->Self {
+        Self { startup_monitor: graphics::island_monitor(), ..Self::default() }
+    }
+
+    fn monitor_mismatch(&mut self,island:isize,owns_display:bool,other_adapter:bool)->bool {
+        if owns_display {
+            self.startup_monitor=None;
+        }
+        // 启动时已尝试过该屏幕对应的显卡。如果仍在原屏，保留能工作的渲染器。
+        if owns_display || !other_adapter || self.startup_monitor==Some(island) {
+            self.mismatch=None;
+            return false;
+        }
+        let count=self.mismatch.filter(|(monitor,_)|*monitor==island)
+            .map_or(1,|(_,count)|count.saturating_add(1));
+        self.mismatch=Some((island,count));
+        count>=2
+    }
+
+    /// 返回需要重启的原因。每个进程最多触发一次。
+    fn check(&mut self,state:&eframe::egui_wgpu::RenderState,guarded:bool)->Option<String> {
+        if self.done || !daozai::renderer::compat_dx12() {return None;}
+        // 资源保护已熔断且内存严重超标：DX12 在这台电脑上内存失控（#351），下次启动改用 Vulkan。
+        if guarded {
+            let private=daozai::resources::snapshot().map_or(0,|value|value.private_bytes);
+            if private>=1536*1024*1024 && daozai::renderer::request_backend_fallback(&format!("{:.1}GB",private as f64/(1u64<<30) as f64)) {
+                self.done=true;
+                return Some(format!("Direct3D 12 内存失控（{} MB），改用 Vulkan",private>>20));
+            }
+        }
+        if !self.checked.ready(Duration::from_secs(5)) {return None;}
+        self.checked=PollClock::now();
+        let Some(island)=graphics::island_monitor() else {
+            self.mismatch=None;
+            return None;
+        };
+        let owns_display=graphics::adapter_monitors(&state.adapter).contains(&island);
+        let other_adapter=!owns_display
+            && state.available_adapters.iter().any(|adapter|graphics::adapter_monitors(adapter).contains(&island));
+        // 连续两次（约 10 秒）都不一致才重启，避免拖动或插拔屏幕的过程中反复切换。
+        if !self.monitor_mismatch(island,owns_display,other_adapter)
+            || !diagnostics::display_adapter_restart_allowed() {return None;}
+        self.done=true;
+        Some(format!("岛所在的屏幕改由另一块显卡驱动（当前 {}），重启以换用该显卡",state.adapter.get_info().name))
+    }
+}
+
+#[cfg(all(windows,test))]
+#[test]
+fn renderer_watch_retries_only_for_a_stable_display_change() {
+    let mut watch=RendererWatch { startup_monitor:Some(1), ..Default::default() };
+    for _ in 0..2 {
+        assert!(!watch.monitor_mismatch(1,false,true));
+    }
+    assert!(!watch.monitor_mismatch(2,false,true));
+    assert!(!watch.monitor_mismatch(3,false,true));
+    assert!(watch.monitor_mismatch(3,false,true));
+    assert!(!watch.monitor_mismatch(1,true,false));
+    assert!(!watch.monitor_mismatch(1,false,true));
+    assert!(watch.monitor_mismatch(1,false,true));
+}
+
 fn profiling_island()->bool {
     cfg!(feature="sdk-js") && std::env::var_os("DAOZAI_DATA_DIR").is_some() && std::env::args().any(|a|a=="--sdk-profile-island")
 }
@@ -1655,7 +1941,7 @@ fn request_material_restart(app: &mut App, ctx: &egui::Context, fallback: bool) 
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         true
     } else {
-        app.say("无法重新启动岛仔，请从托盘退出后手动打开");
+        app.say(daozai::tr!("无法重新启动岛仔，请从托盘退出后手动打开", "Could not restart Daozai. Quit from the tray and reopen it."));
         ctx.request_repaint();
         false
     }

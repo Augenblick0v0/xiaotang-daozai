@@ -214,8 +214,8 @@ impl Motion {
             .expansion
             .replace(expansion)
             .map_or(0.0, |previous| (expansion - previous) / dt.max(0.001));
-        // 沿用 #235：取本帧速度贡献和上一帧衰减值中的较大者。
-        self.morph = (self.morph * 0.74).max((speed.abs() * 0.30).min(1.0));
+        // 以 60 Hz 时的衰减曲线为基准，同一段形变在不同刷新率上持续相同的时间。
+        self.morph = (self.morph * 0.74_f32.powf(dt * 60.0)).max((speed.abs() * 0.30).min(1.0));
         (speed, self.morph)
     }
 
@@ -342,6 +342,7 @@ impl Runtime {
         out: &mut FrameOut,
         time: f64,
         screen_pointer: Option<(i32, i32)>,
+        interaction_interval: Duration,
     ) -> Result<Option<Duration>, String> {
         let Some(layer) = out.material_layer.take() else {
             return Ok(None);
@@ -354,6 +355,7 @@ impl Runtime {
             return Ok(Some(Duration::from_millis(20)));
         }
         let started = Instant::now();
+        let was_ready = self.ready;
         if window.ensure_material_capture_exclusion()? {
             // 原生样式恢复后，旧的抓屏会话可能含有岛体画面。
             self.clear_backdrop();
@@ -364,6 +366,9 @@ impl Runtime {
             Geometry::for_window(hwnd, layer.body, layer.capture, ppp)?
         else {
             self.ready = false;
+            if was_ready {
+                ctx.request_repaint();
+            }
             return Ok(Some(self.cadence.interval(started, out.animating)));
         };
         let [bx, by, bw, bh] = geometry.body;
@@ -380,7 +385,7 @@ impl Runtime {
         let dt = self
             .last_frame
             .replace(started)
-            .map_or(1.0 / 60.0, |at| (started - at).as_secs_f32());
+            .map_or(interaction_interval.as_secs_f32(), |at| (started - at).as_secs_f32());
         let (speed, morph) = self.motion.sample_expansion(layer.expansion, dt);
         let moving = out.animating
             || morph > 0.01
@@ -403,9 +408,11 @@ impl Runtime {
         );
         let interval = self.cadence.interval(started, moving || controls.animating);
         let backdrop = self.backdrop.get_or_insert_with(Backdrop::default);
-        let plate = if self.screen != Some(geometry.screen)
-            || self.cadence.remaining(started, interval).is_zero()
-        {
+        let sample_due = match backdrop.retry_at() {
+            Some(at) => started >= at,
+            None => self.screen != Some(geometry.screen) || self.cadence.remaining(started, interval).is_zero(),
+        };
+        let plate = if sample_due {
             self.cadence.last_sample = Some(started);
             self.screen = Some(geometry.screen);
             backdrop.capture(geometry).map_err(str::to_owned)?
@@ -458,11 +465,11 @@ impl Runtime {
             None
         };
 
-        if self.budget.exceeded(started.elapsed()) {
-            return Err("材质通道连续 120 帧超过 4 ms".into());
-        }
         self.ready = shape.is_some();
         if let Some(shape) = shape {
+            if self.budget.exceeded(started.elapsed()) {
+                return Err("材质通道连续 120 帧超过 4 ms".into());
+            }
             layer.painter.set(layer.slot, shape);
             if !self.has_drawn {
                 self.has_drawn = true;
@@ -471,10 +478,20 @@ impl Runtime {
                     geometry.screen.width, geometry.screen.height
                 ));
             }
+        } else {
+            self.budget = Budget::default();
+        }
+        // 岛体前景在本帧采样前已绘制，底片丢失或恢复后立即刷新。
+        if self.ready != was_ready {
+            ctx.request_repaint();
+        }
+        if let Some(at) = backdrop.retry_at() {
+            return Ok(Some(at.saturating_duration_since(Instant::now())));
         }
         let delay = self.cadence.remaining(Instant::now(), interval);
-        Ok(Some(if light_changing {
-            delay.min(Duration::from_secs_f64(1.0 / 60.0))
+        // 控件与光照可以沿用上一张底片，在当前显示器的下一帧继续插值。
+        Ok(Some(if light_changing || controls.animating || morph > 0.01 {
+            delay.min(interaction_interval.saturating_sub(started.elapsed()))
         } else {
             delay
         }))
@@ -559,14 +576,26 @@ mod tests {
     #[test]
     fn material_expansion_keeps_signed_speed_and_decays_morph_like_the_preview() {
         let mut motion = Motion::default();
-        assert_eq!(motion.sample_expansion(0.0, 0.125), (0.0, 0.0));
-        assert_eq!(motion.sample_expansion(0.25, 0.125), (2.0, 0.6));
-        assert_eq!(motion.sample_expansion(0.75, 0.125), (4.0, 1.0));
-        assert_eq!(motion.sample_expansion(0.5, 0.125), (-2.0, 0.74));
-        assert_eq!(motion.sample_expansion(0.5, 0.125), (0.0, 0.74 * 0.74));
+        let dt = 1.0 / 60.0;
+        assert_eq!(motion.sample_expansion(0.0, dt), (0.0, 0.0));
+        assert_eq!(motion.sample_expansion(4.0 * dt, dt), (4.0, 1.0));
+        assert_eq!(motion.sample_expansion(2.0 * dt, dt), (-2.0, 0.74));
+        assert_eq!(motion.sample_expansion(2.0 * dt, dt), (0.0, 0.74 * 0.74));
         for _ in 0..14 {
-            assert_eq!(motion.sample_expansion(0.5, 0.125).0, 0.0);
+            assert_eq!(motion.sample_expansion(2.0 * dt, dt).0, 0.0);
         }
         assert!(motion.morph < 0.01);
+    }
+
+    #[test]
+    fn material_morph_lasts_the_same_time_at_60_and_144_hz() {
+        let remaining = |hz: u32| {
+            let mut motion = Motion { morph: 1.0, ..Default::default() };
+            for _ in 0..hz / 12 {
+                motion.sample_expansion(0.0, 1.0 / hz as f32);
+            }
+            motion.morph
+        };
+        assert!((remaining(60) - remaining(144)).abs() < 0.00001);
     }
 }

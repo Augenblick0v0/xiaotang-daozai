@@ -8,12 +8,12 @@
   "entry": "main.js",
   "cover": "cover.png",
   "owner": "status",
-  "capabilities": ["status.page", "status.canvas", "island.pinned"],
+  "capabilities": ["status.page", "status.canvas", "island.pinned", "action"],
   "dataVersion": 1,
   "permissions": {},
   "settings": [],
   "statusLayout": {
-    "components": [{"type":"canvas"}],
+    "components": [{"type":"canvas"}, {"type":"actions"}],
     "style": {"accent":"#4C96FF","surface":"plain"}
   }
 }

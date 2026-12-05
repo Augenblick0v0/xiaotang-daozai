@@ -8,7 +8,7 @@ mod components;
 #[path = "plugin_status_private.rs"]
 mod private;
 
-pub(crate) use private::{clear_sensitive_reveal, sensitive_values_blocked, MASKED_VALUE};
+pub(crate) use private::{clear_sensitive_reveal, plugin_actions_blocked, sensitive_values_blocked, MASKED_VALUE};
 use private::SensitiveValues;
 
 #[cfg(test)]
@@ -46,12 +46,16 @@ const WIDTH: f32 = 335.0;
 const TEXT_RIGHT: f32 = 363.0;
 const CONTENT_TOP: f32 = 42.0;
 const PAGE_BOTTOM_SPACE: f32 = 16.0;
+// 整页画布已声明内容高度，仅为岛体圆角和紧邻的宿主控件保留安全间距。
+const PURE_CANVAS_BOTTOM_SPACE: f32 = 6.0;
 const MIN_LAYOUT_HEIGHT: f32 = 156.0;
 const MAX_METRICS: usize = 6;
 const MAX_PAGE_HEIGHT: f32 = 348.0;
 const MAX_CARD_HEIGHT: f32 = MAX_PAGE_HEIGHT - CONTENT_TOP - PAGE_BOTTOM_SPACE;
-const CANVAS_LEFT: f32 = 16.0;
-const CANVAS_WIDTH: f32 = crate::app::PW - CANVAS_LEFT * 2.0;
+const CANVAS_LEFT: f32 = crate::app::STATUS_BODY_MARGIN;
+const CANVAS_LOGICAL_WIDTH: f32 = 387.0;
+const CANVAS_VISIBLE_WIDTH: f32 = crate::app::PW - CANVAS_LEFT * 2.0;
+pub(crate) const STATUS_CANVAS_SCALE: f32 = CANVAS_VISIBLE_WIDTH / CANVAS_LOGICAL_WIDTH;
 const MAX_CANVAS_CONTENT_HEIGHT: f32 = 360.0;
 pub(crate) type CanvasPaint<'a> = dyn FnMut(&Card<'_>, &Arc<Canvas>, egui::Rect, CanvasTheme) + 'a;
 
@@ -156,10 +160,11 @@ pub(crate) fn draw_title(
     c.text(15.0, 25.0, &title, size::TITLE, W::Bold, theme::WHITE, H::Left);
 }
 
-pub(crate) fn status_page_height(layout: Option<&StatusLayout>, status: Option<&PluginStatus>) -> f32 {
+pub(crate) fn status_page_height(layout: Option<&StatusLayout>, status: Option<&PluginStatus>, native_page_dots: bool) -> f32 {
     let canvas = status.and_then(|status| status.canvas.as_ref());
     if let Some(canvas) = canvas.filter(|_| layout.is_none_or(canvas_only)) {
-        return CONTENT_TOP + canvas.height + PAGE_BOTTOM_SPACE;
+        return CONTENT_TOP + canvas.height * STATUS_CANVAS_SCALE
+            + if native_page_dots { PAGE_BOTTOM_SPACE } else { PURE_CANVAS_BOTTOM_SPACE };
     }
     let Some(layout) = layout else {
         return STATUS_PAGE_H;
@@ -256,10 +261,10 @@ fn draw_full_canvas(
     interaction: Option<&mut Interaction<'_>>,
 ) {
     if let (Some(draw), Some(canvas)) = (paint_canvas, &status.canvas) {
-        draw(c, canvas, c.rect(CANVAS_LEFT, CONTENT_TOP, CANVAS_WIDTH, canvas.height),
-            canvas_theme(layout, backdrop));
+        let card = canvas_body(c, CONTENT_TOP);
+        draw(&card, canvas, card.rect(0.0, 0.0, CANVAS_LOGICAL_WIDTH, canvas.height), canvas_theme(layout, backdrop));
         if let (Some(layout), Some(interaction)) = (layout, interaction) {
-            interaction.canvas_fields(c, status, layout, CANVAS_LEFT, CONTENT_TOP);
+            interaction.canvas_fields(&card, status, layout, 0.0, 0.0);
         }
     }
 }
@@ -273,8 +278,12 @@ fn canvas_theme(layout: Option<&StatusLayout>, backdrop: StatusBackdrop) -> Canv
 }
 
 fn layout_viewport(canvas: bool) -> (f32, f32, f32) {
-    if canvas { (CANVAS_LEFT, CANVAS_WIDTH, MAX_CANVAS_CONTENT_HEIGHT) }
+    if canvas { (CANVAS_LEFT, CANVAS_VISIBLE_WIDTH, MAX_CANVAS_CONTENT_HEIGHT) }
     else { (LEFT, WIDTH, MAX_CARD_HEIGHT) }
+}
+
+fn canvas_body<'a>(c: &Card<'a>, top: f32) -> Card<'a> {
+    c.shifted(CANVAS_LEFT, top).scaled(0.0, 0.0, STATUS_CANVAS_SCALE)
 }
 
 #[cfg(windows)]
@@ -288,11 +297,11 @@ pub(crate) fn draw_attribution(
 ) {
     let mut width = WIDTH;
     if let Some(time) = time {
-        let time = format!("最近取数 {}", time.format("%m-%d %H:%M"));
+        let time = crate::tr!("最近取数 {}", "Last fetched {}"; time.format("%m-%d %H:%M"));
         width -= c.text_w(&time, size::TINY, W::Regular) + 8.0;
         c.centered_text(LEFT + WIDTH, top + 3.0, &time, size::TINY, W::Regular, theme::DIM, H::Right);
     }
-    let label = c.fit(&format!("数据来源 {label}"), size::TINY, W::Regular, width);
+    let label = c.fit(&crate::tr!("数据来源 {label}", "Source: {label}";), size::TINY, W::Regular, width);
     let color = if url.is_some() { theme::BLUE } else { theme::DIM };
     c.centered_text(LEFT, top + 3.0, &label, size::TINY, W::Regular, color, H::Left);
     if let Some(url) = url {
@@ -329,7 +338,7 @@ fn draw_default(c: &Card, status: &PluginStatus, privacy: &SensitiveValues) {
         c.centered_text(
             TEXT_RIGHT,
             61.0,
-            "设备离线",
+            crate::tr!("设备离线", "Device offline"),
             size::TINY,
             W::Regular,
             theme::GRAY,
@@ -347,7 +356,7 @@ fn draw_default(c: &Card, status: &PluginStatus, privacy: &SensitiveValues) {
         c.centered_text(
             head_x,
             110.0,
-            &format!("更新于 {time}"),
+            &crate::tr!("更新于 {time}", "Updated {time}";),
             size::TINY,
             W::Regular,
             theme::DIM,
@@ -474,7 +483,7 @@ fn component_height(
             metric_row_height(density)
         }
         StatusComponent::Canvas {} => status.and_then(|status| status.canvas.as_ref())
-            .map_or(40.0, |canvas| canvas.height),
+            .map_or(40.0, |canvas| canvas.height * STATUS_CANVAS_SCALE),
     }
 }
 
@@ -536,7 +545,7 @@ fn draw_layout(
 ) {
     let height = layout_card_height(layout, Some(status));
     if height == 0.0 {
-        draw_message(c, "当前没有可显示的数据", None, theme::DIM);
+        draw_message(c, crate::tr!("当前没有可显示的数据", "No data to display"), None, theme::DIM);
         return;
     }
     let (viewport_x, viewport_width, viewport_height) = layout_viewport(status.canvas.is_some());
@@ -668,7 +677,7 @@ fn draw_components(
                     c.centered_text(
                         x,
                         center_y,
-                        &format!("更新于 {time}"),
+                        &crate::tr!("更新于 {time}", "Updated {time}";),
                         size::TINY,
                         W::Regular,
                         theme::DIM,
@@ -734,9 +743,10 @@ fn draw_components(
             }
             StatusComponent::Canvas {} => {
                 if let (Some(draw), Some(canvas)) = (paint_canvas.as_deref_mut(), &status.canvas) {
-                    draw(c, canvas, c.rect(CANVAS_LEFT, y, CANVAS_WIDTH, height), canvas_theme);
+                    let card = canvas_body(c, y);
+                    draw(&card, canvas, card.rect(0.0, 0.0, CANVAS_LOGICAL_WIDTH, canvas.height), canvas_theme);
                     if let Some(interaction) = interaction.as_deref_mut() {
-                        interaction.canvas_fields(c, status, layout, CANVAS_LEFT, y);
+                        interaction.canvas_fields(&card, status, layout, 0.0, 0.0);
                     }
                 }
             }
@@ -803,7 +813,7 @@ fn draw_state(
         c.centered_text(
             TEXT_RIGHT,
             y,
-            "设备离线",
+            crate::tr!("设备离线", "Device offline"),
             size::TINY,
             W::Regular,
             theme::GRAY,
@@ -958,18 +968,18 @@ fn draw_lines(c: &Card, text: &str, x: f32, y: f32, width: f32, color: Color32) 
 
 fn draw_unavailable(c: &Card, health: StatusHealth) {
     let (name, hint, color) = match health {
-        StatusHealth::Waiting | StatusHealth::Ready => ("等待数据", None, theme::DIM),
+        StatusHealth::Waiting | StatusHealth::Ready => (crate::tr!("等待数据", "Waiting for data"), None, theme::DIM),
         StatusHealth::Unconfigured => {
-            ("等待数据源授权", Some("可在插件设置中授权读取"), theme::DIM)
+            (crate::tr!("等待数据源授权", "Waiting for source authorization"), Some(crate::tr!("可在插件设置中授权读取", "Grant read access in plugin settings")), theme::DIM)
         }
         StatusHealth::Offline => (
-            "数据源失联",
-            Some("检查已授权的文件或本机接口"),
+            crate::tr!("数据源失联", "Data source unreachable"),
+            Some(crate::tr!("检查已授权的文件或本机接口", "Check the authorized file or local endpoint")),
             theme::ORANGE,
         ),
-        StatusHealth::Stale => ("状态已过期", None, theme::ORANGE),
-        StatusHealth::Invalid => ("状态数据格式无效", None, theme::ORANGE),
-        StatusHealth::CanvasInvalid => ("插件画面有误", None, theme::ORANGE),
+        StatusHealth::Stale => (crate::tr!("状态已过期", "Status expired"), None, theme::ORANGE),
+        StatusHealth::Invalid => (crate::tr!("状态数据格式无效", "Invalid status data"), None, theme::ORANGE),
+        StatusHealth::CanvasInvalid => (crate::tr!("插件画面有误", "Plugin display error"), None, theme::ORANGE),
     };
     draw_message(c, name, hint, color);
 }
