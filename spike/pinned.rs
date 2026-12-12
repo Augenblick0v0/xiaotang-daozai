@@ -1573,9 +1573,12 @@ mod tests {
         let wide: Pinned = serde_json::from_value(json!({
             "text": "常驻宽组件", "value": "文字".repeat(12)
         }))?;
-        for id in ["pinned.one", "pinned.two", "pinned.three", "pinned.four", "pinned.five"] {
-            app.plugins.pinned.order.push(id.into());
-            app.plugins.pinned.set_output(id, Some(&wide));
+        // Make the reservation wider than the caption canvas, even before the first close.
+        let count = (WIN_W / 156.0).ceil() as usize + 1;
+        for i in 0..count {
+            let id = format!("pinned.item{i}");
+            app.plugins.pinned.order.push(id.clone());
+            app.plugins.pinned.set_output(&id, Some(&wide));
         }
         let frame = |app: &mut App, t, width| {
             let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, WIN_H));
@@ -1622,7 +1625,7 @@ mod tests {
         frame(&mut app, 0.14, allocated);
         assert!(!app.open);
         frame(&mut app, 0.16, allocated);
-        assert_eq!(app.pinned_displays.len(), 5);
+        assert_eq!(app.pinned_displays.len(), count);
         assert!(app.requested_horizontal_width() <= allocated);
         Ok(())
     }
