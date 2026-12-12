@@ -3072,6 +3072,8 @@ fn fork_and_upstream_preferences_survive_a_single_save() {
     let mut settings = crate::model::Settings::default();
     settings.page_order.swap(9, 13);
     settings.visible_pages[10] = false;
+    // Only disabled pages can also be hidden from settings.
+    settings.visible_pages[11] = false;
     settings.hidden_settings_pages[11] = true;
     settings.task_badge_side = 1;
     settings.download_keep_minutes = 360;
