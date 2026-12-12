@@ -1,4 +1,4 @@
-//! 两种迈从接收器的只读电量查询。
+//! 迈从接收器的只读电量查询。
 //!
 //! M7 Ultra 的采样及 A5 Pro Max 1K 接收器的验证记录来自 HaloBattery 1.17.0（MIT）。
 //! https://github.com/HeyOkay/HaloBattery/blob/a20391e2a630eddf4ce8b1dc00a9a40e342aa2fc/docs/protocols.md#mchose-m7-ultra
@@ -87,6 +87,42 @@ fn parse_m7(data: &[u8], report: u8, receiver_vid: u16) -> Option<(u8, Option<bo
     (level <= 100).then_some((level, charging))
 }
 
+// A5 Ultra 接收器为 3837:100C，0x06 回包标识的是鼠标本体 0BDA:4762。
+// 只查询已核实的长报告，不能用兄弟集合 FF0B:0104 或 A5 Pro Max 的协议。
+pub(super) fn read_a5_ultra(instance: &str) -> Option<(u8, Option<bool>)> {
+    if !instance.strip_prefix("usb:").unwrap_or(instance).starts_with(r"USB\VID_3837&PID_100C\") {
+        return None;
+    }
+    let mut candidates = usb_hid::collections(instance).into_iter().filter(|c| {
+        (c.interface, c.usage_page, c.usage) == (Some(2), 0xff01, 1)
+            && c.feature_len == 65 && c.supports_feature(0x12)
+    });
+    let collection = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    let mut handle = collection.open()?;
+    let deadline = Instant::now() + Duration::from_millis(800);
+    for _ in 0..2 {
+        if !handle.set_feature(&m7_request(0x12), io_deadline(deadline)) {
+            return None;
+        }
+        thread::sleep(M7_SETTLE);
+        if let Some(level) = handle.get_feature(0x12, io_deadline(deadline))
+            .and_then(|data| parse_a5_ultra(&data)) {
+            return Some(level);
+        }
+    }
+    None
+}
+
+fn parse_a5_ultra(data: &[u8]) -> Option<(u8, Option<bool>)> {
+    if data.len() != 65 || data[4..6] != [!0x62u8, !0x47u8] {
+        return None;
+    }
+    parse_m7(data, 0x12, 0x0bda)
+}
+
 pub(super) fn read_a5_pro_max(instance: &str) -> Option<(u8, Option<bool>)> {
     let collections = usb_hid::collections(instance);
     // 1K 接收器实测描述符的两个 FFFF 集合。FFA0 集合不发送任何请求。
@@ -163,6 +199,25 @@ fn io_deadline(deadline: Instant) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a5_ultra_accepts_the_mouse_identity_but_not_an_echo_or_another_model() {
+        let mut reply = [0xff; 65];
+        reply[..15].copy_from_slice(&[0x12,0xf9,0x25,0xf4,0x9d,0xb8,0xff,0xfd,0xf5,0xfc,0xf6,0xaf,0xff,0xae,0xff]);
+        assert_eq!(parse_a5_ultra(&reply), Some((80, Some(false))));
+        assert_eq!(parse_a5_ultra(&m7_request(0x12)), None);
+        assert_eq!(parse_a5_ultra(&reply[..14]), None);
+        for index in 0..6 {
+            let mut invalid = reply;
+            invalid[index] ^= 1;
+            assert_eq!(parse_a5_ultra(&invalid), None);
+        }
+        reply[11] = !101;
+        assert_eq!(parse_a5_ultra(&reply), None);
+        reply[11] = !42;
+        reply[12] = !1;
+        assert_eq!(parse_a5_ultra(&reply), Some((42, Some(true))));
+    }
 
     #[test]
     fn mchose_m7_matches_inverted_receiver_capture_and_rejects_echo() {

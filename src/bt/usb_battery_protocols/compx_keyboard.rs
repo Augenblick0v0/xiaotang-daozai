@@ -24,11 +24,14 @@ pub(super) fn read(instance: &str) -> Option<(u8, Option<bool>)> {
     // V98 Pro V3 的接收器仅使用 VGN HUB 的直接电量查询。
     // https://github.com/RIVERCROFT111/wdbattery
     let vgn_v98_pro_v3 = instance.starts_with(r"USB\VID_258A&PID_024F\");
+    // Poller 传入 usb:USB\...。迈从 2001 只使用已实测的电量命令。
+    let mchose = instance.strip_prefix("usb:").unwrap_or(instance).starts_with(r"USB\VID_41E4&PID_2001\");
     if any_keyboard_key_pressed() {
         return None;
     }
     let mut matches = usb_hid::collections(instance).into_iter().filter(|c| {
         (c.usage_page, c.usage) == (0xff02, 0x0002)
+            && (!mchose || c.interface == Some(1))
             && c.input_len == REPORT_LEN
             && c.output_len == REPORT_LEN
             && c.supports_report(REPORT_ID, false)
@@ -39,6 +42,10 @@ pub(super) fn read(instance: &str) -> Option<(u8, Option<bool>)> {
         return None;
     }
     let mut handle = collection.open()?;
+    if mchose {
+        if any_keyboard_key_pressed() { return None; }
+        return query(&mut handle, CMD_BATTERY, BATTERY_TIMEOUT, parse_mchose_keyboard);
+    }
     let mut charging_verified = !shared_by;
     if !shared_by && !vgn_v98_pro_v3 {
         match query(&mut handle, CMD_ONLINE, ONLINE_TIMEOUT, parse_online) {
@@ -106,6 +113,20 @@ fn parse_shared_keyboard_identity(report: &[u8]) -> Option<()> {
         .then_some(())
 }
 
+// 与随附的 mchose_kb.py 一致，低半字节 1 并不表示正在充电。
+fn parse_mchose_keyboard(report: &[u8]) -> Option<(u8, Option<bool>)> {
+    let frame = valid_frame(report, CMD_BATTERY)?;
+    if report.len() != REPORT_LEN || frame[..5] != [REPORT_ID, CMD_BATTERY, 1, 0, 2] || frame[5] > 100 {
+        return None;
+    }
+    let charging = match frame[6] >> 4 {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    Some((frame[5], charging))
+}
+
 fn parse_battery(report: &[u8]) -> Option<(u8, Option<bool>)> {
     let frame = valid_frame(report, CMD_BATTERY)?;
     let payload_len = frame[4] & 0x0f;
@@ -156,6 +177,22 @@ fn any_keyboard_key_pressed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mchose_2001_checks_frame_and_reads_the_high_charging_nibble() {
+        let mut frame = [0u8; REPORT_LEN];
+        frame[..7].copy_from_slice(&[0x13, 0x4a, 1, 0, 2, 76, 1]);
+        frame[19] = 0xad;
+        assert_eq!(parse_mchose_keyboard(&frame), Some((76, Some(false))));
+        assert_eq!(parse_mchose_keyboard(&request(CMD_BATTERY)), None);
+        frame[6] = 0x10;
+        assert_eq!(parse_mchose_keyboard(&frame), None);
+        frame[19] = checksum(&frame[..19]);
+        assert_eq!(parse_mchose_keyboard(&frame), Some((76, Some(true))));
+        frame[5] = 101;
+        frame[19] = checksum(&frame[..19]);
+        assert_eq!(parse_mchose_keyboard(&frame), None);
+    }
 
     #[test]
     fn shared_keyboard_requires_an_a75_or_z75_model_code() {

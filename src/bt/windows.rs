@@ -11,14 +11,34 @@ impl Apartment {pub(super) fn new()->Option<Self>{unsafe {RoInitialize(RO_INIT_M
 impl Drop for Apartment {fn drop(&mut self){unsafe {RoUninitialize();}}}
 
 fn wait<T:RuntimeType+'static>(op:windows::core::Result<IAsyncOperation<T>>,stop:&AtomicBool)->Option<T> {
-    let op=op.ok()?;let start=Instant::now();
+    wait_result(op, stop).ok()
+}
+
+fn wait_result<T: RuntimeType + 'static>(op: windows::core::Result<IAsyncOperation<T>>, stop: &AtomicBool)
+    -> Result<T, windows::core::HRESULT>
+{
+    let op = op.map_err(|err| err.code())?;
+    let start = Instant::now();
     loop {
-        if stop.load(Ordering::Relaxed)||start.elapsed()>Duration::from_secs(3){let _=op.Cancel();return None;}
-        match op.Status().ok()? {
-            AsyncStatus::Completed=>return op.GetResults().ok(),
-            AsyncStatus::Started=>std::thread::sleep(Duration::from_millis(40)),
-            _=>return None,
+        if stop.load(Ordering::Relaxed) || start.elapsed() > Duration::from_secs(3) {
+            let _ = op.Cancel();
+            return Err(windows::core::HRESULT::from_win32(995)); // ERROR_OPERATION_ABORTED
         }
+        match op.Status().map_err(|err| err.code())? {
+            AsyncStatus::Completed => return op.GetResults().map_err(|err| err.code()),
+            AsyncStatus::Started => std::thread::sleep(Duration::from_millis(40)),
+            _ => return Err(op.ErrorCode().unwrap_or_else(|err| err.code())),
+        }
+    }
+}
+
+// AEP 的 IsConnected 可能滞留在配对记录上。明确断开或设备不可用时丢弃该条，
+// 访问被拒绝、超时等不确定情况仍沿用枚举结果，避免影响其他设备。
+fn classic_connected(status: Result<BluetoothConnectionStatus, windows::core::HRESULT>) -> bool {
+    match status {
+        Ok(status) => status == BluetoothConnectionStatus::Connected,
+        Err(code) => code != windows::core::HRESULT::from_win32(4319) // ERROR_DEVICE_NOT_AVAILABLE
+            && code != windows::core::HRESULT::from_win32(1167), // ERROR_DEVICE_NOT_CONNECTED
     }
 }
 
@@ -112,6 +132,21 @@ fn discover(previous:&[Endpoint],nodes:&[PnpNode],stop:&AtomicBool,enhanced:bool
                 .or_else(||cached.map(|endpoint|endpoint.name.clone()));
             let Some(name)=name else {continue};
             let paired=enhanced&&info.Pairing().and_then(|p|p.IsPaired()).unwrap_or(false);
+            // 缓存只复用身份信息，不能代替本轮的经典蓝牙连接状态。
+            let classic = if ble { None } else {
+                match wait_result(BluetoothDevice::FromIdAsync(&id), stop) {
+                    Ok(device) => {
+                        let status = device.ConnectionStatus().map_err(|err| err.code());
+                        let identity = (device.BluetoothAddress().ok(),
+                            device.ClassOfDevice().ok().and_then(|v| v.RawValue().ok()));
+                        let _ = device.Close();
+                        if !classic_connected(status) { continue; }
+                        Some(identity)
+                    }
+                    Err(code) if !classic_connected(Err(code)) => continue,
+                    Err(_) => None,
+                }
+            };
             let (address,kind,address_type)=if let Some(old)=cached.filter(|endpoint|endpoint.address.is_some()&&(!ble||!paired||endpoint.paired_address_type.is_some())) {
                 let kind=if old.kind==DeviceKind::Other {device_kind(&name,!ble,None)} else {old.kind};
                 (old.address.clone(),kind,if ble {old.paired_address_type} else {Some(BluetoothAddressType::Public)})
@@ -120,9 +155,10 @@ fn discover(previous:&[Endpoint],nodes:&[PnpNode],stop:&AtomicBool,enhanced:bool
                     if let Some(device)=wait(BluetoothLEDevice::FromIdAsync(&id),stop){
                         let result=(device.BluetoothAddress().ok(),device.Appearance().ok().and_then(|v|v.RawValue().ok()).map(u32::from),device.BluetoothAddressType().ok());let _=device.Close();result
                     }else{(None,None,None)}
-                }else if let Some(device)=wait(BluetoothDevice::FromIdAsync(&id),stop){
-                    let result=(device.BluetoothAddress().ok(),device.ClassOfDevice().ok().and_then(|v|v.RawValue().ok()),Some(BluetoothAddressType::Public));let _=device.Close();result
-                }else{(None,None,None)};
+                }else {
+                    let (address, class) = classic.unwrap_or_default();
+                    (address, class, Some(BluetoothAddressType::Public))
+                };
                 let address=address.and_then(|a|normalize_address(&format!("{a:012X}"))).or_else(||normalize_address(native_id.rsplit('-').next().unwrap_or_default()));
                 (address,device_kind(&name,!ble,class),address_type)
             };
@@ -273,6 +309,16 @@ pub(super) fn run(tx:SyncSender<Vec<super::Device>>,stop:Arc<AtomicBool>,store:c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_classic_selector_cannot_override_device_status() {
+        use BluetoothConnectionStatus as Status;
+        assert!(!classic_connected(Ok(Status::Disconnected)));
+        assert!(!classic_connected(Err(windows::core::HRESULT::from_win32(4319))));
+        assert!(classic_connected(Ok(Status::Connected)));
+        // 权限受限时仍可用系统枚举结果，不误报断开。
+        assert!(classic_connected(Err(windows::core::HRESULT::from_win32(5))));
+    }
 
     #[test]
     fn bluetooth_poll_interval_and_reconnect() {
