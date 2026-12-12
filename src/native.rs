@@ -1614,13 +1614,16 @@ mod tests {
             let hwnd = create_window();
             let other = create_window();
             SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, 0).unwrap();
-            let first = KeyCombination::parse_island("Ctrl+Alt+Shift+F9").unwrap();
-            let second = KeyCombination::parse_island("Ctrl+Alt+Shift+F10").unwrap();
-            assert!(set_island_hotkey(hwnd, Some(first)));
+            // Other desktop apps can already own F9/F10. Reserve two available shortcuts.
+            let mut keys = ["F9", "F10", "F7", "F8", "Q", "Y", "J", "V", "B"].into_iter()
+                .map(|key| KeyCombination::parse_island(&format!("Ctrl+Alt+Shift+{key}")).unwrap());
+            keys.find(|key| set_island_hotkey(hwnd, Some(*key))).expect("no free first shortcut");
             let (_, old_id, _) = ISLAND_HOTKEY.get().unwrap();
             let blocked_id = 0x4442;
-            let modifiers = HOT_KEY_MODIFIERS(u32::from(second.modifiers));
-            RegisterHotKey(other, blocked_id, modifiers, u32::from(second.key)).unwrap();
+            let second = keys.find(|key| {
+                let modifiers = HOT_KEY_MODIFIERS(u32::from(key.modifiers));
+                RegisterHotKey(other, blocked_id, modifiers, u32::from(key.key)).is_ok()
+            }).expect("no free second shortcut");
             assert!(!set_island_hotkey(hwnd, Some(second)));
             SendMessageW(hwnd, WM_HOTKEY, WPARAM(old_id as usize), LPARAM(0));
             assert!(ISLAND_HOTKEY_PRESSED.replace(false));

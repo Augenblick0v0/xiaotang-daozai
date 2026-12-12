@@ -1204,7 +1204,8 @@ mod tests {
     }
     #[test]
     fn browser_minimal_checks_the_actual_top_overlap_on_the_island_monitor(){
-        let island=RECT{left:560,top:0,right:1360,bottom:238};
+        let left = 960 - crate::app::WIN_W as i32 / 2;
+        let island = RECT { left, top: 0, right: left + crate::app::CANVAS_W as i32, bottom: crate::app::WIN_H as i32 };
         for browser in [RECT{left:0,top:-8,right:1920,bottom:1200},RECT{left:0,top:0,right:960,bottom:1150},RECT{left:700,top:10,right:1500,bottom:800}] {
             assert!(browser_overlaps_island(browser,island,crate::model::Dock::Top));
         }

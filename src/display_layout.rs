@@ -501,11 +501,11 @@ mod offset_tests {
     #[test]
     fn wider_horizontal_island_and_oled_shift_fit_mixed_dpi_monitors() {
         use crate::model::Dock;
+        let width = crate::app::WIN_W + 131.0;
         for (bounds, scale) in [
-            (Bounds {left:-2501,top:-400,right:-1,bottom:1040}, 1.25),
-            (Bounds {left:-1,top:200,right:1920,bottom:1280}, 1.75),
+            (Bounds {left:-3841,top:-400,right:-1,bottom:1040}, 1.25),
+            (Bounds {left:-1,top:200,right:5120,bottom:1280}, 1.75),
         ] {
-            let width = 931.0_f32;
             let physical_width = (width * scale).round() as i32;
             for dock in [Dock::Top, Dock::Bottom] {
                 let left = horizontal_origin_for_width(bounds, dock, scale, -1.0, width).unwrap();
@@ -526,8 +526,8 @@ mod offset_tests {
         }
         let narrow = Bounds {left:-500,top:0,right:0,bottom:900};
         assert_eq!(
-            horizontal_origin_for_width(narrow, Dock::Top, 1.5, -1.0, 931.0),
-            horizontal_origin_for_width(narrow, Dock::Top, 1.5, 1.0, 931.0),
+            horizontal_origin_for_width(narrow, Dock::Top, 1.5, -1.0, width),
+            horizontal_origin_for_width(narrow, Dock::Top, 1.5, 1.0, width),
         );
     }
     #[test]
