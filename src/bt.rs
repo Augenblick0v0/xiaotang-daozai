@@ -22,6 +22,9 @@ pub(crate) use usb_battery::native_receiver_fixture;
 mod usb_battery_protocols;
 #[cfg(windows)]
 mod usb_hid;
+#[cfg(windows)]
+mod xbox;
+pub(crate) use state::XboxBattery;
 
 /// 识别顺序：具体型号词 → 通用名称词 → 蓝牙类别码 → 兜底名称词。
 /// 短词（pen、mic、band…）按整词匹配，避免 OpenRun 里的 pen 被认成触控笔。

@@ -27,7 +27,13 @@ pub(super) enum SourceGrant {
     File(PathBuf),
     Loopback(String),
     #[cfg(windows)]
+    LoopbackActions { url: String, sources: Vec<super::source_write::WriteSource>, bearer: bool },
+    #[cfg(windows)]
     Https { url: String },
+    #[cfg(windows)]
+    HttpsPrivate { url: String, ip: IpAddr },
+    #[cfg(windows)]
+    HttpsPost { url: String },
     #[cfg(windows)]
     HttpsSources { hosts: Vec<String>, sources: Vec<super::source_https::NetworkSource> },
 }
@@ -38,7 +44,9 @@ impl SourceGrant {
             Self::File(_) => SourceKind::File,
             Self::Loopback(_) => SourceKind::Loopback,
             #[cfg(windows)]
-            Self::Https { .. } | Self::HttpsSources { .. } => SourceKind::Https,
+            Self::LoopbackActions { .. } => SourceKind::Loopback,
+            #[cfg(windows)]
+            Self::Https { .. } | Self::HttpsPrivate { .. } | Self::HttpsPost { .. } | Self::HttpsSources { .. } => SourceKind::Https,
         }
     }
 
@@ -46,9 +54,12 @@ impl SourceGrant {
         check_cancelled(cancelled)?;
         match self {
             Self::File(path) => read_file(path, cancelled),
-            Self::Loopback(address) => read_http(address, cancelled),
+            Self::Loopback(address) => read_http(address, None, cancelled),
             #[cfg(windows)]
-            Self::Https { .. } | Self::HttpsSources { .. } => Err(io::Error::other("HTTPS 数据源缺少网络配置")),
+            Self::LoopbackActions { .. } => Err(io::Error::other("动作数据源须由宿主读取")),
+            #[cfg(windows)]
+            Self::Https { .. } | Self::HttpsPrivate { .. } | Self::HttpsPost { .. } | Self::HttpsSources { .. } =>
+                Err(io::Error::other("HTTPS 数据源缺少网络配置")),
         }
     }
 }
@@ -64,7 +75,7 @@ pub(super) fn grant_url(raw: &str) -> Result<SourceGrant, String> {
     Ok(SourceGrant::Loopback(url.into()))
 }
 
-fn loopback_url(raw: &str) -> Option<(Url, Vec<SocketAddr>)> {
+pub(super) fn loopback_url(raw: &str) -> Option<(Url, Vec<SocketAddr>)> {
     if raw.len() > 2048 || raw.chars().any(char::is_control) {
         return None;
     }
@@ -97,7 +108,7 @@ fn loopback_url(raw: &str) -> Option<(Url, Vec<SocketAddr>)> {
     ))
 }
 
-fn read_http(raw: &str, cancelled: &AtomicBool) -> io::Result<String> {
+pub(super) fn read_http(raw: &str, token: Option<&str>, cancelled: &AtomicBool) -> io::Result<String> {
     let (url, addresses) = loopback_url(raw).ok_or_else(|| io::Error::other(URL_ERROR))?;
     let agent = ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
@@ -105,17 +116,24 @@ fn read_http(raw: &str, cancelled: &AtomicBool) -> io::Result<String> {
         .resolver(move |_: &str| Ok(addresses.clone()))
         .build();
     check_cancelled(cancelled)?;
-    let response = agent
+    let mut request = agent
         .get(url.as_str())
         .timeout(HTTP_TIMEOUT)
         .set("Accept", "application/json, text/plain")
-        .set("Accept-Encoding", "identity")
-        .call()
+        .set("Accept-Encoding", "identity");
+    let authorization = token.map(|value| format!("Bearer {value}"));
+    if let Some(value) = &authorization { request = request.set_sensitive("Authorization", value); }
+    let response = request.call()
         .map_err(|_| io::Error::other("本机数据源无法读取"))?;
     if !(200..300).contains(&response.status()) {
         return Err(io::Error::other("本机数据源没有直接返回数据"));
     }
-    read_text(response.into_reader(), cancelled, MAX_BYTES)
+    let text = read_text(response.into_reader(), cancelled, MAX_BYTES)?;
+    #[cfg(windows)]
+    if token.is_some_and(|token| super::source_https::contains_secret(&text, token)) {
+        return Err(io::Error::other("本机数据源返回了配对凭据"));
+    }
+    Ok(text)
 }
 
 pub(super) fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
@@ -189,7 +207,7 @@ pub(super) fn read_local_bytes(
 }
 
 #[cfg(windows)]
-fn open_local_file(path: &Path, cancelled: &AtomicBool) -> io::Result<std::fs::File> {
+pub(super) fn open_local_file(path: &Path, cancelled: &AtomicBool) -> io::Result<std::fs::File> {
     use std::{
         fs,
         os::windows::{
@@ -341,6 +359,26 @@ mod tests {
         assert!(
             matches!(redirected.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn keeps_reflected_pairing_tokens_out_of_read_results() {
+        use std::{io::Write, net::TcpListener, thread};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/status", listener.local_addr().unwrap());
+        let responder = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(HTTP_TIMEOUT)).unwrap();
+            let request: Vec<_> = io::BufRead::lines(io::BufReader::new(&mut stream))
+                .map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+            assert!(request.iter().any(|line| line.eq_ignore_ascii_case("Authorization: Bearer example-secret")));
+            let body = r#"{"example\u002dsecret":true}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let result = read_http(&address, Some("example-secret"), &AtomicBool::new(false));
+        responder.join().unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "本机数据源返回了配对凭据");
     }
 
     #[cfg(windows)]

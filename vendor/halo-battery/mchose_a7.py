@@ -28,6 +28,7 @@ def product_name(row):
 class MchoseA7Provider(Provider):
     name = "mchose_a7_v3_ultra_plus"
     poll_on_activity = True
+    receiver_pid = PID
 
     def __init__(self):
         self.activity = None
@@ -68,7 +69,7 @@ class MchoseA7Provider(Provider):
 
     def poll(self):
         hid = mchose.hid
-        rows = hid.enumerate(mchose.NEW_VID, PID)
+        rows = hid.enumerate(mchose.NEW_VID, self.receiver_pid)
         controls = control_collections(rows)
         name = MCHOSE_MOUSE_1018_NAMES.get(product_name(controls[0])) if len(controls) == 1 else None
         if name is None or controls[0].get("mc_report_verified") is not True:
@@ -125,3 +126,8 @@ class MchoseA7Provider(Provider):
             return
         finally:
             device.close()
+
+
+class MchoseA7AlternateProvider(MchoseA7Provider):
+    name = "mchose_a7_v3_ultra_plus_1014"
+    receiver_pid = 0x1014

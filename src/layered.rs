@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// 岛仔窗口的整体不透明度：1/255 仍可命中，交换链画面肉眼不可见。
-const OWNER_ALPHA: u8 = 1;
+pub(crate) const OWNER_ALPHA: u8 = 1;
 
 /// 读回画面的哈希：画面没变时不必重设分层窗口，也不再请求下一次读回。
 pub fn image_hash(size: [usize; 2], rgba: &[u8]) -> u64 {

@@ -18,6 +18,26 @@ use controls::{Controls, Registration};
 use pipeline::{Frame, Pipeline};
 
 pub const FALLBACK_ARG: &str = "--material-fallback";
+#[cfg(feature = "sdk-js")]
+pub const GLASS_LENS_ID: &str = "@daozai/glass-lens";
+#[cfg(any(feature = "sdk-js", test))]
+const GLASS_LENS_SHADER: &str = include_str!("glass_lens.wgsl");
+
+#[cfg(feature = "sdk-js")]
+pub(crate) fn glass_lens_spec(motion: bool) -> crate::sdk_spike::local::MaterialSpec<'static> {
+    let mut params = [0.0; 32];
+    params[0] = f32::from(u8::from(motion));
+    crate::sdk_spike::local::MaterialSpec {
+        id: GLASS_LENS_ID,
+        source: GLASS_LENS_SHADER,
+        controls: false,
+        stiffness: 1.0,
+        damping: 0.5,
+        shadow: Some(0.6),
+        glass_foreground: false,
+        params,
+    }
+}
 
 pub fn falling_back() -> bool {
     std::env::args_os().any(|arg| arg == FALLBACK_ARG)
@@ -71,6 +91,7 @@ pub struct Options {
     pub params: [f32; 32],
     pub shadow: Option<f32>,
     pub glass_foreground: bool,
+    builtin_lens: bool,
 }
 
 #[cfg(feature = "sdk-js")]
@@ -83,6 +104,7 @@ impl From<&crate::sdk_spike::local::MaterialSpec<'_>> for Options {
             params: spec.params,
             shadow: spec.shadow,
             glass_foreground: spec.glass_foreground,
+            builtin_lens: spec.id == GLASS_LENS_ID,
         }
     }
 }
@@ -96,6 +118,17 @@ impl Default for Options {
             params: [0.0; 32],
             shadow: None,
             glass_foreground: false,
+            builtin_lens: false,
+        }
+    }
+}
+
+impl Options {
+    fn repaint_delay(&self, delay: Duration) -> Duration {
+        if self.builtin_lens && self.params[0] > 0.0 {
+            delay.min(Duration::from_millis(33))
+        } else {
+            delay
         }
     }
 }
@@ -112,6 +145,7 @@ pub struct Appearance {
 pub(crate) struct Layer {
     painter: egui::Painter,
     slot: egui::layers::ShapeIdx,
+    base_slot: Option<egui::layers::ShapeIdx>,
     body: Rect,
     capture: Rect,
     radius: f32,
@@ -132,6 +166,7 @@ impl Layer {
         dock: Dock,
         artwork: Option<&(Arc<egui::ColorImage>, egui::TextureHandle)>,
         fallback: egui::Shape,
+        base_slot: Option<egui::layers::ShapeIdx>,
     ) -> Self {
         let padding = if dock.is_side() {
             egui::vec2(48.0, 64.0)
@@ -141,6 +176,7 @@ impl Layer {
         Self {
             painter: painter.clone(),
             slot: painter.add(fallback),
+            base_slot,
             body,
             capture: body.expand2(padding).intersect(canvas),
             radius,
@@ -369,7 +405,8 @@ impl Runtime {
             if was_ready {
                 ctx.request_repaint();
             }
-            return Ok(Some(self.cadence.interval(started, out.animating)));
+            let interval = self.cadence.interval(started, out.animating);
+            return Ok(Some(self.options.repaint_delay(interval)));
         };
         let [bx, by, bw, bh] = geometry.body;
         let body_pixels = Rect::from_min_size(egui::pos2(bx, by), egui::vec2(bw, bh));
@@ -421,7 +458,8 @@ impl Runtime {
         };
 
         let mut light_changing = false;
-        let shape = if let Some(plate) = plate {
+        let has_plate = plate.is_some();
+        let shape = if has_plate || self.options.builtin_lens {
             let mut frame = Frame::default();
             let [x, y, w, h] = [
                 geometry.screen.x,
@@ -440,10 +478,13 @@ impl Runtime {
                 u8::from(layer.notch.is_some()) as f32,
                 0.0,
             ];
-            frame.env = [time as f32, plate.brightness, ppp, 1.0];
+            let brightness = plate.map_or(self.motion.light, |plate| plate.brightness);
+            frame.env = [time as f32, brightness, ppp, 1.0];
             // 前景与着色器使用同一帧的明暗值，下一帧再应用平滑后的值。
             frame.motion = [speed, self.motion.light, morph, 0.0];
-            light_changing = self.motion.update_light(plate.brightness, dt);
+            if has_plate {
+                light_changing = self.motion.update_light(brightness, dt);
+            }
             if let Some((id, image)) = layer.artwork {
                 if !self.tint.is_some_and(|(known, _)| known == id) {
                     self.tint = Some((id, crate::fluid::Fluid::tint_from_image(&image)));
@@ -459,19 +500,28 @@ impl Runtime {
             for (dest, source) in frame.params.iter_mut().flatten().zip(self.options.params) {
                 *dest = source;
             }
+            if !has_plate {
+                frame.params[0][1] = 1.0;
+            }
             Some(self.pipeline.callback(viewport, frame, plate, layer.dock)?)
         } else {
             self.pipeline.clear_backdrop();
             None
         };
 
-        self.ready = shape.is_some();
+        self.ready = has_plate;
         if let Some(shape) = shape {
             if self.budget.exceeded(started.elapsed()) {
                 return Err("材质通道连续 120 帧超过 4 ms".into());
             }
-            layer.painter.set(layer.slot, shape);
-            if !self.has_drawn {
+            // 有底片时，透镜接管旧底色的位置，让边缘透明处直接接到桌面。
+            let slot = if self.options.builtin_lens && has_plate {
+                layer.base_slot.unwrap_or(layer.slot)
+            } else {
+                layer.slot
+            };
+            layer.painter.set(slot, shape);
+            if self.ready && !self.has_drawn {
                 self.has_drawn = true;
                 log(&format!(
                     "材质首帧就绪（{} × {}）",
@@ -486,9 +536,9 @@ impl Runtime {
             ctx.request_repaint();
         }
         if let Some(at) = backdrop.retry_at() {
-            return Ok(Some(at.saturating_duration_since(Instant::now())));
+            return Ok(Some(self.options.repaint_delay(at.saturating_duration_since(Instant::now()))));
         }
-        let delay = self.cadence.remaining(Instant::now(), interval);
+        let delay = self.options.repaint_delay(self.cadence.remaining(Instant::now(), interval));
         // 控件与光照可以沿用上一张底片，在当前显示器的下一帧继续插值。
         Ok(Some(if light_changing || controls.animating || morph > 0.01 {
             delay.min(interaction_interval.saturating_sub(started.elapsed()))
@@ -535,6 +585,22 @@ mod tests {
             Duration::from_secs_f64(1.0 / 60.0)
         );
         assert_eq!(cadence.interval(wake + Duration::from_secs(1), false), idle);
+    }
+
+    #[test]
+    fn lens_repaint_stays_active_without_speeding_up_desktop_capture() {
+        let mut opts = Options { builtin_lens: true, ..Options::default() };
+        let start = Instant::now();
+        let mut cadence = Cadence::default();
+        cadence.interval(start, false);
+        let idle = cadence.interval(start + Duration::from_secs(120), false);
+        opts.params[0] = 1.0;
+        assert_eq!(idle, Duration::from_secs(1));
+        assert_eq!(opts.repaint_delay(idle), Duration::from_millis(33));
+        assert_eq!(opts.repaint_delay(Duration::from_secs(8)), Duration::from_millis(33));
+        assert_eq!(opts.repaint_delay(Duration::from_millis(12)), Duration::from_millis(12));
+        opts.params[0] = 0.0;
+        assert_eq!(opts.repaint_delay(idle), idle);
     }
 
     #[test]

@@ -35,12 +35,20 @@ impl WechatWakeMethod {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WechatWakeShortcut {
+pub(crate) struct KeyCombination {
     pub(crate) modifiers: u8,
     pub(crate) key: u16,
 }
 
-impl WechatWakeShortcut {
+pub(crate) const DEFAULT_ISLAND_HOTKEY: &str = "Ctrl+Shift+F11";
+
+impl KeyCombination {
+    #[cfg(windows)]
+    pub(crate) fn parse_island(value: &str) -> Option<Self> {
+        // F12 由 Windows 调试器保留，不能注册为全局快捷键。
+        Self::parse(value).filter(|shortcut| shortcut.key != 0x7b)
+    }
+
     pub(crate) const ALT: u8 = 1;
     pub(crate) const CTRL: u8 = 2;
     pub(crate) const SHIFT: u8 = 4;
@@ -69,6 +77,34 @@ impl WechatWakeShortcut {
         // Alt+F4 由 Windows 用来关闭当前窗口。
         (modifiers != 0 && !(modifiers & Self::ALT != 0 && key == 0x73))
             .then_some(Self { modifiers, key })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MousePassthroughKey(u16);
+
+impl Default for MousePassthroughKey {
+    fn default() -> Self { Self(0x12) }
+}
+
+impl MousePassthroughKey {
+    pub(crate) const CHOICES: &'static [(&'static str, Self)] = &[
+        ("Alt", Self(0x12)), ("Ctrl", Self(0x11)), ("Shift", Self(0x10)),
+        ("F1", Self(0x70)), ("F2", Self(0x71)), ("F3", Self(0x72)), ("F4", Self(0x73)),
+        ("F5", Self(0x74)), ("F6", Self(0x75)), ("F7", Self(0x76)), ("F8", Self(0x77)),
+        ("F9", Self(0x78)), ("F10", Self(0x79)), ("F11", Self(0x7a)), ("F12", Self(0x7b)),
+    ];
+
+    #[cfg(windows)]
+    pub(crate) fn virtual_key(self) -> u16 { self.0 }
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::CHOICES.iter().find(|(_, key)| *key == self).map_or("Alt", |(name, _)| *name)
+    }
+
+    pub(crate) fn parse(value: &str) -> Self {
+        Self::CHOICES.iter().find(|(name, _)| name.eq_ignore_ascii_case(value.trim()))
+            .map_or_else(Self::default, |(_, key)| *key)
     }
 }
 
@@ -168,28 +204,35 @@ pub enum Skin {
     GlassLight,
     GlassDark,
     Fluid,
+    StarRain,
+    GlassLens,
+    DeepSea,
 }
 
 impl Skin {
-    pub const ALL: [Skin; 5] = [Skin::Classic, Skin::Cream, Skin::GlassLight, Skin::GlassDark, Skin::Fluid];
+    pub const ALL: [Skin; 8] = [Skin::Classic, Skin::Cream, Skin::GlassLight, Skin::GlassDark, Skin::Fluid, Skin::StarRain, Skin::GlassLens, Skin::DeepSea];
     pub fn key(self) -> &'static str {
-        match self { Self::Classic => "classic", Self::Fluid => "fluid", Self::Cream => "cream", Self::GlassLight => "glass_light", Self::GlassDark => "glass" }
+        match self { Self::Classic => "classic", Self::Fluid => "fluid", Self::StarRain => "star_rain", Self::GlassLens => "glass_lens", Self::DeepSea => "deep_sea", Self::Cream => "cream", Self::GlassLight => "glass_light", Self::GlassDark => "glass" }
     }
     pub fn parse(value: &str) -> Self {
-        match value { "fluid" => Self::Fluid, "cream" => Self::Cream, "glass_light" => Self::GlassLight, "glass" | "glass_dark" => Self::GlassDark, _ => Self::Classic }
+        match value { "fluid" => Self::Fluid, "star_rain" => Self::StarRain, "glass_lens" => Self::GlassLens, "deep_sea" => Self::DeepSea, "cream" => Self::Cream, "glass_light" => Self::GlassLight, "glass" | "glass_dark" => Self::GlassDark, _ => Self::Classic }
     }
     pub fn label(self) -> &'static str {
-        match self { Self::Classic => crate::tr!("经典", "Classic"), Self::Fluid => crate::tr!("悬浮云", "Floating Cloud"), Self::Cream => crate::tr!("奶油", "Cream"), Self::GlassLight => crate::tr!("毛玻璃·浅", "Frosted Light"), Self::GlassDark => crate::tr!("毛玻璃·深", "Frosted Dark") }
+        match self { Self::Classic => crate::tr!("经典", "Classic"), Self::Fluid => crate::tr!("悬浮云", "Floating Cloud"), Self::StarRain => crate::tr!("星雨", "Star Rain"), Self::GlassLens => crate::tr!("玻璃透镜", "Glass Lens"), Self::DeepSea => crate::tr!("深海", "Deep Sea"), Self::Cream => crate::tr!("奶油", "Cream"), Self::GlassLight => crate::tr!("毛玻璃·浅", "Frosted Light"), Self::GlassDark => crate::tr!("毛玻璃·深", "Frosted Dark") }
     }
     pub fn description(self) -> &'static str {
         match self {
             Self::Classic => crate::tr!("纯黑岛体，与屏幕刘海融为一体，资源占用最低。", "A black island that blends into the screen edge and uses the fewest resources."),
             Self::Fluid => crate::tr!("半透明灰底随音乐封面换色，光晕跟随鼠标，播放进度带有渐隐光尾。皮肤作者：啵（@hanhb123）。", "A translucent skin tinted by album art, with a cursor glow and a fading progress trail. By @hanhb123."),
+            Self::StarRain => crate::tr!("墨黑底色，微光颗粒从上往下落。", "A dark island with softly falling motes."),
+            Self::GlassLens => crate::tr!("暗色透镜折射岛体背后的桌面，暖白与冰蓝光纹掠过玻璃。", "A dark lens refracts the desktop, with warm white and ice-blue reflections."),
+            Self::DeepSea => crate::tr!("蓝紫薄雾中，远处的微光和近处的气泡缓慢浮动。", "Blue-purple haze with drifting specks and soft bubbles."),
             Self::Cream => crate::tr!("暖白底色配深棕文字和橙色强调，柔和明亮。", "Warm white with dark brown text and orange accents."),
             Self::GlassLight => crate::tr!("浅色磨砂玻璃，透出身后桌面的颜色，文字为深色；按背景明暗自动调整，保证清晰。", "Light frosted glass with dark text that adapts to the background."),
             Self::GlassDark => crate::tr!("深色磨砂玻璃，透出身后桌面的颜色，文字为白色；按背景明暗自动调整，保证清晰。", "Dark frosted glass with light text that adapts to the background."),
         }
     }
+    pub(crate) fn has_animated_surface(self) -> bool { matches!(self, Self::StarRain | Self::DeepSea) }
     pub fn is_glass(self) -> bool { matches!(self, Self::GlassLight | Self::GlassDark) }
 }
 
@@ -338,7 +381,13 @@ pub struct Settings {
     pub settings_theme: crate::settings_theme::SettingsTheme,
     pub pet: bool,
     pub minimal: bool,
+    pub mouse_passthrough_key: MousePassthroughKey,
+    pub island_hotkey_enabled: bool,
+    pub island_hotkey: String,
     pub browser_minimal: bool,
+    pub expand_speed: ExpandSpeed,
+    #[cfg(windows)]
+    pub mcp: crate::mcp::Permissions,
     pub avoid_browsers: bool,
     pub avoid_apps: Vec<(String,String)>,
     /// 内置页共 14 个：0-8 原有页面，9 AI 任务，10 下载，11 字幕，12 系统性能，13 无线设备。
@@ -399,6 +448,8 @@ pub struct Settings {
     pub expanded_lyric_style:bool,
     pub lyric_delay_ms:i32,
     pub hide_fullscreen: bool,
+    pub fullscreen_game_guard: bool,
+    pub show_tray_shortcut: bool,
     pub exclude_from_capture: bool,
     /// 启用顶栏适配，按显示方式避让顶栏或保持岛体在顶栏上方。
     pub avoid_top_bar: bool,
@@ -430,6 +481,8 @@ pub struct Settings {
     /// 用户点开设置或关掉后置 false，不再弹。
     pub calendar_prompt: bool,
     pub calendar_auto_sync: bool,
+    pub calendar_read_tasks: bool,
+    pub calendar_tasks_auto_sync: bool,
     /// 记录最近复制的文字（最近记录与固定条目均在本机保存）。
     pub clipboard_history: bool,
     /// 天气页要看的城市；留空表示按网络出口自动定位。
@@ -520,7 +573,7 @@ fn migrate_page_order(order:&[usize],from_upstream:bool)->[usize;14]{
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 14], page_order: [0,1,2,3,4,5,6,7,8,9,10,11,12,13], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, qq_avatar:true, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), task_sources: [true;3], task_keep_minutes: 30, task_hide_project: false, task_island_speed: true, task_island_progress: true, task_badge_side: 0, download_sources: [false,false,true], download_keep_minutes: 1440, download_island: true, download_island_speed: true, download_confirm_delete: true, caption_enabled: false, caption_autostart: false, caption_source: 0, caption_lang: "zh".into(), caption_history_mb: 20, caption_translate: false, caption_target_lang: "zh".into(), caption_show_partial: true, caption_on_island: true, caption_avoid: true, caption_python: String::new(), caption_engine: 0, caption_bar_width: 440, caption_translate_backend: 0, caption_api_url: "https://api.openai.com/v1".into(), caption_api_key: String::new(), caption_api_model: "gpt-4o-mini".into(), caption_model: "base".into(), caption_device: 0, caption_beam: 1 }
+        Self { display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, mouse_passthrough_key: Default::default(), island_hotkey_enabled: false, island_hotkey: DEFAULT_ISLAND_HOTKEY.into(), browser_minimal: false, expand_speed: ExpandSpeed::Standard, #[cfg(windows)] mcp: Default::default(), avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 14], page_order: [0,1,2,3,4,5,6,7,8,9,10,11,12,13], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, qq_avatar:true, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, fullscreen_game_guard: true, show_tray_shortcut: false, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, calendar_read_tasks: false, calendar_tasks_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), task_sources: [true;3], task_keep_minutes: 30, task_hide_project: false, task_island_speed: true, task_island_progress: true, task_badge_side: 0, download_sources: [false,false,true], download_keep_minutes: 1440, download_island: true, download_island_speed: true, download_confirm_delete: true, caption_enabled: false, caption_autostart: false, caption_source: 0, caption_lang: "zh".into(), caption_history_mb: 20, caption_translate: false, caption_target_lang: "zh".into(), caption_show_partial: true, caption_on_island: true, caption_avoid: true, caption_python: String::new(), caption_engine: 0, caption_bar_width: 440, caption_translate_backend: 0, caption_api_url: "https://api.openai.com/v1".into(), caption_api_key: String::new(), caption_api_model: "gpt-4o-mini".into(), caption_model: "base".into(), caption_device: 0, caption_beam: 1 }
     }
 }
 
@@ -577,6 +630,7 @@ impl Settings {
         let branch_layout=kv.iter().any(|(k,_)|k=="caption_enabled") && !current_layout
             && kv.iter().find(|(k,_)|k=="page_order").map_or(true,|(_,v)| v.split(',').count()<=12);
         let mut performance_temperature = None;
+        let mut tasks_auto_sync = None;
         for (k, v) in kv {
             match k.as_str() {
                 "language" => s.language = Language::parse(&v),
@@ -596,7 +650,17 @@ impl Settings {
                 "oled_shift" => s.oled_shift = v != "0",
                 "pet" => s.pet = v == "1" || v.eq_ignore_ascii_case("true"),
                 "minimal" => s.minimal = v == "1" || v.eq_ignore_ascii_case("true"),
+                "mouse_passthrough_key" => s.mouse_passthrough_key = MousePassthroughKey::parse(&v),
+                "island_hotkey_enabled" => s.island_hotkey_enabled = v == "1",
+                "island_hotkey" => s.island_hotkey = v,
                 "browser_minimal" => s.browser_minimal = v == "1",
+                "expand_speed" => s.expand_speed = ExpandSpeed::from_key(&v),
+                #[cfg(windows)]
+                "mcp_todo_write" => s.mcp.todo_write = v == "1",
+                #[cfg(windows)]
+                "mcp_calendar_read" => s.mcp.calendar_read = v == "1",
+                #[cfg(windows)]
+                "mcp_focus_control" => s.mcp.focus_control = v == "1",
                 "avoid_browsers" => s.avoid_browsers = v != "0",
                 "avoid_apps" => s.avoid_apps = serde_json::from_str(&v).unwrap_or_default(),
                 "resident_order" => s.resident_order = crate::bar_layout::ResidentItem::parse_order(&v),
@@ -726,6 +790,8 @@ impl Settings {
                 "expanded_lyric_style" => s.expanded_lyric_style=v=="1",
                 "lyric_delay_ms" => s.lyric_delay_ms=v.parse::<i32>().unwrap_or(-350).clamp(-5000,5000),
                 "hide_fullscreen" => s.hide_fullscreen = v != "0",
+                "fullscreen_game_guard" => s.fullscreen_game_guard = v != "0",
+                "show_tray_shortcut" => s.show_tray_shortcut = v == "1",
                 "exclude_from_capture" => s.exclude_from_capture = v == "1",
                 "avoid_top_bar" => s.avoid_top_bar = v != "0",
                 "top_bar_on_top" => s.top_bar_on_top = v == "1",
@@ -751,6 +817,8 @@ impl Settings {
                 "mail_ics" => s.mail_ics = match v.parse::<u32>().unwrap_or(15) { 5 => 5, 30 => 30, _ => 15 },
                 "calendar_prompt" => s.calendar_prompt = v != "0",
                 "calendar_auto_sync" => s.calendar_auto_sync = v != "0",
+                "calendar_read_tasks" => s.calendar_read_tasks = v == "1",
+                "calendar_tasks_auto_sync" => tasks_auto_sync = Some(v != "0"),
                 "clipboard_history" => s.clipboard_history = v != "0",
                 "weather_city" => s.weather_city = v.trim().to_string(),
                 "weather_position" => s.weather_position=serde_json::from_str::<Option<crate::weather::Position>>(&v).ok().flatten().filter(|p|p.valid()),
@@ -760,6 +828,8 @@ impl Settings {
                 _ => {}
             }
         }
+        // 早期测试版的待办跟随日程刷新，升级后保留原有选择。
+        s.calendar_tasks_auto_sync = tasks_auto_sync.unwrap_or(!s.calendar_read_tasks || s.calendar_auto_sync);
         s.performance_temperature = performance_temperature
             .unwrap_or(s.performance_metrics & crate::performance::Metric::TEMPERATURE_MASK != 0);
         if !s.visible_pages.contains(&true) { s.visible_pages[0]=true; }
@@ -791,13 +861,23 @@ impl Settings {
                 ("settings_theme".into(),self.settings_theme.key().into()),
                 ("pet".into(), if self.pet { "1".to_string() } else { "0".to_string() }),
                 ("minimal".into(), if self.minimal { "1".to_string() } else { "0".to_string() }),
+                ("mouse_passthrough_key".into(), self.mouse_passthrough_key.name().into()),
                 ("browser_minimal".into(), (self.browser_minimal as u8).to_string()),
+                ("expand_speed".into(), self.expand_speed.key().into()),
+                #[cfg(windows)]
+                ("mcp_todo_write".into(), (self.mcp.todo_write as u8).to_string()),
+                #[cfg(windows)]
+                ("mcp_calendar_read".into(), (self.mcp.calendar_read as u8).to_string()),
+                #[cfg(windows)]
+                ("mcp_focus_control".into(), (self.mcp.focus_control as u8).to_string()),
                 ("avoid_browsers".into(), (self.avoid_browsers as u8).to_string()),
                 ("avoid_apps".into(), serde_json::to_string(&self.avoid_apps).unwrap_or_default()),
                 ("visible_pages".into(), self.visible_pages.iter().map(|enabled|if *enabled {'1'}else{'0'}).collect()),
                 ("hidden_settings_pages".into(), self.hidden_settings_pages.iter().map(|hidden|if *hidden {'1'}else{'0'}).collect()),
                 ("page_order".into(),self.page_order.iter().map(usize::to_string).collect::<Vec<_>>().join(",")),
                 ("plugin_page_order".into(),serde_json::to_string(&self.plugin_page_order).unwrap_or_default()),
+                ("island_hotkey_enabled".into(), u8::from(self.island_hotkey_enabled).to_string()),
+                ("island_hotkey".into(), self.island_hotkey.chars().filter(|c| !c.is_control()).collect()),
                 ("show_page_shortcuts".into(), (self.show_page_shortcuts as u8).to_string()),
                 ("hide_page_arrows".into(), (self.hide_page_arrows as u8).to_string()),
                 ("show_performance".into(),u8::from(self.show_performance).to_string()),
@@ -873,6 +953,8 @@ impl Settings {
                 ("expanded_lyric_style".into(),(self.expanded_lyric_style as u8).to_string()),
                 ("lyric_delay_ms".into(),self.lyric_delay_ms.to_string()),
                 ("hide_fullscreen".into(), (self.hide_fullscreen as u8).to_string()),
+                ("fullscreen_game_guard".into(), (self.fullscreen_game_guard as u8).to_string()),
+                ("show_tray_shortcut".into(), (self.show_tray_shortcut as u8).to_string()),
                 ("exclude_from_capture".into(), (self.exclude_from_capture as u8).to_string()),
                 ("avoid_top_bar".into(), (self.avoid_top_bar as u8).to_string()),
                 ("top_bar_on_top".into(), (self.top_bar_on_top as u8).to_string()),
@@ -898,6 +980,8 @@ impl Settings {
                 ("ignored_mail_events".into(), serde_json::to_string(&self.ignored_mail_events).unwrap()),
                 ("calendar_prompt".into(), (self.calendar_prompt as u8).to_string()),
                 ("calendar_auto_sync".into(), (self.calendar_auto_sync as u8).to_string()),
+                ("calendar_read_tasks".into(), (self.calendar_read_tasks as u8).to_string()),
+                ("calendar_tasks_auto_sync".into(), (self.calendar_tasks_auto_sync as u8).to_string()),
                 ("clipboard_history".into(), (self.clipboard_history as u8).to_string()),
                 ("weather_city".into(), self.weather_city.clone()),
                 ("weather_position".into(), serde_json::to_string(&self.weather_position).unwrap()),
@@ -906,6 +990,50 @@ impl Settings {
                 ("render_compat_reason".into(), self.render_compat_reason.clone()),
             ],
         );
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExpandSpeed {
+    Fast,
+    #[default]
+    Standard,
+    Gentle,
+}
+
+impl ExpandSpeed {
+    fn from_key(key: &str) -> Self {
+        match key {
+            "fast" => Self::Fast,
+            "gentle" => Self::Gentle,
+            _ => Self::Standard,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Standard => "standard",
+            Self::Gentle => "gentle",
+        }
+    }
+
+    pub(crate) fn hover_delay(self, minimal: bool) -> f64 {
+        match (self, minimal) {
+            (Self::Fast, _) => 0.0,
+            (Self::Standard, false) => 0.20,
+            (Self::Standard, true) => 0.40,
+            (Self::Gentle, false) => 0.45,
+            (Self::Gentle, true) => 0.75,
+        }
+    }
+
+    pub(crate) fn motion_rate(self) -> f32 {
+        match self {
+            Self::Fast => 1.4,
+            Self::Standard => 1.0,
+            Self::Gentle => 0.70,
+        }
     }
 }
 
@@ -921,6 +1049,7 @@ pub struct TodoItem {
     pub repeat: u8,
     /// 每周重复：当天已提醒的日期，第二天自动重新提醒。
     pub reminded_on: Option<String>,
+    pub request_id: Option<String>,
 }
 
 pub const WEEKDAY_NAMES: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
@@ -1036,14 +1165,22 @@ impl TodoList {
                 // 每周重复的标记写成 `r<星期位>`（旧版本读到会当作未完成的普通待办）。
                 let mut parts = line.splitn(3, '|');
                 let flag = parts.next().unwrap_or("o");
+                let (request_id, flag) = flag.strip_prefix("@mcp:").and_then(|rest| rest.split_once(':'))
+                    .map_or((None, flag), |(id, flag)| (Some(id.to_owned()), flag));
+                let plain_flag = flag.strip_prefix("@plain:");
+                let flag = plain_flag.unwrap_or(flag);
                 let when = parts.next().unwrap_or("-");
                 let raw = parts.next().unwrap_or("").trim();
                 let repeat = flag.strip_prefix('r').and_then(|bits| bits.parse::<u8>().ok()).unwrap_or(0) & REPEAT_ALL;
-                let (due, reminded_field, text) = if let Some(rest) = raw.strip_prefix("@due:") {
+                let (due, reminded_field, text) = if let Some(rest) = raw.strip_prefix("@due:").filter(|_| plain_flag.is_none()) {
                     let mut fields = rest.splitn(3, '|');
-                    let due = fields.next().unwrap_or("").to_string();
-                    let reminded = fields.next().unwrap_or("0").to_string();
-                    (Some(due), reminded, fields.next().unwrap_or("").to_string())
+                    match (fields.next(), fields.next(), fields.next()) {
+                        (Some(due), Some(reminded), Some(text)) if !text.is_empty() => {
+                            (Some(due.to_string()), reminded.to_string(), text.to_string())
+                        }
+                        // 旧版遇到不完整的提醒字段会丢掉整条待办，先保留原文。
+                        _ => (None, "0".to_string(), raw.to_string()),
+                    }
                 } else { (None, "0".to_string(), raw.to_string()) };
                 if text.is_empty() {
                     continue;
@@ -1054,6 +1191,7 @@ impl TodoList {
                     reminded: repeat == 0 && reminded_field == "1",
                     reminded_on: (repeat != 0 && reminded_field.len() == 10).then_some(reminded_field),
                     done_on: done.then(|| when.to_string()),
+                    request_id,
                 });
             }
         }
@@ -1061,12 +1199,13 @@ impl TodoList {
     }
 
     pub fn save(&self) {
-        let body = self.serialize();
-        let path = config_dir().join("todo.txt");
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = atomic_write(&path, body.as_bytes());
+        let _ = self.try_save();
+    }
+
+    pub(crate) fn try_save(&self) -> std::io::Result<()> {
+        let dir = config_dir();
+        fs::create_dir_all(&dir)?;
+        atomic_write(&dir.join("todo.txt"), self.serialize().as_bytes())
     }
 
     pub fn serialize(&self) -> String {
@@ -1081,9 +1220,14 @@ impl TodoList {
                 };
                 let text = i.text.replace(['\n', '\r'], " ");
                 let reminded = if i.is_repeating() { i.reminded_on.clone().unwrap_or_else(|| "0".into()) } else { (i.reminded as u8).to_string() };
-                match &i.due {
+                let line = match &i.due {
                     Some(due) => format!("{state}|@due:{due}|{reminded}|{text}\n"),
+                    None if text.trim_start().starts_with("@due:") => format!("@plain:{state}|{text}\n"),
                     None => format!("{state}|{text}\n"),
+                };
+                match &i.request_id {
+                    Some(id) => format!("@mcp:{id}:{line}"),
+                    None => line,
                 }
             })
             .collect()
@@ -1284,6 +1428,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_feedback_todo_preserves_literal_reminder_prefix() {
+        for text in ["@due: 复查合同", "@due:2026-12-08 09:00|0|整理"] {
+            let list = TodoList { items: vec![TodoItem::new(text)] };
+            let restored = TodoList::parse(&list.serialize());
+            assert_eq!(restored.items.len(), 1);
+            assert_eq!(restored.items[0].text, text);
+            assert!(restored.items[0].due.is_none());
+        }
+        let recovered = TodoList::parse("o|-|@due: 复查合同\nx|2026-12-05|@due:2026-12-05 09:00|1|真实提醒\n");
+        assert_eq!(recovered.items.len(), 2);
+        assert_eq!(recovered.items[0].text, "@due: 复查合同");
+        assert_eq!(recovered.items[1].due.as_deref(), Some("2026-12-05 09:00"));
+        assert!(recovered.items[1].reminded && recovered.items[1].done_on.is_some());
+    }
+
+    #[test]
     fn auto_update_requires_opt_in_and_remembers_the_choice() {
         let _guard = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let dir = std::env::temp_dir().join(format!("daozai-auto-update-settings-{}", std::process::id()));
@@ -1347,17 +1507,17 @@ mod tests {
 
     #[test]
     fn wechat_wake_shortcut_validates_the_whole_combination() {
-        let shortcut = WechatWakeShortcut::parse(" ctrl ＋ Alt + w ").unwrap();
-        assert_eq!(shortcut.modifiers, WechatWakeShortcut::CTRL | WechatWakeShortcut::ALT);
+        let shortcut = KeyCombination::parse(" ctrl ＋ Alt + w ").unwrap();
+        assert_eq!(shortcut.modifiers, KeyCombination::CTRL | KeyCombination::ALT);
         assert_eq!(shortcut.key, u16::from(b'W'));
-        assert_eq!(WechatWakeShortcut::parse("Shift+F1").unwrap().key, 0x70);
+        assert_eq!(KeyCombination::parse("Shift+F1").unwrap().key, 0x70);
         for spelling in ["Alt+Space", "alt + 空格"] {
-            assert_eq!(WechatWakeShortcut::parse(spelling), Some(WechatWakeShortcut {
-                modifiers: WechatWakeShortcut::ALT, key: 0x20,
+            assert_eq!(KeyCombination::parse(spelling), Some(KeyCombination {
+                modifiers: KeyCombination::ALT, key: 0x20,
             }));
         }
         for invalid in ["", "W", "Ctrl+Ctrl+W", "Ctrl++W", "Alt+F4", "Win+W", "Alt+F13"] {
-            assert!(WechatWakeShortcut::parse(invalid).is_none(), "{invalid}");
+            assert!(KeyCombination::parse(invalid).is_none(), "{invalid}");
         }
     }
 

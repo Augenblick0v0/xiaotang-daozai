@@ -429,23 +429,26 @@ fn download(url: &Url, limit: u64) -> Result<Vec<u8>> {
         .path()
         .split_once("/contents/")
         .ok_or_else(|| fail("集市下载地址无效"))?;
-    let agent = ureq::AgentBuilder::new()
-        .try_proxy_from_env(url.scheme() == "https")
-        .redirects(0)
+    let builder = if url.scheme() == "https" {
+        crate::updates::http_agent_builder().map_err(|message| fail(&message))?
+    } else {
+        ureq::AgentBuilder::new().try_proxy_from_env(false)
+    };
+    let agent = builder.redirects(0)
         .timeout_connect(Duration::from_secs(6))
         .timeout(Duration::from_secs(15))
         .build();
     let response = match market_request(&agent, url, "application/json").call() {
         Ok(response) => response,
-        Err(ureq::Error::Status(status, response)) => {
-            if gitee_rate_limited(status, response.into_reader()) {
-                if let Some(raw) = gitee_raw_url(url) {
-                    return download_gitee_raw(&agent, &raw, limit);
-                }
+        Err(error) => {
+            let (retry, detail) = market_failure(error);
+            let item = if path.ends_with(".zip") { "插件包" } else if path.ends_with(".json") { "集市目录" } else { "集市资源" };
+            if let Some(raw) = gitee_raw_url(url).filter(|_| retry) {
+                return download_gitee_raw(&agent, &raw, limit)
+                    .map_err(|error| fail(&format!("{item}下载失败（主接口{detail}，备用地址{error}）")));
             }
-            return Err(fail(&format!("集市服务返回 HTTP {status}")));
+            return Err(fail(&format!("{item}下载失败（{detail}）")));
         }
-        Err(_) => return Err(fail("无法连接集市，请检查网络后重试")),
     };
     if response.status() != 200 {
         return Err(fail("集市下载地址发生非预期跳转"));
@@ -465,6 +468,29 @@ fn market_request(agent: &ureq::Agent, url: &Url, accept: &str) -> ureq::Request
         .set("User-Agent", concat!("Daozai/", env!("CARGO_PKG_VERSION")))
         .set("Accept", accept)
         .set("Cache-Control", "no-cache")
+}
+
+fn market_failure(error: ureq::Error) -> (bool, String) {
+    use std::error::Error;
+    use ureq::ErrorKind;
+    match error {
+        ureq::Error::Status(status, response) => {
+            let retry = matches!(status, 502 | 503 | 504) || gitee_rate_limited(status, response.into_reader());
+            (retry, format!("返回 HTTP {status}"))
+        }
+        ureq::Error::Transport(error) => {
+            let timed_out = error.source().and_then(|cause| cause.downcast_ref::<io::Error>())
+                .is_some_and(|cause| matches!(cause.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock));
+            let (retry, message) = match error.kind() {
+                _ if timed_out => (true, "连接超时"),
+                ErrorKind::Dns => (true, "域名解析失败"),
+                ErrorKind::ConnectionFailed | ErrorKind::Io => (true, "网络连接失败"),
+                ErrorKind::InvalidProxyUrl | ErrorKind::ProxyConnect | ErrorKind::ProxyUnauthorized => (false, "代理连接失败，请检查代理设置"),
+                _ => (false, "网络请求失败"),
+            };
+            (retry, message.to_owned())
+        }
+    }
 }
 
 fn gitee_rate_limited(status: u16, body: impl Read) -> bool {
@@ -592,10 +618,7 @@ fn download_gitee_raw(agent: &ureq::Agent, raw: &Url, limit: u64) -> Result<Vec<
     let request = |url: &Url| {
         market_request(agent, url, "*/*")
             .call()
-            .map_err(|error| match error {
-                ureq::Error::Status(status, _) => fail(&format!("集市镜像返回 HTTP {status}")),
-                _ => fail("无法连接集市，请检查网络后重试"),
-            })
+            .map_err(|error| fail(&market_failure(error).1))
     };
     let response = request(raw)?;
     let response = if response.status() == 302 {

@@ -501,11 +501,11 @@ mod offset_tests {
     #[test]
     fn wider_horizontal_island_and_oled_shift_fit_mixed_dpi_monitors() {
         use crate::model::Dock;
+        let width = crate::app::WIN_W + 131.0;
         for (bounds, scale) in [
-            (Bounds {left:-2501,top:-400,right:-1,bottom:1040}, 1.25),
-            (Bounds {left:-1,top:200,right:1920,bottom:1280}, 1.75),
+            (Bounds {left:-3841,top:-400,right:-1,bottom:1040}, 1.25),
+            (Bounds {left:-1,top:200,right:5120,bottom:1280}, 1.75),
         ] {
-            let width = 931.0_f32;
             let physical_width = (width * scale).round() as i32;
             for dock in [Dock::Top, Dock::Bottom] {
                 let left = horizontal_origin_for_width(bounds, dock, scale, -1.0, width).unwrap();
@@ -526,8 +526,8 @@ mod offset_tests {
         }
         let narrow = Bounds {left:-500,top:0,right:0,bottom:900};
         assert_eq!(
-            horizontal_origin_for_width(narrow, Dock::Top, 1.5, -1.0, 931.0),
-            horizontal_origin_for_width(narrow, Dock::Top, 1.5, 1.0, 931.0),
+            horizontal_origin_for_width(narrow, Dock::Top, 1.5, -1.0, width),
+            horizontal_origin_for_width(narrow, Dock::Top, 1.5, 1.0, width),
         );
     }
     #[test]
@@ -601,9 +601,46 @@ pub fn hide_for_fullscreen(enabled:bool,fullscreen:Option<Bounds>,island:Option<
     enabled && fullscreen.is_some() && fullscreen==island
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fullscreen {
+    pub monitor: Bounds,
+    pub game: bool,
+}
+
+impl Fullscreen {
+    // Live captions can overlay fullscreen video. Keep the explicit game guard independent.
+    pub fn hides_with_caption(self, settings: &crate::model::Settings, island: Option<Bounds>, dragging: bool, caption_visible: bool) -> bool {
+        self.hides_island(settings, island, dragging) && (!caption_visible || (self.game && settings.fullscreen_game_guard))
+    }
+
+    pub fn hides_island(self, settings: &crate::model::Settings, island: Option<Bounds>, dragging: bool) -> bool {
+        let enabled = (settings.hide_fullscreen && !dragging) || (settings.fullscreen_game_guard && self.game);
+        hide_for_fullscreen(enabled, Some(self.monitor), island)
+    }
+}
+
 #[cfg(test)]
 mod fullscreen_tests {
     use super::*;
+    #[test]
+    fn fullscreen_switches_work_independently_on_the_island_monitor() {
+        let monitor = Bounds { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let other = Bounds { left: 1920, right: 3840, ..monitor };
+        for hide in [false, true] {
+            for guard in [false, true] {
+                let settings = crate::model::Settings { hide_fullscreen: hide, fullscreen_game_guard: guard, ..Default::default() };
+                for game in [false, true] {
+                    let activity = Fullscreen { monitor, game };
+                    assert_eq!(activity.hides_island(&settings, Some(monitor), false), hide || guard && game);
+                    assert_eq!(activity.hides_island(&settings, Some(monitor), true), guard && game);
+                    assert!(!activity.hides_island(&settings, Some(other), false));
+                    assert_eq!(activity.hides_with_caption(&settings, Some(monitor), false, false), hide || guard && game);
+                    assert_eq!(activity.hides_with_caption(&settings, Some(monitor), false, true), guard && game);
+                    assert!(!activity.hides_with_caption(&settings, Some(other), false, true));
+                }
+            }
+        }
+    }
     #[test]
     fn fullscreen_on_another_monitor_keeps_island_visible(){
         let primary=Bounds{left:0,top:0,right:1920,bottom:1080};

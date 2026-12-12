@@ -81,8 +81,12 @@ pub(crate) enum ClickTarget {
 pub(crate) struct Interaction<'a> {
     plugin: &'a str,
     revision: u64,
+    form_revision: u64,
+    editable: bool,
     form: &'a mut BTreeMap<String, String>,
     enabled: bool,
+    exclusive: bool,
+    pending_actions: &'a [&'a str],
     clicked: Option<ClickTarget>,
     response: InteractionResponse,
 }
@@ -91,17 +95,28 @@ impl<'a> Interaction<'a> {
     pub(crate) fn new(
         plugin: &'a str,
         revision: u64,
+        form_revision: u64,
         form: &'a mut BTreeMap<String, String>,
         enabled: bool,
+        editable: bool,
     ) -> Self {
         Self {
             plugin,
             revision,
+            form_revision,
+            editable,
             form,
             enabled,
+            exclusive: enabled,
+            pending_actions: &[],
             clicked: None,
             response: Default::default(),
         }
+    }
+
+    pub(crate) fn set_pending_actions(&mut self, pending: &'a [&'a str], exclusive: bool) {
+        self.pending_actions = pending;
+        self.exclusive = exclusive;
     }
 
     pub(crate) fn finish(self) -> (InteractionResponse, Option<ClickTarget>) {
@@ -114,14 +129,21 @@ impl<'a> Interaction<'a> {
         let width = ((width + gap) / actions.clone().count().max(1) as f32 - gap).min(98.0);
         for (column, (index, action)) in actions.enumerate() {
             let x = x + column as f32 * (width + gap);
-            let card = if self.enabled || action.open.is_some() || action.copy.is_some() {
+            let ordinary = action.open.is_none() && action.copy.is_none() && action.interaction.is_none();
+            let enabled = if ordinary {
+                self.enabled && !self.pending_actions.contains(&action.id.as_str())
+            } else {
+                self.exclusive || action.open.is_some() || action.copy.is_some()
+            };
+            let card = if enabled {
                 c.clone()
             } else {
                 c.ghost().faded(0.65)
             };
+            let revision = if ordinary { 0 } else { self.revision };
             let id = format!(
                 "plugin-action:{}:{}:{}",
-                self.plugin, self.revision, action.id
+                self.plugin, revision, action.id
             );
             let (button, body) = paint::capsule(
                 &card,
@@ -160,7 +182,9 @@ impl<'a> Interaction<'a> {
         height: f32,
     ) -> f32 {
         let mut body_width = width;
-        let key = (self.plugin, self.revision, index);
+        let script_action = item.action.as_deref().filter(|_| item.open.is_none());
+        let revision = if script_action.is_some() { 0 } else { self.revision };
+        let key = (self.plugin, revision, index, script_action);
         if item.copy.is_some() && item.action.is_some() {
             let copy_width = 44.0;
             body_width -= copy_width + 6.0;
@@ -171,7 +195,7 @@ impl<'a> Interaction<'a> {
                 y + 1.0,
                 copy_width,
                 height - 2.0,
-                &format!("plugin-list-copy:{key:?}"),
+                &format!("plugin-list-copy:{}:{}:{index}", self.plugin, self.revision),
                 theme::BTN,
                 theme::BTN_HOVER,
             );
@@ -190,7 +214,7 @@ impl<'a> Interaction<'a> {
         }
         if item.open.is_some()
             || (item.copy.is_some() && item.action.is_none())
-            || (self.enabled && item.action.is_some())
+            || (self.enabled && script_action.is_some_and(|action| !self.pending_actions.contains(&action)))
         {
             let hit = c.hit(x, y, body_width, height, ("plugin-list-item", key));
             if hit.hovered() && c.live {
@@ -246,7 +270,7 @@ impl<'a> Interaction<'a> {
     }
 
     fn field(&mut self, c: &Card, field: &StatusField, rect: egui::Rect, anchor: Option<&CanvasField>) -> FieldEntry {
-        let id = egui::Id::new(("plugin-field", self.plugin, self.revision, &field.key, c.live));
+        let id = egui::Id::new(("plugin-field", self.plugin, self.form_revision, &field.key, c.live));
         let mut ui = egui::Ui::new(
             c.ui.ctx().clone(),
             id,
@@ -261,15 +285,15 @@ impl<'a> Interaction<'a> {
             self.response.form_scroll_areas.push(clip);
         }
         ui.multiply_opacity(c.painter.opacity());
-        let value = self.form.entry(field.key.clone()).or_default();
+        let mut value = self.form.get(&field.key).or(field.value.as_ref()).cloned().unwrap_or_default();
         let input_id = id.with("value");
         let submitted = field.multiline && c.live && self.enabled
             && ui.memory(|memory| memory.has_focus(input_id))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter));
         let mut input = if field.multiline {
-            egui::TextEdit::multiline(value)
+            egui::TextEdit::multiline(&mut value)
         } else {
-            egui::TextEdit::singleline(value).vertical_align(egui::Align::Center)
+            egui::TextEdit::singleline(&mut value).vertical_align(egui::Align::Center)
         }
             .id(input_id)
             .font(c.font(size::BODY, W::Regular))
@@ -277,7 +301,7 @@ impl<'a> Interaction<'a> {
             .desired_width(rect.width())
             .desired_rows(1)
             .char_limit(field.max)
-            .interactive(c.live && self.enabled);
+            .interactive(c.live && self.editable);
         if let Some(anchor) = anchor {
             input = input.frame(false).margin(egui::Margin::symmetric((6.0 * c.s).round() as i8, 0));
             if let Some(hint) = &anchor.placeholder {
@@ -293,12 +317,13 @@ impl<'a> Interaction<'a> {
         }.on_hover_text(&field.label);
         if response.changed() {
             value.retain(|ch| field.accepts_char(ch));
+            self.form.insert(field.key.clone(), value);
             if field.multiline {
                 ui.ctx().request_repaint();
             }
         }
         self.response.gained_focus |= response.gained_focus();
-        self.response.focused |= c.live && self.enabled && response.has_focus();
+        self.response.focused |= c.live && self.editable && response.has_focus();
         FieldEntry { response, submitted }
     }
 }

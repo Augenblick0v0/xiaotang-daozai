@@ -267,6 +267,16 @@ fn dump_menu(hwnd: HWND, ctx: &Ctx, menu: HMENU, autostart: AutostartState) {
     }
 }
 
+fn menu_event(command: u32, autostart: AutostartState) -> Option<Event> {
+    Some(match command {
+        CMD_START => Event::SetAutostart(autostart != AutostartState::On),
+        CMD_MASCOT => Event::TogglePet,
+        CMD_MINIMAL => Event::ToggleMinimal,
+        CMD_SETTINGS => Event::OpenSettings,
+        _ => return None,
+    })
+}
+
 fn show_menu_at(hwnd: HWND, ctx: &Ctx, x: i32, y: i32) {
     let autostart = autostart_status();
     let Ok(menu) = popup_menu(ctx.state(), autostart) else { return };
@@ -289,24 +299,18 @@ fn show_menu_at(hwnd: HWND, ctx: &Ctx, x: i32, y: i32) {
         // 收尾：让菜单彻底消失
         let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
-        match cmd {
-            CMD_START => {
-                let _ = ctx.tx.send(Event::SetAutostart(autostart != AutostartState::On));
+        if let Some(event) = menu_event(cmd, autostart) {
+            let _ = ctx.tx.send(event);
+        } else {
+            match cmd {
+                CMD_ABOUT => about(),
+                CMD_EXIT => {
+                    (ctx.before_exit)();
+                    remove_icon(hwnd);
+                    ExitProcess(0);
+                }
+                _ => {}
             }
-            CMD_MASCOT => {
-                let _ = ctx.tx.send(Event::TogglePet);
-            }
-            CMD_MINIMAL => {
-                let _ = ctx.tx.send(Event::ToggleMinimal);
-            }
-            CMD_SETTINGS => {let _=ctx.tx.send(Event::OpenSettings);}
-            CMD_ABOUT => about(),
-            CMD_EXIT => {
-                (ctx.before_exit)();
-                remove_icon(hwnd);
-                ExitProcess(0);
-            }
-            _ => {}
         }
     }
 }
@@ -721,9 +725,9 @@ mod tests {
     #[test]
     fn menu_order_checks_and_separator() {
         for (state, autostart, want) in [
-            (State { pet: false, minimal: false }, AutostartState::Off, [false, false, false]),
-            (State { pet: true, minimal: false }, AutostartState::On, [true, true, false]),
-            (State { pet: false, minimal: true }, AutostartState::Off, [false, false, true]),
+            (State::default(), AutostartState::Off, [false, false, false]),
+            (State { pet: true, ..Default::default() }, AutostartState::On, [true, true, false]),
+            (State { minimal: true, ..Default::default() }, AutostartState::Off, [false, false, true]),
         ] {
             let menu = popup_menu(state, autostart).expect("创建菜单");
             let items = menu_items(menu);
@@ -740,6 +744,15 @@ mod tests {
         let items = menu_items(menu);
         assert_eq!(items[0], ("开机启动（Windows 已禁用）".into(), false, false));
         unsafe { let _ = DestroyMenu(menu); }
+    }
+
+    #[test]
+    fn tray_menu_still_opens_settings() {
+        let menu = popup_menu(State::default(), AutostartState::Off).unwrap();
+        let settings = menu_items(menu).iter().position(|item| item.0 == "设置…").unwrap();
+        let command = unsafe { GetMenuItemID(menu, settings as i32) };
+        unsafe { let _ = DestroyMenu(menu); }
+        assert_eq!(menu_event(command, AutostartState::Off), Some(Event::OpenSettings));
     }
 
     #[test]

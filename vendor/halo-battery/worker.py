@@ -238,6 +238,10 @@ class ScopedProvider:
                     at = status.ui_params.get(AUXILIARY_FIELDS[2], time.monotonic())
                 else:
                     at = time.monotonic() if self.name == "jbl" and status.online else report_at
+                if (at is None and status.level is None and not status.charging_known
+                        and status.ui_params.get("daozai_identity_confirmed") is True):
+                    # 由接收器身份确认的图标可单独刷新，电量仍沿用实际采样时间。
+                    at = time.monotonic()
                 observed = (at if status.online and not status.polling_paused and not status.polling_stale
                             else None)
                 results.append(replace(status, key=key, ui_params={

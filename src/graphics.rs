@@ -102,8 +102,7 @@ fn small_memory_blocks(descriptor:eframe::wgpu::DeviceDescriptor<'static>)->efra
     eframe::wgpu::DeviceDescriptor{memory_hints:eframe::wgpu::MemoryHints::MemoryUsage,required_limits,..descriptor}
 }
 
-/// 兼容渲染优先用 Direct3D 12（Windows 原生、睡眠唤醒与换屏处理最稳）；
-/// 设备不支持时再退到 Vulkan。两者都不经过显卡的 OpenGL 驱动。
+/// 兼容渲染优先使用 Direct3D 12，普通启动失败后交给外层尝试 OpenGL。
 fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
     launch_compatible_with(daozai::renderer::compat_prefers_vulkan(),options,launch)
 }
@@ -126,10 +125,10 @@ fn launch_compatible_with(prefer_vulkan:bool,options:eframe::NativeOptions,launc
         }
         result=>result,
     };
-    match first {
-        Err(eframe::Error::Wgpu(_)) if !prefer_vulkan=>launch(compatible(options,eframe::wgpu::Backends::VULKAN)),
-        result=>result,
-    }
+    // Direct3D 12 失败后不再自动尝试 Vulkan：装了多个虚拟显示适配器的机器上，
+    // vulkan-1.dll 会在枚举时进程级崩溃（0xc0000005），Rust 的错误捕获接不住。
+    // 把错误交回 run_with 的 OpenGL 兜底；Vulkan 仅在 prefer_vulkan 时显式启用。
+    first
 }
 
 pub fn run(options:eframe::NativeOptions,launch:impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
@@ -137,6 +136,14 @@ pub fn run(options:eframe::NativeOptions,launch:impl FnMut(eframe::NativeOptions
     let _=daozai::renderer::apply_pending_fallback();
     let renderer=std::env::var("DAOZAI_RENDERER").unwrap_or_default();
     run_with_renderer(&renderer,options,launch)
+}
+
+#[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
+pub(crate) fn builtin_lens_selected(settings: &daozai::model::Settings) -> bool {
+    settings.skin == daozai::model::Skin::GlassLens
+        && !daozai::sdk_spike::LocalPlugins::startup_has_selected_skin(
+            &daozai::model::config_dir().join("local-plugins"),
+        )
 }
 
 /// 排障时 `wgpu` 走正常的兼容后端顺序，`vulkan` 只尝试 Vulkan。
@@ -156,10 +163,13 @@ fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl
     }
     let forced=renderer.eq_ignore_ascii_case("wgpu");
     #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-    let compat_enabled=daozai::renderer::compat_requested();
+    let (compat_enabled, lens) = {
+        let settings = daozai::model::Settings::load();
+        (settings.render_compat, !daozai::material::falling_back() && builtin_lens_selected(&settings))
+    };
     #[cfg(not(all(windows, feature = "sdk-js", feature = "sdk-material")))]
-    let compat_enabled=!forced && daozai::renderer::compat_requested();
-    let compat_first=forced || compat_enabled;
+    let (compat_enabled, lens) = (!forced && daozai::renderer::compat_requested(), false);
+    let compat_first=forced || compat_enabled || lens;
     #[cfg(all(windows, feature = "sdk-material"))]
     let options={
         let mut options=options;
@@ -169,7 +179,7 @@ fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl
             && daozai::sdk_spike::LocalPlugins::startup_material(&daozai::model::config_dir().join("local-plugins"));
         #[cfg(not(feature="sdk-js"))]
         let installed=false;
-        daozai::material::configure_startup(&mut options,compat_first,debug || installed);
+        daozai::material::configure_startup(&mut options,compat_first,debug || lens || installed);
         options
     };
     run_with(compat_first,options,launch)
@@ -231,15 +241,15 @@ mod tests {
     }
 
     #[test]
-    fn compatible_rendering_prefers_direct3d_12_then_vulkan(){
+    fn compatible_rendering_does_not_auto_retry_vulkan_after_dx12_failure(){
         let mut backends=Vec::new();
         let result=launch_compatible(eframe::NativeOptions::default(),&mut |options|{
             let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=options.wgpu_options.wgpu_setup else{panic!("应创建兼容图形设备")};
             backends.push(setup.instance_descriptor.backends);
-            if backends.len()==1 {Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSuitableAdapterFound("测试".into())))} else {Ok(())}
+            Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSuitableAdapterFound("测试".into())))
         });
-        assert!(result.is_ok());
-        assert_eq!(backends,[eframe::wgpu::Backends::DX12,eframe::wgpu::Backends::VULKAN],"先 Direct3D 12，失败再 Vulkan");
+        assert!(result.is_err(),"Direct3D 12 失败应把错误交回 run_with 的 OpenGL 兜底");
+        assert_eq!(backends,[eframe::wgpu::Backends::DX12],"不能再自动尝试 Vulkan");
     }
 
     #[test]
@@ -278,7 +288,6 @@ mod tests {
         }).unwrap();
         assert_eq!(attempts,[
             (eframe::Renderer::Wgpu,true),
-            (eframe::Renderer::Wgpu,false),
             (eframe::Renderer::Glow,false),
         ]);
     }
@@ -337,7 +346,7 @@ mod tests {
             if options.renderer==eframe::Renderer::Wgpu {Err(no_adapter())} else {Ok(())}
         });
         assert!(result.is_ok());
-        assert_eq!(renderers,[eframe::Renderer::Wgpu,eframe::Renderer::Wgpu,eframe::Renderer::Glow],"DX12、Vulkan 都没有设备时退回 OpenGL");
+        assert_eq!(renderers,[eframe::Renderer::Wgpu,eframe::Renderer::Glow],"DX12 没有设备时直接退回 OpenGL，不再自动尝试 Vulkan");
     }
 
     #[test]

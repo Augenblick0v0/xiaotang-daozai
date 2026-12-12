@@ -1,4 +1,4 @@
-﻿param([switch]$SkipBuild, [string]$Executable, [string]$NsisCompiler, [string]$OutputDirectory, [string]$HaloExecutable)
+﻿param([switch]$SkipBuild, [string]$Executable, [string]$NsisCompiler, [string]$OutputDirectory, [string]$HaloExecutable, [switch]$TestBuild)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Push-Location $projectRoot
@@ -18,7 +18,8 @@ try {
         $originalTestBuild = $env:DAOZAI_TEST_BUILD
         $originalBundledHalo = $env:DAOZAI_BUNDLED_HALO
         try {
-            Remove-Item Env:DAOZAI_TEST_BUILD -ErrorAction SilentlyContinue
+            if ($TestBuild) { $env:DAOZAI_TEST_BUILD = '1' }
+            else { Remove-Item Env:DAOZAI_TEST_BUILD -ErrorAction SilentlyContinue }
             if (!$HaloExecutable) {
                 $haloOutput = Join-Path $targetDirectory 'halo-battery'
                 & (Join-Path $projectRoot 'vendor/halo-battery/build.ps1') -OutputDirectory $haloOutput | Out-Host

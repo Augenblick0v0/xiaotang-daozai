@@ -191,7 +191,18 @@ fn gitee_contents_accepts_only_the_requested_bounded_file() -> Result<()> {
 }
 
 #[test]
-fn raw_fallback_requires_rate_limiting_and_the_same_gitee_file() -> Result<()> {
+fn raw_fallback_requires_a_transient_failure_and_the_same_gitee_file() -> Result<()> {
+    for status in [429, 502, 503, 504] {
+        let response = ureq::Response::new(status, "unavailable", "")?;
+        assert!(market_failure(ureq::Error::Status(status, response)).0);
+    }
+    for status in [401, 403, 404] {
+        let response = ureq::Response::new(status, "denied", "")?;
+        assert!(!market_failure(ureq::Error::Status(status, response)).0);
+    }
+    let error = std::io::Error::new(std::io::ErrorKind::TimedOut, "test timeout");
+    let (retry, detail) = market_failure(error.into());
+    assert!(retry && detail.contains("超时"));
     assert!(gitee_rate_limited(429, std::io::empty()));
     assert!(gitee_rate_limited(
         403,
@@ -864,6 +875,22 @@ fn market_listings_only_notify_for_new_official_plugin_ids() -> Result<()> {
     }))?)?;
     host.set_market_catalog(&local)?;
     assert!(host.unread_market_listings().next().is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "需要连接官方集市，仅下载反馈中的插件包并校验摘要"]
+fn official_market_feedback_packages_match_the_catalog() -> Result<()> {
+    let index=official_index_url()?;
+    let bytes=download(&index,CATALOG_LIMIT)?;
+    let catalog=Catalog::parse("catalog.json".into(),Some(index.clone()),&bytes)?;
+    for name in ["我的日子","MiMo"] {
+        let entry=catalog.entries.iter().find(|entry|entry.name.to_lowercase().contains(&name.to_lowercase()))
+            .ok_or_else(||fail(&format!("目录中没有{name}")))?;
+        let raw=download_catalog_asset(&index,&entry.zip_name(),entry.size)?;
+        assert_eq!(raw.len() as u64,entry.size);
+        assert_eq!(sha256(&raw),entry.sha256);
+    }
     Ok(())
 }
 

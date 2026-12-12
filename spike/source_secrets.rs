@@ -9,6 +9,14 @@ pub(super) fn cleared(network: Option<&Network>) -> Changes {
         .map(|(slot, _)| (slot.to_owned(), None)).collect()
 }
 
+pub(super) fn cleared_record(record: &Record) -> Changes {
+    let mut changes = cleared(record.network());
+    if matches!(record.source_grant, Some(SourceGrant::LoopbackActions { bearer: true, .. })) {
+        changes.insert(source_write::SECRET_SLOT.to_owned(), None);
+    }
+    changes
+}
+
 fn write(key: &str, value: Option<&str>) -> std::io::Result<()> {
     match value {
         Some(value) => save_secret(key, value),
@@ -63,12 +71,30 @@ impl LocalPlugins {
         }
         let scope_changed = record.source_grant != grant;
         if grant.is_none() {
-            changes = cleared(record.network());
+            changes = cleared_record(&record);
+        } else if let Some(SourceGrant::LoopbackActions { url, sources, bearer }) = &grant {
+            let manifest = &record.package.as_ref().unwrap().manifest;
+            if sources != &manifest.write_sources || *bearer != manifest.loopback_bearer || source_read::loopback_url(url).is_none() {
+                return Err(fail("本机动作授权与插件声明不一致"));
+            }
+            if *bearer {
+                if changes.len() != 1 || !changes.get(source_write::SECRET_SLOT).and_then(Option::as_deref)
+                    .is_some_and(source_write::valid_token)
+                {
+                    return Err(fail("请输入有效的本机配对凭据"));
+                }
+            } else if !changes.is_empty() {
+                return Err(fail("此本机动作未声明凭据"));
+            }
         } else if kind == SourceKind::Https {
             let network = record.network().filter(|network| network.accepts(grant.as_ref().unwrap()))
                 .ok_or_else(|| fail("授权范围与插件的 HTTPS 数据源声明不一致"))?;
             if network.credential.is_some() && changes.get("").and_then(Option::as_ref).is_none() {
-                return Err(fail("请输入数据源密钥"));
+                let same_destination = matches!(&grant, Some(SourceGrant::Https { url } | SourceGrant::HttpsPost { url })
+                    if network.same_user_destination(record.source_grant(), url));
+                if !same_destination || changes.contains_key("") || load_secret(id)?.is_none() {
+                    return Err(fail("请输入数据源密钥"));
+                }
             }
             for (slot, value) in &changes {
                 let (_, credential) = network.credential_slots().find(|(name, _)| *name == slot.as_str())
@@ -107,7 +133,8 @@ impl LocalPlugins {
     }
 
     pub(super) fn put_source_update(&mut self, id: &str, mut record: Record) -> Result<()> {
-        let previous = self.records.get(id).and_then(Record::network);
+        let previous_record = self.records.get(id);
+        let previous = previous_record.and_then(Record::network);
         let same_scope = match (previous, record.network()) {
             (Some(before), Some(after)) => before.same_authorization(after),
             (None, None) => true,
@@ -115,7 +142,8 @@ impl LocalPlugins {
         };
         if !same_scope || record.source_grant().is_none() {
             record.source_grant = None;
-            return with_changes(id, &cleared(previous), || self.put(id, record));
+            let changes = previous_record.map(cleared_record).unwrap_or_default();
+            return with_changes(id, &changes, || self.put(id, record));
         }
         self.put(id, record)
     }

@@ -75,10 +75,11 @@ pub(crate) enum RelayIcon {
     Link,
     Arrows,
     Box,
+    Blossom,
 }
 impl RelayIcon {
-    pub(crate) const ALL: [Self; 7] = [
-        Self::Key, Self::Layers, Self::Plane, Self::Bolt, Self::Link, Self::Arrows, Self::Box,
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Key, Self::Layers, Self::Plane, Self::Bolt, Self::Link, Self::Arrows, Self::Box, Self::Blossom,
     ];
 
     pub(crate) fn key(self) -> &'static str {
@@ -90,6 +91,7 @@ impl RelayIcon {
             Self::Link => "link",
             Self::Arrows => "arrows",
             Self::Box => "box",
+            Self::Blossom => "blossom",
         }
     }
 
@@ -102,6 +104,7 @@ impl RelayIcon {
             Self::Link => crate::tr!("连接", "Link"),
             Self::Arrows => crate::tr!("双向箭头", "Two arrows"),
             Self::Box => crate::tr!("方盒", "Box"),
+            Self::Blossom => crate::tr!("樱花", "Cherry blossom"),
         }
     }
 }

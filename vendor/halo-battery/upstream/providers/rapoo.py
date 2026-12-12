@@ -72,15 +72,12 @@ except ImportError:              # pragma: no cover
 
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
+from .rapoo_models import PASSIVE_VT, RAPOO_VID
 
-RAPOO_VID = 0x24AE
 VT7_RECEIVER = 0x1413      # the mouse's 2.4 GHz receiver
 VT9_PRO_RECEIVER = 0x185A  # older VT9 Pro, passive BB family from issue #109
 # 雷柏 V 系列驱动 1.6.29 的 VT9PRO_MINI_WIRELESS 项。
 VT9_PRO_MINI_RECEIVER = 0x1861
-# A HUB 的 07 号通知，同一布局已在 VT3S 的 FF00:0002 上实测。
-# https://github.com/wushuai0802/myfinder-device-battery/issues/120
-PASSIVE_VT = {0x1411: "雷柏 VT3S", 0x1417: "雷柏 VT3 MAX", 0x1466: "雷柏 VT9 V2"}
 VT7_CABLE = 0x4613         # ... and the same mouse on its charging cable
 V700DIY_KEYBOARD = 0x4824  # the keyboard on its cable / plugged in
 V700DIY_RECEIVER = 0x1924  # ... and its own 2.4 GHz receiver

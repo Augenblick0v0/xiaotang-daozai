@@ -565,25 +565,10 @@ pub fn meetings_of(calendar: &str) -> Vec<Meeting> {
 }
 
 fn event_of(fields: &[(String, String)]) -> Option<Meeting> {
-    use chrono::TimeZone;
     let get = |name: &str| fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     if get("STATUS").is_some_and(|v|v.eq_ignore_ascii_case("CANCELLED")){return None;}
     let parse_time = |name: &str| -> Option<chrono::DateTime<chrono::Local>> {
-        let value = get(name)?;
-        Some(if let Some(s) = value.strip_suffix('Z') {
-            chrono::NaiveDateTime::parse_from_str(s, "%Y%m%dT%H%M%S").ok()?.and_utc().with_timezone(&chrono::Local)
-        } else {
-            if !value.contains('T') {
-                return chrono::NaiveDate::parse_from_str(&value,"%Y%m%d").ok()?.and_hms_opt(0,0,0)?.and_local_timezone(chrono::Local).earliest();
-            }
-            let n = chrono::NaiveDateTime::parse_from_str(&value, "%Y%m%dT%H%M%S").ok()?;
-            if let Some(tz) = get(&format!("{name}-TZID")) {
-                let zone: chrono_tz::Tz = tz.parse().ok()?;
-                zone.from_local_datetime(&n).single()?.with_timezone(&chrono::Local)
-            } else {
-                chrono::Local.from_local_datetime(&n).single()?
-            }
-        })
+        ics_datetime(&get(name)?, get(&format!("{name}-TZID")).as_deref())
     };
     let naive = parse_time("DTSTART")?;
     let all_day=get("DTSTART").is_some_and(|value|!value.contains('T'));
@@ -600,8 +585,25 @@ fn event_of(fields: &[(String, String)]) -> Option<Meeting> {
     })
 }
 
+pub(crate) fn ics_datetime(value: &str, tz: Option<&str>) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::TimeZone;
+    if let Some(utc) = value.strip_suffix('Z') {
+        return Some(chrono::NaiveDateTime::parse_from_str(utc, "%Y%m%dT%H%M%S").ok()?.and_utc().with_timezone(&chrono::Local));
+    }
+    if !value.contains('T') {
+        return chrono::NaiveDate::parse_from_str(value, "%Y%m%d").ok()?.and_hms_opt(0, 0, 0)?.and_local_timezone(chrono::Local).earliest();
+    }
+    let time = chrono::NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok()?;
+    if let Some(tz) = tz {
+        let zone: chrono_tz::Tz = tz.parse().ok()?;
+        Some(zone.from_local_datetime(&time).single()?.with_timezone(&chrono::Local))
+    } else {
+        chrono::Local.from_local_datetime(&time).single()
+    }
+}
+
 /// iCalendar 文本转义：`\n` / `\,` / `\;` / `\\`。
-fn ics_text(v: &str) -> String {
+pub(crate) fn ics_text(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
     let mut it = v.chars();
     while let Some(c) = it.next() {

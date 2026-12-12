@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::UnavailableWindow;
+use super::{UsageGroup, UsageWindow};
 use crate::quota::Window;
 
 const FIVE_HOURS: i64 = 5 * 60 * 60;
@@ -8,7 +8,7 @@ const WEEKLY: i64 = 7 * 24 * 60 * 60;
 
 pub(super) struct Usage {
     pub windows: Vec<Window>,
-    pub unavailable: Vec<UnavailableWindow>,
+    pub groups: Vec<UsageGroup>,
 }
 
 fn report_data<'a>(report: &'a Value, name: &str) -> Option<&'a Value> {
@@ -31,19 +31,19 @@ fn display_text(value: &Value) -> Option<&str> {
         .then_some(text)
 }
 
-fn known_bucket<'a>(id: &str, group_name: Option<&'a str>) -> Option<(&'a str, i64)> {
+fn known_bucket<'a>(id: &str, group_name: Option<&'a str>) -> Option<(&'static str, &'a str, i64)> {
     let partner = match group_name {
         Some(name) if name.eq_ignore_ascii_case("Claude models") => "Claude",
         Some(name) if !name.eq_ignore_ascii_case("Claude and GPT models") => name,
         _ => "Claude/GPT",
     };
     match id {
-        "gemini-5h" => Some(("Gemini", FIVE_HOURS)),
-        "gemini-weekly" => Some(("Gemini", WEEKLY)),
-        "3p-5h" => Some((partner, FIVE_HOURS)),
-        "3p-weekly" => Some((partner, WEEKLY)),
-        "gemini-argon-5h" => Some(("Argon", FIVE_HOURS)),
-        "gemini-argon-wtu-weekly" | "gemini-argon-weekly" => Some(("Argon", WEEKLY)),
+        "gemini-5h" => Some(("gemini", "Gemini", FIVE_HOURS)),
+        "gemini-weekly" => Some(("gemini", "Gemini", WEEKLY)),
+        "3p-5h" => Some(("third_party", partner, FIVE_HOURS)),
+        "3p-weekly" => Some(("third_party", partner, WEEKLY)),
+        "gemini-argon-5h" => Some(("argon", "Argon", FIVE_HOURS)),
+        "gemini-argon-wtu-weekly" | "gemini-argon-weekly" => Some(("argon", "Argon", WEEKLY)),
         _ => None,
     }
 }
@@ -56,12 +56,16 @@ pub(super) fn usage(report: &Value) -> Result<Usage, String> {
         Some(groups) => groups.as_array().ok_or(invalid)?.as_slice(),
     };
     let mut windows = Vec::new();
-    let mut unavailable = Vec::new();
+    let mut parsed_groups = Vec::new();
     for group in groups {
         let Some(buckets) = group["buckets"].as_array() else {
             continue;
         };
         let group_name = display_text(&group["name"]);
+        let group_id = buckets.iter().find_map(|bucket| {
+            known_bucket(bucket["id"].as_str()?, group_name).map(|(id, _, _)| id.to_owned())
+        }).or_else(|| display_text(&group["id"]).map(str::to_owned));
+        let mut parsed_windows = Vec::new();
         for bucket in buckets {
             let Some(id) = display_text(&bucket["id"]) else {
                 continue;
@@ -72,7 +76,7 @@ pub(super) fn usage(report: &Value) -> Result<Usage, String> {
                 Some("5h") => Some(FIVE_HOURS),
                 Some("weekly") => Some(WEEKLY),
                 Some(_) => None,
-                None => known.map(|(_, seconds)| seconds),
+                None => known.map(|(_, _, seconds)| seconds),
             };
             let period_label = match seconds {
                 Some(FIVE_HOURS) => Some("5 小时"),
@@ -80,7 +84,7 @@ pub(super) fn usage(report: &Value) -> Result<Usage, String> {
                 _ => cadence,
             };
             let bucket_name = display_text(&bucket["name"]);
-            let label = if let Some((pool, _)) = known {
+            let label = if let Some((_, pool, _)) = known {
                 format!("{pool} {}", period_label.or(bucket_name).unwrap_or("额度"))
             } else if let Some(group_name) = group_name {
                 let detail = bucket_name.or(period_label).unwrap_or(id);
@@ -100,15 +104,29 @@ pub(super) fn usage(report: &Value) -> Result<Usage, String> {
             let disabled = bucket["disabled"].as_bool() == Some(true);
             let remaining = bucket["remaining_fraction"]
                 .as_f64()
-                .filter(|fraction| !disabled && (0.0..=1.0).contains(fraction));
+                .filter(|fraction| !disabled && (0.0..=1.0).contains(fraction))
+                .map(|fraction| {
+                    // 转成 f32 时保留极小正数与真正耗尽的区别。
+                    if fraction > 0.0 {
+                        ((fraction * 100.0) as f32).max(f32::MIN_POSITIVE)
+                    } else {
+                        0.0
+                    }
+                });
+            let amount = bucket["remaining_amount"]
+                .as_f64()
+                .filter(|amount| !disabled && amount.is_finite() && *amount >= 0.0);
+            parsed_windows.push(UsageWindow {
+                id: if id == "gemini-argon-wtu-weekly" { "gemini-argon-weekly" } else { id }.to_owned(),
+                label: label.clone(),
+                seconds,
+                reset,
+                remaining_pct: remaining,
+                remaining_amount: amount,
+                disabled,
+            });
 
-            if let Some(fraction) = remaining {
-                // 转成 f32 时保留极小正数与真正耗尽的区别。
-                let remaining = if fraction > 0.0 {
-                    ((fraction * 100.0) as f32).max(f32::MIN_POSITIVE)
-                } else {
-                    0.0
-                };
+            if let Some(remaining) = remaining {
                 windows.push(Window {
                     label,
                     seconds,
@@ -116,13 +134,15 @@ pub(super) fn usage(report: &Value) -> Result<Usage, String> {
                     reset,
                     amount: None,
                 });
-            } else {
-                unavailable.push(UnavailableWindow {
-                    label,
-                    reset,
-                    disabled,
-                });
             }
+        }
+        if !parsed_windows.is_empty() {
+            parsed_windows.sort_by_key(|window| window.seconds.unwrap_or(i64::MAX));
+            parsed_groups.push(UsageGroup {
+                id: group_id,
+                name: group_name.map(str::to_owned),
+                windows: parsed_windows,
+            });
         }
     }
     windows.sort_by(|left, right| {
@@ -132,9 +152,14 @@ pub(super) fn usage(report: &Value) -> Result<Usage, String> {
                 .cmp(&right.seconds.unwrap_or(i64::MAX))
         })
     });
+    parsed_groups.sort_by_key(|group| match group.id.as_deref() {
+        Some("gemini") => 0,
+        Some("third_party") => 1,
+        _ => 2,
+    });
     Ok(Usage {
         windows,
-        unavailable,
+        groups: parsed_groups,
     })
 }
 
@@ -162,7 +187,7 @@ mod tests {
     fn verified_report_without_groups_is_distinct_from_invalid_shape() {
         let result = usage(&report("usage", json!({"description": "No quota details"}))).unwrap();
         assert!(result.windows.is_empty());
-        assert!(result.unavailable.is_empty());
+        assert!(result.groups.is_empty());
         assert!(usage(&report("usage", json!({"groups": 0}))).is_err());
     }
 
@@ -192,7 +217,7 @@ mod tests {
         assert_eq!(result.windows[1].seconds, Some(WEEKLY));
         assert_eq!(result.windows[1].remaining, 87.5);
         assert_eq!(result.windows[1].reset, Some(1_795_731_397));
-        assert!(result.unavailable.is_empty());
+        assert_eq!(result.groups.iter().map(|group| group.windows.len()).sum::<usize>(), 2);
     }
 
     #[test]
@@ -213,7 +238,7 @@ mod tests {
             ))
             .unwrap();
             assert_eq!(result.windows[0].label, format!("{expected} 5 小时"));
-            assert_eq!(result.unavailable[0].label, format!("{expected} 本周"));
+            assert_eq!(result.groups[0].windows[1].label, format!("{expected} 本周"));
         }
     }
 
@@ -262,6 +287,7 @@ mod tests {
         assert_eq!(result.windows[0].remaining, 0.0);
         assert_eq!(result.windows[2].seconds, None);
         assert_eq!(result.windows[3].seconds, Some(FIVE_HOURS));
+        assert_eq!(result.groups[2].windows[0].id, "gemini-argon-weekly");
     }
 
     #[test]
@@ -282,12 +308,14 @@ mod tests {
 
         assert_eq!(result.windows.len(), 1);
         assert!(result.windows[0].remaining > 0.0);
-        assert_eq!(result.unavailable.len(), 3);
-        assert_eq!(result.unavailable[0].label, "disabled");
-        assert!(result.unavailable[0].disabled);
-        assert_eq!(result.unavailable[0].reset, Some(1_795_731_397));
-        assert!(!result.unavailable[1].disabled);
-        assert_eq!(result.unavailable[2].reset, None);
+        let windows = &result.groups[0].windows;
+        assert_eq!(windows.len(), 4);
+        assert_eq!(windows[0].label, "disabled");
+        assert!(windows[0].disabled);
+        assert_eq!(windows[0].reset, Some(1_795_731_397));
+        assert!(!windows[1].disabled);
+        assert_eq!(windows[1].remaining_pct, None);
+        assert_eq!(windows[2].reset, None);
     }
 
     #[test]
@@ -304,6 +332,28 @@ mod tests {
         input["usage"]["total_tokens"] = json!(0);
         input["status"] = json!("ERROR");
         assert!(usage(&input).is_err());
+    }
+
+    #[test]
+    fn exposes_stable_groups_and_amounts_without_fabricating_percentages() {
+        let result = usage(&report("usage", json!({"groups": [
+            {"name": "Claude models", "buckets": [
+                {"id": "3p-5h", "remaining_amount": 12.5},
+                {"id": "3p-weekly", "remaining_amount": 0, "disabled": true}
+            ]},
+            {"id": "other", "name": "Other models", "buckets": [
+                {"id": "other-weekly", "window": "weekly", "remaining_fraction": 0}
+            ]}
+        ]}))).unwrap();
+        assert_eq!(result.groups[0].id.as_deref(), Some("third_party"));
+        assert_eq!(result.groups[0].windows[0].id, "3p-5h");
+        assert_eq!(result.groups[0].windows[0].remaining_amount, Some(12.5));
+        assert_eq!(result.groups[0].windows[0].remaining_pct, None);
+        assert!(result.groups[0].windows[1].disabled);
+        assert_eq!(result.groups[0].windows[1].remaining_amount, None);
+        assert_eq!(result.groups[1].id.as_deref(), Some("other"));
+        assert_eq!(result.windows.len(), 1);
+        assert_eq!(result.windows[0].remaining, 0.0);
     }
 
     #[test]

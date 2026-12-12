@@ -376,6 +376,20 @@ impl Selection {
 }
 
 impl LocalPlugins {
+    #[cfg(all(windows, feature = "sdk-material"))]
+    pub fn startup_has_selected_skin(dir: &std::path::Path) -> bool {
+        let Some(id) = Selection::read(dir).skin.filter(|id| super::valid_id(id)) else {
+            return false;
+        };
+        bounded(&dir.join(format!("local-{id}.json")), 2 * 1024 * 1024)
+            .ok()
+            .and_then(|text| serde_json::from_str::<super::Record>(&text).ok())
+            .is_some_and(|record| {
+                record.enabled && record.valid(&id) && record.package.as_ref()
+                    .is_some_and(|package| Kind::of(&package.manifest) == Some(Kind::Skin))
+            })
+    }
+
     pub(super) fn retain_available_appearance(&mut self) {
         for kind in Kind::SELECTABLE {
             if self.appearance_id(kind).is_none() {

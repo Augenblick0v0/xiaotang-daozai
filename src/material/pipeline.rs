@@ -169,12 +169,18 @@ impl Pipeline {
         &mut self,
         rect: egui::Rect,
         mut frame: Frame,
-        plate: &CleanPlate,
+        plate: Option<&CleanPlate>,
         dock: Dock,
     ) -> Result<egui::Shape, String> {
-        let screen = plate.geometry.screen;
-        let width = u32::try_from(screen.width).map_err(|_| "底片宽度无效")?;
-        let height = u32::try_from(screen.height).map_err(|_| "底片高度无效")?;
+        let (width, height, pixels, revision) = if let Some(plate) = plate {
+            let screen = plate.geometry.screen;
+            let width = u32::try_from(screen.width).map_err(|_| "底片宽度无效")?;
+            let height = u32::try_from(screen.height).map_err(|_| "底片高度无效")?;
+            (width, height, plate.bgra.as_slice(), plate.revision)
+        } else {
+            // 透镜等底片时也能画反光，透明占位纹理满足同一套绑定。
+            (1, 1, &[0, 0, 0, 0][..], 0)
+        };
         let limit = self.device.limits().max_texture_dimension_2d;
         let bytes = (width as usize)
             .checked_mul(height as usize)
@@ -183,7 +189,7 @@ impl Pipeline {
             || height == 0
             || width > limit
             || height > limit
-            || bytes != Some(plate.bgra.len())
+            || bytes != Some(pixels.len())
         {
             return Err("底片尺寸或数据长度无效".into());
         }
@@ -206,10 +212,10 @@ impl Pipeline {
         frame.tex = [w, h, w, h];
         frame.count[1] = dock_code(dock);
         with_error_scopes(&self.device, || {
-            if backdrop.revision != Some(plate.revision) {
+            if backdrop.revision != Some(revision) {
                 self.queue.write_texture(
                     backdrop.texture.as_image_copy(),
-                    &plate.bgra,
+                    pixels,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(width * 4),
@@ -221,7 +227,7 @@ impl Pipeline {
             self.queue
                 .write_buffer(&self.uniform, 0, frame.uniform_bytes());
         })?;
-        backdrop.revision = Some(plate.revision);
+        backdrop.revision = Some(revision);
         Ok(egui::Shape::Callback(Callback::new_paint_callback(
             rect,
             MaterialCallback {
@@ -363,6 +369,11 @@ mod tests {
     }
 
     #[test]
+    fn built_in_lens_shader_validates_with_the_material_prelude() {
+        validate_shader(&format!("{PRELUDE}\n{}", super::super::GLASS_LENS_SHADER)).unwrap();
+    }
+
+    #[test]
     fn debug_shader_validates_and_matches_rust_frame_layout() {
         let module = validate_shader(&format!("{PRELUDE}\n{DEBUG_SHADER}")).unwrap();
         let frame_type = module
@@ -480,8 +491,8 @@ mod tests {
         shape: egui::Shape,
     ) -> Vec<u8> {
         let size = wgpu::Extent3d {
-            width: SIDE,
-            height: SIDE,
+            width: capture.width() as u32,
+            height: capture.height() as u32,
             depth_or_array_layers: 1,
         };
         let target = state.device.create_texture(&wgpu::TextureDescriptor {
@@ -497,7 +508,7 @@ mod tests {
         let view = target.create_view(&Default::default());
         let staging = state.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: (SIDE * SIDE * 4) as u64,
+            size: (size.width * size.height * 4) as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -512,7 +523,7 @@ mod tests {
             },
         }];
         let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [SIDE, SIDE],
+            size_in_pixels: [size.width, size.height],
             pixels_per_point: 1.0,
         };
         let mut renderer = state.renderer.write();
@@ -535,8 +546,8 @@ mod tests {
                 buffer: &staging,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(SIDE * 4),
-                    rows_per_image: Some(SIDE),
+                    bytes_per_row: Some(size.width * 4),
+                    rows_per_image: Some(size.height),
                 },
             },
             size,
@@ -552,6 +563,373 @@ mod tests {
         let pixels = slice.get_mapped_range().to_vec();
         staging.unmap();
         pixels
+    }
+
+    #[test]
+    #[ignore = "需要本机 Direct3D 12，显式验证真实底片的位移"]
+    fn dx12_lens_bends_the_backdrop_and_keeps_its_outline() {
+        let state = dx12_state();
+        let mut pipeline = Pipeline::new(&state, super::super::GLASS_LENS_SHADER).unwrap();
+        let capture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(SIDE as f32));
+        let body = egui::Rect::from_min_size(egui::pos2(6.0, 12.0), egui::vec2(52.0, 40.0));
+        let geometry = super::super::Geometry::from_rects(body, capture, (0, 0), 1.0).unwrap();
+        let frame = Frame {
+            capture: [0.0, 0.0, SIDE as f32, SIDE as f32],
+            body: geometry.body,
+            shape: [11.0, 0.0, -1.0, -1.0],
+            env: [0.0, 0.2, 1.0, 1.0],
+            ..Default::default()
+        };
+        let mut plate = CleanPlate {
+            geometry,
+            bgra: [18, 18, 18, 255].repeat((SIDE * SIDE) as usize),
+            brightness: 0.2,
+            revision: 1,
+        };
+        let shape = pipeline.callback(capture, frame, Some(&plate), Dock::Top).unwrap();
+        let dark = render_pixels(&state, capture, shape);
+        for row in plate.bgra.chunks_exact_mut(SIDE as usize * 4) {
+            row[41 * 4 + 1] = 220;
+        }
+        plate.revision += 1;
+        let shape = pipeline.callback(capture, frame, Some(&plate), Dock::Top).unwrap();
+        let stripe = render_pixels(&state, capture, shape);
+        let row = (SIDE as usize * 32) * 4;
+        let green_delta = |x: usize| i16::from(stripe[row + x * 4 + 1]) - i16::from(dark[row + x * 4 + 1]);
+        let peak = (34..50).max_by_key(|&x| green_delta(x)).unwrap();
+        assert!(peak > 41 && green_delta(peak) > 40, "桌面竖线未折射：{peak}");
+        assert_eq!(&stripe[..4], &[0, 0, 0, 0]);
+        assert_eq!(stripe[row + 32 * 4 + 3], 255);
+
+        if let Some(path) = std::env::var_os("DAOZAI_LENS_PREVIEW") {
+            let (width, height) = (512, 192);
+            let capture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32));
+            let body = egui::Rect::from_min_size(egui::pos2(30.0, 29.0), egui::vec2(452.0, 134.0));
+            let geometry = super::super::Geometry::from_rects(body, capture, (0, 0), 1.0).unwrap();
+            let mut bgra = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    let color = if x % 18 == 0 && y % 18 <= 1 {
+                        [110, 104, 100, 255]
+                    } else if x > 248 && y > 22 && y < 166 {
+                        [38, 32, 27, 255]
+                    } else {
+                        [23, 21, 18, 255]
+                    };
+                    bgra.extend_from_slice(&color);
+                }
+            }
+            let plate = CleanPlate { geometry, bgra, brightness: 0.23, revision: 3 };
+            let frame = Frame {
+                capture: [0.0, 0.0, width as f32, height as f32],
+                body: geometry.body,
+                shape: [36.0, 0.0, -1.0, -1.0],
+                env: [0.0, 0.23, 2.4, 1.0],
+                ..Default::default()
+            };
+            let shape = pipeline.callback(capture, frame, Some(&plate), Dock::Top).unwrap();
+            let mut lens = render_pixels(&state, capture, shape);
+            let swizzle = matches!(state.target_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+            for (pixel, background) in lens.chunks_exact_mut(4).zip(plate.bgra.chunks_exact(4)) {
+                if swizzle { pixel.swap(0, 2); }
+                let keep = 255 - u16::from(pixel[3]);
+                for index in 0..3 {
+                    pixel[index] = pixel[index].saturating_add((u16::from(background[2 - index]) * keep / 255) as u8);
+                }
+                pixel[3] = 255;
+            }
+            image::save_buffer(path, &lens, width, height, image::ColorType::Rgba8).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "需要本机 Direct3D 12，显式检查展开态光纹是否贴合岛体"]
+    fn dx12_lens_expanded_reflections_follow_the_island() {
+        let state = dx12_state();
+        let mut pipeline = Pipeline::new(&state, super::super::GLASS_LENS_SHADER).unwrap();
+        let (width, height) = (512, 288);
+        let capture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32));
+        let body = egui::Rect::from_min_size(egui::pos2(30.0, 29.0), egui::vec2(452.0, 228.0));
+        let geometry = super::super::Geometry::from_rects(body, capture, (0, 0), 1.0).unwrap();
+        let plate = CleanPlate {
+            geometry,
+            bgra: [18, 18, 18, 255].repeat(width * height),
+            brightness: 0.07,
+            revision: 1,
+        };
+        let mut frame = Frame {
+            capture: [0.0, 0.0, width as f32, height as f32],
+            body: geometry.body,
+            shape: [26.0, 1.0, -1.0, -1.0],
+            env: [0.0, 0.07, 1.0, 1.0],
+            ..Default::default()
+        };
+        frame.params[0][0] = 1.0;
+        let blue_first = matches!(state.target_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let (red, blue) = if blue_first { (2, 0) } else { (0, 2) };
+        for time in [0.0, 1.75, 3.5, 5.25] {
+            frame.env[0] = time;
+            let shape = pipeline.callback(capture, frame, Some(&plate), Dock::Top).unwrap();
+            let pixels = render_pixels(&state, capture, shape);
+            if time == 0.0 {
+                let scan = |x, y| i16::from(pixels[4 * (y * width + x) + 1]);
+                let recessed_columns = (260..390)
+                    .filter(|&x| {
+                        let neighboring = (34..37).chain(45..50).map(|y| scan(x, y)).max().unwrap();
+                        let inside = (37..45).map(|y| scan(x, y)).max().unwrap();
+                        inside - neighboring > 14
+                    })
+                    .count();
+                assert!(recessed_columns < 40, "距离真实上沿约一圈像素的位置还有整段内框：{recessed_columns} 列");
+                let peak = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, channel| {
+                    y.flat_map(|row| x.clone().map(move |col| 4 * (row * width + col) + channel))
+                        .map(|index| pixels[index])
+                        .max()
+                        .unwrap()
+                };
+                assert!(peak(41..120, 87..208, 1) > 95, "缺少左侧折射弧光");
+                assert!(peak(392..470, 87..208, 1) > 95, "缺少右侧折射弧光");
+                assert!(peak(40..166, 32..67, red) > 145, "缺少左上暖色角部亮斑");
+                assert!(peak(327..470, 207..253, blue) > 145, "缺少右下冷色角部亮斑");
+
+                if let Some(path) = std::env::var_os("DAOZAI_LENS_EXPANDED_PREVIEW") {
+                    let mut rgba = pixels;
+                    for pixel in rgba.chunks_exact_mut(4) {
+                        if blue_first { pixel.swap(0, 2); }
+                        let matte = (u16::from(255 - pixel[3]) * 17 / 255) as u8;
+                        for channel in &mut pixel[..3] {
+                            *channel = channel.saturating_add(matte);
+                        }
+                        pixel[3] = 255;
+                    }
+                    image::save_buffer(path, &rgba, width as u32, height as u32, image::ColorType::Rgba8).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "需要本机 Direct3D 12，显式检查刘海展开后的贴边反光"]
+    fn dx12_lens_softens_the_attached_edge_when_expanded() {
+        let state = dx12_state();
+        let mut pipeline = Pipeline::new(&state, super::super::GLASS_LENS_SHADER).unwrap();
+        let side = 512;
+        let capture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(side as f32));
+        let mut bgra = Vec::new();
+        for y in 0..side {
+            for x in 0..side {
+                let sweep = ((x as f32 * 0.011 + y as f32 * 0.025).sin() * 0.5 + 0.5) * 80.0;
+                let sweep = sweep as u8;
+                bgra.extend_from_slice(&[134 + sweep, 51 + sweep, 21 + sweep / 4, 255]);
+            }
+        }
+        let blue_first = matches!(state.target_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let red = if blue_first { 2 } else { 0 };
+        for dock in [Dock::Top, Dock::Left, Dock::Right, Dock::Bottom] {
+            let (min, size) = match dock {
+                Dock::Top => ([40.0, 0.0], [440.0, 350.0]),
+                Dock::Left => ([0.0, 40.0], [350.0, 440.0]),
+                Dock::Right => ([162.0, 40.0], [350.0, 440.0]),
+                Dock::Bottom => ([40.0, 162.0], [440.0, 350.0]),
+            };
+            let body = egui::Rect::from_min_size(egui::pos2(min[0], min[1]), egui::vec2(size[0], size[1]));
+            let geometry = super::super::Geometry::from_rects(body, capture, (0, 0), 1.0).unwrap();
+            let plate = CleanPlate { geometry, bgra: bgra.clone(), brightness: 0.32, revision: 1 };
+            let mut frame = Frame {
+                capture: [0.0, 0.0, side as f32, side as f32],
+                body: geometry.body,
+                shape: [32.0, 1.0, -1.0, -1.0],
+                notch: [0.0, crate::app::FLARE_H, 1.0, 0.0],
+                env: [0.0, 0.32, 1.0, 1.0],
+                ..Default::default()
+            };
+            frame.params[0][0] = 1.0;
+            for time in [0.0, 1.75, 3.5, 5.25] {
+                frame.env[0] = time;
+                let shape = pipeline.callback(capture, frame, Some(&plate), dock).unwrap();
+                let pixels = render_pixels(&state, capture, shape);
+                if dock == Dock::Top && time == 0.0 {
+                    if let Some(path) = std::env::var_os("DAOZAI_LENS_DOCKED_PREVIEW") {
+                        let mut rgba = pixels.clone();
+                        for (pixel, backdrop) in rgba.chunks_exact_mut(4).zip(plate.bgra.chunks_exact(4)) {
+                            if blue_first { pixel.swap(0, 2); }
+                            let keep = u16::from(255 - pixel[3]);
+                            for channel in 0..3 {
+                                pixel[channel] = pixel[channel].saturating_add((u16::from(backdrop[2 - channel]) * keep / 255) as u8);
+                            }
+                            pixel[3] = 255;
+                        }
+                        image::save_buffer(path, &rgba[..side*380*4], side as u32, 380, image::ColorType::Rgba8).unwrap();
+                    }
+                }
+                let mut rim = 0;
+                let mut free_edge = 0;
+                for along in 43..477 {
+                    for depth in 0..8 {
+                        let index = |depth| match dock {
+                            Dock::Top => depth * side + along,
+                            Dock::Left => along * side + depth,
+                            Dock::Right => along * side + side - 1 - depth,
+                            Dock::Bottom => (side - 1 - depth) * side + along,
+                        };
+                        rim = rim.max(pixels[4 * index(depth) + red]);
+                        free_edge = free_edge.max(pixels[4 * index(349 - depth) + red]);
+                    }
+                }
+                assert!(rim < 98, "{dock:?}，相位 {time}，贴边出现强反光：{rim}");
+                assert!(free_edge > 72, "{dock:?}，相位 {time}，自由边丢失反光：{free_edge}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "需要本机 Direct3D 12，显式检查透镜横跨深浅背景时的边缘衔接"]
+    fn dx12_lens_blends_into_the_desktop_at_the_expanded_edge() {
+        let state = dx12_state();
+        let mut pipeline = Pipeline::new(&state, super::super::GLASS_LENS_SHADER).unwrap();
+        let (width, height) = (512, 256);
+        let capture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32));
+        let body = egui::Rect::from_min_size(egui::pos2(44.0, 0.0), egui::vec2(424.0, 225.0));
+        let geometry = super::super::Geometry::from_rects(body, capture, (0, 0), 1.0).unwrap();
+        let boundary = 65;
+        let dark = [58, 38, 21, 255];
+        let white = [238, 244, 247, 255];
+        let plate = CleanPlate {
+            geometry,
+            bgra: [dark.repeat(width * boundary), white.repeat(width * (height - boundary))].concat(),
+            brightness: 0.74,
+            revision: 1,
+        };
+        let mut frame = Frame {
+            capture: [0.0, 0.0, width as f32, height as f32],
+            body: geometry.body,
+            shape: [32.0, 1.0, -1.0, -1.0],
+            notch: [0.0, crate::app::FLARE_H, 1.0, 0.0],
+            env: [1.75, 0.74, 1.0, 1.0],
+            ..Default::default()
+        };
+        frame.params[0][0] = 1.0;
+        let shape = pipeline.callback(capture, frame, Some(&plate), Dock::Top).unwrap();
+        let mut rgba = render_pixels(&state, capture, shape);
+        let swizzle = matches!(state.target_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        for (x, y) in [(45, 70), (46, 112), (465, 112), (466, 70), (256, 1), (256, 222), (256, 110)] {
+            assert_eq!(rgba[4 * (y * width + x) + 3], 255, "玻璃应填到岛体内沿：({x}, {y})");
+        }
+        assert_eq!(rgba[4 * (110 * width + 42) + 3], 0, "轮廓外应透明");
+        for (pixel, backdrop) in rgba.chunks_exact_mut(4).zip(plate.bgra.chunks_exact(4)) {
+            if swizzle { pixel.swap(0, 2); }
+            let keep = u16::from(255 - pixel[3]);
+            for channel in 0..3 {
+                pixel[channel] = pixel[channel].saturating_add((u16::from(backdrop[2 - channel]) * keep / 255) as u8);
+            }
+            pixel[3] = 255;
+        }
+        if let Some(path) = std::env::var_os("DAOZAI_LENS_SEAM_PREVIEW") {
+            image::save_buffer(path, &rgba, width as u32, height as u32, image::ColorType::Rgba8).unwrap();
+        }
+        let red = |x, y| i16::from(rgba[4 * (y * width + x)]);
+        for x in [45, 46, 465, 466] {
+            let change = |y| red(x, y) - red(x, y - 1);
+            let transition = (boundary - 8..=boundary + 4).max_by_key(|&y| change(y)).unwrap();
+            assert!(transition.abs_diff(boundary) <= 1 && change(transition) > 10,
+                "玻璃内沿的明暗交界应和桌面对齐：x={x}，交界行 {transition}");
+        }
+        assert!(red(256, 110) < 170, "玻璃内部应保留透镜着色");
+    }
+
+    #[test]
+    #[ignore = "需要本机 Direct3D 12，显式检查常驻刘海的两个贴边角"]
+    fn dx12_lens_resident_light_reaches_both_notch_shoulders() {
+        let state = dx12_state();
+        let mut pipeline = Pipeline::new(&state, super::super::GLASS_LENS_SHADER).unwrap();
+        let (width, height) = (512, 64);
+        let swizzle = matches!(state.target_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let red = if swizzle { 2 } else { 0 };
+        let capture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32));
+        for ppp in [1.0, 1.25] {
+            let logical_capture = egui::Rect::from_min_size(egui::Pos2::ZERO, capture.size() / ppp);
+            let body = egui::Rect::from_min_size(egui::pos2(52.0 / ppp, 0.0), egui::vec2(408.0 / ppp, 30.0));
+            let geometry = super::super::Geometry::from_rects(body, logical_capture, (0, 0), ppp).unwrap();
+            let plate = CleanPlate {
+                geometry, bgra: [84, 51, 32, 255].repeat(width * height), brightness: 0.18, revision: 1,
+            };
+            let mut frame = Frame {
+                capture: [0.0, 0.0, width as f32, height as f32],
+                body: geometry.body,
+                shape: [12.5 * ppp, 0.0, -1.0, -1.0],
+                notch: [5.0 * ppp, 8.0 * ppp, 1.0, 0.0],
+                env: [0.0, 0.18, ppp, 1.0],
+                ..Default::default()
+            };
+            frame.params[0][0] = 1.0;
+            for time in [0.0, 1.75, 3.5, 5.25] {
+                frame.env[0] = time;
+                let shape = pipeline.callback(capture, frame, Some(&plate), Dock::Top).unwrap();
+                let pixels = render_pixels(&state, capture, shape);
+                if ppp == 1.0 && time == 0.0 {
+                    if let Some(path) = std::env::var_os("DAOZAI_LENS_RESIDENT_PREVIEW") {
+                        let mut rgba = pixels.clone();
+                        for (pixel, backdrop) in rgba.chunks_exact_mut(4).zip(plate.bgra.chunks_exact(4)) {
+                            if swizzle { pixel.swap(0, 2); }
+                            let keep = u16::from(255 - pixel[3]);
+                            for channel in 0..3 {
+                                pixel[channel] = pixel[channel].saturating_add((u16::from(backdrop[2 - channel]) * keep / 255) as u8);
+                            }
+                            pixel[3] = 255;
+                        }
+                        image::save_buffer(path, &rgba, width as u32, height as u32, image::ColorType::Rgba8).unwrap();
+                    }
+                }
+                for x in (52..55).chain(457..460) {
+                    for y in 1..4 {
+                        let i = 4 * (y * width + x);
+                        assert_eq!(pixels[i + 3], 255, "肩部底色缺失 ({x}, {y})");
+                        let glow = pixels[i + red];
+                        assert!(glow >= 31, "肩部只剩底色：DPI {ppp}，相位 {time}，像素 ({x}, {y})，亮度 {glow}");
+                    }
+                }
+                assert_eq!(pixels[4 * (width + 42) + 3], 0, "轮廓外应透明");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "需要本机 Direct3D 12，显式检查常驻和极简光纹"]
+    fn dx12_lens_light_moves_without_a_backdrop_in_resident_and_minimal_modes() {
+        let state = dx12_state();
+        let mut pipeline = Pipeline::new(&state, super::super::GLASS_LENS_SHADER).unwrap();
+        let (width, height) = (256, 128);
+        let capture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32));
+        for (size, short) in [(egui::vec2(124.0, 28.0), false), (egui::vec2(84.0, 4.5), true), (egui::vec2(4.5, 84.0), true)] {
+            let body = egui::Rect::from_center_size(capture.center(), size);
+            let geometry = super::super::Geometry::from_rects(body, capture, (0, 0), 1.0).unwrap();
+            let mut frame = Frame {
+                capture: [0.0, 0.0, width as f32, height as f32],
+                body: geometry.body,
+                shape: [size.x.min(size.y) * 0.5, 0.0, -1.0, -1.0],
+                env: [0.0, 0.0, 1.0, 1.0],
+                ..Default::default()
+            };
+            frame.params[0][0] = 1.0;
+            frame.params[0][1] = 1.0;
+            let mut render = |time| {
+                frame.env[0] = time;
+                let shape = pipeline.callback(capture, frame, None, Dock::Top).unwrap();
+                render_pixels(&state, capture, shape)
+            };
+            let first = render(0.0);
+            let later = render(1.75);
+            assert_ne!(first, later, "光纹不应等待底片才开始运动：{size:?}");
+            assert_eq!(&first[..4], &[0; 4]);
+            if short {
+                let peak = |pixels: &[u8]| {
+                    let (index, pixel) = pixels.chunks_exact(4).enumerate().max_by_key(|(_, p)| p[3]).unwrap();
+                    assert!(pixel[3] > 65, "细条光纹应可见：{size:?}");
+                    if size.x > size.y { index % width } else { index / width }
+                };
+                assert!(peak(&later) >= peak(&first) + 12, "极简光纹应沿长边移动：{size:?}");
+            }
+        }
     }
 
     #[test]
@@ -608,7 +986,7 @@ mod tests {
             frame.count[0] = 1;
             frame.ctl_rect[0] = [29.0, 18.0, 12.0, 10.0];
             frame.ctl_shape[0][1] = 1.0;
-            let shape = pipeline.callback(capture, frame, &plate, dock).unwrap();
+            let shape = pipeline.callback(capture, frame, Some(&plate), dock).unwrap();
             let pixels = render_pixels(&state, capture, shape);
             let pixel = |x, y| {
                 let offset = 4 * (y * SIDE as usize + x);
@@ -666,9 +1044,9 @@ mod tests {
                 };
                 frame.params[0] = [48.0, 8.0, 1.5, 87.0];
                 frame.params[1] = [1.5, 0.9, 1.0, 0.0];
-                let exact_shape = exact.callback(capture, frame, &plate, dock).unwrap();
+                let exact_shape = exact.callback(capture, frame, Some(&plate), dock).unwrap();
                 let exact_pixels = render_pixels(&state, capture, exact_shape);
-                let glass_shape = glass.callback(capture, frame, &plate, dock).unwrap();
+                let glass_shape = glass.callback(capture, frame, Some(&plate), dock).unwrap();
                 let glass_pixels = render_pixels(&state, capture, glass_shape);
                 let outline = crate::shape::outline_docked(body, dock, flare, flare_h, radius);
 

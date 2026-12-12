@@ -6,6 +6,7 @@
 //!
 //! 完整许可声明见 THIRD_PARTY_NOTICES.txt。
 
+mod aw610m;
 mod compx_keyboard;
 mod feature_mice;
 mod hyperx;
@@ -48,6 +49,7 @@ pub(super) fn read(instance: &str, protocol: BatteryProtocol) -> Option<(u8, Opt
         BatteryProtocol::Vaxee4k => feature_mice::read_vaxee(instance),
         BatteryProtocol::MchoseM7Ultra => mchose::read_m7_ultra(instance),
         BatteryProtocol::MchoseA5ProMax => mchose::read_a5_pro_max(instance),
+        BatteryProtocol::AlienwareAw610m => aw610m::read(instance),
         BatteryProtocol::Haute4ds => {
             let mut handle = haute_4ds_collection(instance)?.open_read_only()?;
             let reply = handle.get_feature(0xf9, Instant::now() + Duration::from_millis(350))?;

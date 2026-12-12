@@ -231,6 +231,7 @@ fn wireless_native_receiver_readings_reach_list_detail_and_resident() {
     for (id, level, icon) in [
         ("VID_258A&PID_01BB", 50, DeviceKind::Keyboard),
         ("VID_373B&PID_11D9", 95, DeviceKind::Mouse),
+        ("VID_0461&PID_4EC0", 66, DeviceKind::Mouse),
     ] {
         let mut h=H::new();
         h.app.settings.bluetooth_battery_notifications=false;
@@ -773,4 +774,38 @@ fn reading_age_switches_to_hours_and_days(){
     for (secs,text) in [(0,"0 秒"),(59,"59 秒"),(60,"1 分钟"),(3599,"59 分钟"),(3600,"1 小时"),(5*3600+7*60,"5 小时 7 分钟"),(86399,"23 小时 59 分钟"),(86400,"1 天"),(3*86400+5*3600,"3 天")] {
         assert_eq!(duration_text(secs),text,"{secs} 秒");
     }
+}
+
+#[test]
+fn xbox_five_segments_reach_wireless_detail_and_resident() {
+    use crate::bt::XboxBattery;
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let xbox=Device {
+        id:"xbox:fixture".into(),name:"Xbox 无线手柄".into(),kind:DeviceKind::Gamepad,
+        xbox_battery:Some(XboxBattery::Medium),..Default::default()
+    };
+    h.receivers=vec![xbox, powered_receiver_fixture()];
+    open_page(&mut h);
+    assert!(texts(&h).contains(&"72%".into()));
+    let tile=h.ctx.read_response(egui::Id::new(("card",true,("wireless-device","xbox:fixture")))).unwrap();
+    h.click(tile.rect.center());
+    h.frame(vec![]);
+    assert!(texts(&h).contains(&"电量中等".into()));
+    assert!(texts(&h).contains(&"Xbox 无线适配器".into()));
+    assert!(!texts(&h).iter().any(|label|label.contains('%')));
+    assert!(h.app.wireless_resident().iter().any(|device|device.id=="xbox:fixture"));
+
+    for (level,segments) in [(XboxBattery::High,4),(XboxBattery::Full,5)] {
+        h.receivers[0].xbox_battery=Some(level);
+        h.frame(vec![]);
+        let lit=h.shapes.iter().filter(|shape|matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.fill==crate::theme::GREEN)).count();
+        assert_eq!(lit,segments);
+    }
+
+    h.receivers[0].xbox_battery=Some(XboxBattery::Unknown);
+    h.frame(vec![]);
+    assert!(texts(&h).contains(&"未上报电量".into()));
+    assert!(!h.app.wireless_resident().iter().any(|device|device.id=="xbox:fixture"));
 }

@@ -51,9 +51,9 @@ class FakeHidMetadata:
 
 
 class WinHidMcReportTest(unittest.TestCase):
-    def metadata(self, dll, *, interface=2, product="MCHOSE A7 V3 Ultra+", same_parent=True):
+    def metadata(self, dll, *, interface=2, product="MCHOSE A7 V3 Ultra+", same_parent=True, collection=""):
         vid, pid = dll.attributes
-        path = f"hid&mi_{interface:02x}#test"
+        path = f"hid&mi_{interface:02x}{collection}#test"
         root = SimpleNamespace(vid=vid, pid=pid, identity=f"usb\\vid_{vid:04x}&pid_{pid:04x}\\test")
         handle = SimpleNamespace(handle=1, close=Mock())
         windows = WindowsHid.__new__(WindowsHid)
@@ -71,6 +71,49 @@ class WinHidMcReportTest(unittest.TestCase):
             windows._file.open_path.assert_not_called()
         self.assertIsNone(dll.preparsed)
         return metadata
+
+    def test_feedback_receivers_verify_reports_before_opening(self):
+        cases = [
+            ((0x24AE, 0x1452, 0xFF00, 2, 19, 0, 0), "", 1, "rapoo_passive_vt_report_verified", 0),
+            ((0x3151, 0x5038, 0xFFFF, 2, 0, 0, 65), "", 1, "vgn_neon75_report_verified", 2),
+            ((0x054C, 0x0ECC, 0xFF01, 0x20, 64, 0, 64), "", 1, "sony_pulse_explore_verified", 2),
+            ((0x372E, 0x103D, 0xFF00, 1, 0, 0, 64), "", 1, "eweadn_103d_verified", 2),
+            ((0x391D, 0x1A2A, 0xFFA0, 2, 33, 33, 0), "", 1, "vgn_falcon3_verified", 1),
+            ((0x3654, 0x6901, 0xFF02, 2, 65, 65, 0), "", 3, "darkrim_shadow_verified", 1),
+            ((0x35BB, 0xA00B, 0xFF02, 2, 16, 8, 0), "", 3, "hecate_g5_max_verified", 0),
+            ((0x320F, 0x5088, 0xFF1C, 0x92, 64, 64, 0), "VXE V87", 1, "vxe_v87_report_verified", 1),
+            ((0x320F, 0x706E, 0xFF1C, 0x92, 64, 64, 0), "", 1, "hecate_g3m_pro_verified", 0),
+            ((0x093A, 0x522C, 0xFF05, 1, 8, 0, 0), "incott 8K wireless mouse", 3, "incott_8k_verified", 0),
+        ]
+        fields = ("vid", "pid", "page", "usage", "input_length", "output_length", "feature_length")
+        for values, product, iface, key, kind in cases:
+            caps = dict(zip(fields, values))
+            with self.subTest(key=key):
+                self.assertIs(self.metadata(FakeHidMetadata(**caps), product=product, interface=iface)[key], True)
+                wrong = FakeHidMetadata(**caps, report_results={kind: (0, 0)})
+                self.assertIs(self.metadata(wrong, product=product, interface=iface)[key], False)
+        caps = dict(vid=0x38A6, pid=0x28E9, page=0xFFA8, usage=2, input_length=64, output_length=64)
+        dev = FakeHidMetadata(**caps, report_results={0: (0, 0), (0, 12): (HIDP_STATUS_SUCCESS, 12)})
+        self.assertEqual(self.metadata(dev, product="AULA Receiver")["aula_hx_input_id"], 12)
+        self.assertIsNone(self.metadata(dev, product="AULA Wired Mouse")["aula_hx_input_id"])
+
+    def test_alternate_mouse_receiver_preserves_keyboard_and_other_mouse_identity(self):
+        for product, expected in (("MCHOSE A7 V3 Ultra+", True), ("MCHOSE K5 Ultra", False),
+                                  ("MCHOSE K7 V2 Ultra+", False)):
+            meta = self.metadata(FakeHidMetadata(pid=0x1014), product=product)
+            self.assertIs(meta["mc_report_verified"], expected)
+
+    def test_x23_proves_single_report_and_exact_product_and_collection(self):
+        caps = dict(vid=0x04F3, pid=0x026F, page=0xA, usage=0, input_length=32, output_length=0)
+        results = {0: (0, 0), (0, 4): (HIDP_STATUS_SUCCESS, 4)}
+        def info(product="X23 Pro Receiver", col="&col04", **different):
+            return self.metadata(FakeHidMetadata(**caps, report_results={**results, **different}),
+                                 interface=1, product=product, collection=col)
+        self.assertEqual(info()["x23_input_id"], 4)
+        self.assertIsNone(info(col="&col03")["x23_input_id"])
+        self.assertIsNone(info(product="2.4G Receiver")["x23_input_id"])
+        results[(0, 9)] = HIDP_STATUS_SUCCESS, 9
+        self.assertIsNone(info()["x23_input_id"])
 
     def test_verifies_input_and_output_on_the_same_preparsed_data(self):
         dll = FakeHidMetadata()
@@ -165,6 +208,17 @@ class WinHidMcReportTest(unittest.TestCase):
         self.assertEqual(s9.report_calls, [(2, 3, 64)])
         s9.report_results[2] = HIDP_STATUS_SUCCESS, 4
         self.assertIs(self.metadata(s9)["eweadn_s9_pro_report_verified"], False)
+
+    def test_rapoo_air_max_v2_requires_the_wireless_pid_and_input_report(self):
+        caps = dict(vid=0x24AE, pid=0x1B0D, page=0xFF00, usage=2, input_length=19, output_length=0)
+        good = FakeHidMetadata(**caps)
+        self.assertIs(self.metadata(good)["rapoo_passive_vt_report_verified"], True)
+        self.assertEqual(good.report_calls, [(0, 7, 19)])
+        for changes in (dict(pid=0x4B0D), dict(pid=0x1B16), dict(usage=14), dict(page=1),
+                        dict(report_results={0: (0, 0)})):
+            with self.subTest(changes=changes):
+                info = self.metadata(FakeHidMetadata(**{**caps, **changes}))
+                self.assertIs(info["rapoo_passive_vt_report_verified"], False)
 
     def test_v98_requires_a_unique_numbered_report_on_the_control_collection(self):
         results = {1: (0xC011000A, 0), (1, 9): (HIDP_STATUS_SUCCESS, 9)}

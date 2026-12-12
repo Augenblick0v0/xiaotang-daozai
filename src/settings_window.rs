@@ -2,6 +2,98 @@
 use eframe::egui::{self,Pos2,Rect,Vec2};
 use std::{io::Read,path::PathBuf};
 
+#[cfg(windows)]
+use crate::wechat::HiddenIconsError;
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Default)]
+pub(crate) enum HiddenIconsAction {
+    #[default]
+    Ready,
+    Opening,
+    Failed(HiddenIconsError),
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Hash)]
+pub(crate) enum HiddenIconsEntry {
+    Island,
+    Settings,
+}
+
+#[cfg(windows)]
+impl HiddenIconsEntry {
+    fn id(self) -> egui::Id {
+        egui::Id::new(("windows-hidden-icons-action", self))
+    }
+
+    pub(crate) fn current(self, ctx: &egui::Context) -> HiddenIconsAction {
+        ctx.data_mut(|data| data.get_temp::<HiddenIconsAction>(self.id()).unwrap_or_default())
+    }
+
+    pub(crate) fn take_failure(self, ctx: &egui::Context) -> Option<HiddenIconsError> {
+        ctx.data_mut(|data| {
+            let id = self.id();
+            if let Some(HiddenIconsAction::Failed(error)) = data.get_temp::<HiddenIconsAction>(id) {
+                data.remove::<HiddenIconsAction>(id);
+                Some(error)
+            } else {
+                None
+            }
+        })
+    }
+
+    pub(crate) fn start(self, ctx: &egui::Context) {
+        use HiddenIconsAction as Action;
+        let id = self.id();
+        let start = ctx.data_mut(|data| {
+            if matches!(data.get_temp::<Action>(id), Some(Action::Opening)) { return false; }
+            data.insert_temp(id, Action::Opening);
+            true
+        });
+        if !start { return; }
+
+        #[cfg(not(test))]
+        let open = crate::wechat::open_hidden_icons;
+        #[cfg(test)]
+        let open = ctx.data_mut(|data| data.get_temp::<fn() -> Result<(), HiddenIconsError>>(
+            egui::Id::new("windows-hidden-icons-test-action"),
+        )).unwrap_or(crate::wechat::open_hidden_icons);
+
+        let viewport = ctx.viewport_id();
+        let worker_ctx = ctx.clone();
+        if std::thread::Builder::new().name("windows-hidden-icons".into()).spawn(move || {
+            let action = open().map_or_else(Action::Failed, |()| Action::Ready);
+            worker_ctx.data_mut(|data| data.insert_temp(id, action));
+            worker_ctx.request_repaint_of(viewport);
+        }).is_err() {
+            ctx.data_mut(|data| data.insert_temp(id, Action::Failed(HiddenIconsError::PanelUnavailable)));
+        }
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn hidden_icons_action(ui: &mut egui::Ui) {
+    use HiddenIconsAction as Action;
+    let entry = HiddenIconsEntry::Settings;
+    let action = entry.current(ui.ctx());
+    let button = ui.add_enabled(!matches!(action, Action::Opening),
+        egui::Button::new(crate::tr!("显示隐藏的图标", "Show hidden icons")))
+        .on_hover_text(crate::tr!("面板会在 Windows 托盘所在的屏幕打开。", "The panel opens on the screen with the Windows tray."));
+    if button.clicked() { entry.start(ui.ctx()); }
+
+    let message = match action {
+        Action::Ready => return,
+        Action::Opening => crate::tr!("正在打开 Windows 托盘…", "Opening the Windows tray…"),
+        Action::Failed(HiddenIconsError::Busy) => crate::tr!("托盘正在处理另一个操作，请稍后重试。", "The tray is busy. Try again shortly."),
+        Action::Failed(HiddenIconsError::TaskbarUnavailable) => crate::tr!("任务栏暂时无法展开，请稍后重试。", "The taskbar is unavailable. Try again shortly."),
+        Action::Failed(HiddenIconsError::ButtonUnavailable) => crate::tr!("找不到隐藏图标按钮。可能没有隐藏图标，或 Windows 已关闭此菜单。", "The hidden icons button could not be found. There may be no hidden icons, or Windows may have disabled the menu."),
+        Action::Failed(HiddenIconsError::PanelUnavailable) => crate::tr!("未能打开面板。可按 Win+B，焦点移到隐藏图标箭头后按 Enter。", "Could not open the panel. Press Win+B, then press Enter when the hidden icons arrow has focus."),
+    };
+    crate::extras::settings_hint(ui, message);
+}
+
 const MIN_SIZE:Vec2=egui::vec2(600.0,450.0);
 #[derive(Clone,Copy,Debug,PartialEq,serde::Serialize,serde::Deserialize)]
 struct Placement {position:[f32;2],size:[f32;2]}
@@ -10,7 +102,7 @@ impl Placement {
 }
 #[derive(Clone,Copy)]
 struct Area {rect:Rect,scale:f32}
-struct Fit {placement:Placement,scale:f32,minimum:Vec2}
+struct Fit {placement:Placement,minimum:Vec2}
 fn fit(saved:Placement,areas:&[Area],frame:Vec2)->Option<Fit>{
     if !saved.valid(){return None;}
     let position=Pos2::from(saved.position);
@@ -20,7 +112,7 @@ fn fit(saved:Placement,areas:&[Area],frame:Vec2)->Option<Fit>{
     let minimum=MIN_SIZE.min(available);let size=Vec2::from(saved.size).max(minimum).min(available);
     let limit=area.rect.max-(size+frame)*area.scale;
     let position=position.clamp(area.rect.min,limit.max(area.rect.min));
-    Some(Fit{placement:Placement{position:position.into(),size:size.into()},scale:area.scale,minimum})
+    Some(Fit{placement:Placement{position:position.into(),size:size.into()},minimum})
 }
 
 #[derive(Default)]
@@ -52,11 +144,10 @@ impl State {
         let Some(saved)=self.current.or(self.saved) else{return false;};let ppp=ctx.pixels_per_point();
         let frame=ctx.input(|i|i.viewport().outer_rect.zip(i.viewport().inner_rect).map(|(outer,inner)|(outer.size()-inner.size()).max(Vec2::ZERO))).unwrap_or(egui::vec2(16.0,40.0));
         let Some(fitted)=fit(saved,areas,frame)else{return false;};
-        // 命令按当前窗口倍率换算；恢复目标位于另一块屏幕时仍发送正确的物理尺寸。
-        let ratio=fitted.scale/ppp;
+        // 位置按移动前的倍率换算。窗口移到目标屏后，后续尺寸命令会按该屏的 DPI 换算逻辑尺寸。
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::from(fitted.placement.position)/ppp));
-        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(fitted.minimum*ratio));
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::from(fitted.placement.size)*ratio));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(fitted.minimum));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::from(fitted.placement.size)));
         ctx.request_repaint();true
     }
     pub(crate) fn observe(&mut self,ctx:&egui::Context){
@@ -109,7 +200,7 @@ mod tests {
     fn settings_window_restoration_fits_current_monitors_and_dpi(){
         let screens=[area(0.0,0.0,1920.0,1040.0,1.0),area(-2560.0,-400.0,2560.0,1400.0,1.5)];
         let saved=Placement{position:[-2200.0,-200.0],size:[900.0,600.0]};
-        let restored=fit(saved,&screens,egui::vec2(16.0,40.0)).unwrap();assert_eq!(restored.placement,saved);assert_eq!(restored.scale,1.5);
+        let restored=fit(saved,&screens,egui::vec2(16.0,40.0)).unwrap();assert_eq!(restored.placement,saved);
         let moved=fit(saved,&screens[..1],egui::vec2(16.0,40.0)).unwrap();assert_eq!(moved.placement.position,[0.0,0.0]);
         for scale in [1.0,1.25,1.5,2.0]{
             let screen=area(100.0,50.0,1366.0,700.0,scale);
@@ -120,14 +211,17 @@ mod tests {
         for size in [[f32::NAN,600.0],[900.0,-1.0]]{assert!(fit(Placement{size,..saved},&screens,Vec2::ZERO).is_none());}
     }
     #[test]
-    fn settings_window_commands_use_target_screen_scale_without_resizing_the_root(){
+    fn settings_window_moves_before_applying_logical_sizes_without_resizing_the_root(){
         let ctx=egui::Context::default();let id=egui::ViewportId::from_hash_of("settings-restore-test");
         let state=State{path:None,current:Some(Placement{position:[-2000.0,0.0],size:[900.0,600.0]}),..Default::default()};
         let raw=egui::RawInput{viewport_id:id,viewports:std::iter::once((id,egui::ViewportInfo{native_pixels_per_point:Some(1.0),..Default::default()})).collect(),..Default::default()};
         let output=ctx.run(raw,|ctx|assert!(state.restore_in(ctx,&[area(-2560.0,-400.0,2560.0,1400.0,1.5)])));
         let commands=&output.viewport_output[&id].commands;
-        assert!(commands.iter().any(|command|matches!(command,egui::ViewportCommand::InnerSize(size) if *size==egui::vec2(1350.0,900.0))));
-        assert!(commands.iter().any(|command|matches!(command,egui::ViewportCommand::OuterPosition(position) if *position==egui::pos2(-2000.0,0.0))));
+        assert!(matches!(commands.as_slice(), [
+            egui::ViewportCommand::OuterPosition(position),
+            egui::ViewportCommand::MinInnerSize(minimum),
+            egui::ViewportCommand::InnerSize(size),
+        ] if *position==egui::pos2(-2000.0,0.0) && *minimum==MIN_SIZE && *size==egui::vec2(900.0,600.0)));
         assert!(!output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v|v.commands.iter().any(|command|matches!(command,egui::ViewportCommand::InnerSize(_)))));
     }
     #[test]

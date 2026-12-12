@@ -1,4 +1,4 @@
-//! 剪贴板记录：最近复制的文字，在置物架页的「剪贴板」里查看、再次复制、固定。
+//! 剪贴板记录：最近复制的文字，在置物架页的「剪贴板」里查看、再次复制、固定和置顶。
 //!
 //! - 只记文字；图片和文件不记录。
 //! - 最近记录与固定条目都保存在本机 `clipboard.json`。
@@ -22,6 +22,8 @@ pub struct Clip {
     /// 本地时间 `HH:MM`。
     pub at: String,
     pub pinned: bool,
+    /// 置顶条目按此值升序显示，0 表示最近置顶。
+    pub(crate) top_order: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -33,19 +35,44 @@ pub struct History {
 }
 
 impl History {
-    /// 新内容放最前；同样的文字只留一条（移到最前、保留固定状态）。
+    /// 新内容放到最近复制的第一条，同样的文字保留原有固定和置顶状态。
     pub fn push(&mut self, text: &str, at: &str) -> bool {
         if text.trim().is_empty() || text.chars().count() > MAX_CHARS { return false; }
-        let pinned = match self.items.iter().position(|c| c.text == text) {
+        let item = match self.position(text) {
             Some(0) => return false,
-            Some(i) => self.items.remove(i).pinned,
-            None => false,
+            Some(i) => Clip { at: at.to_string(), ..self.items.remove(i) },
+            None => Clip { text: text.to_string(), at: at.to_string(), pinned: false, top_order: None },
         };
-        self.items.insert(0, Clip { text: text.to_string(), at: at.to_string(), pinned });
+        self.items.insert(0, item);
         let mut recent = 0;
         self.items.retain(|c| c.pinned || { recent += 1; recent <= MAX_RECENT });
         self.changed();
         true
+    }
+
+    /// 完整文字是去重键。界面在持锁时按此键定位要操作的记录。
+    pub(crate) fn position(&self, text: &str) -> Option<usize> {
+        self.items.iter().position(|clip| clip.text == text)
+    }
+
+    pub(crate) fn display_items(&self) -> Vec<Clip> {
+        let mut items = self.items.clone();
+        // 稳定排序，保留所有未置顶条目的最近复制顺序。
+        items.sort_by_key(|clip| (clip.top_order.is_none(), clip.top_order));
+        items
+    }
+
+    pub(crate) fn toggle_top(&mut self, text: &str) -> Option<bool> {
+        let index = self.position(text)?;
+        let topped = self.items[index].top_order.take().is_none();
+        if topped {
+            for order in self.items.iter_mut().filter_map(|clip| clip.top_order.as_mut()) {
+                *order = order.saturating_add(1);
+            }
+            self.items[index].top_order = Some(0);
+        }
+        self.changed();
+        Some(topped)
     }
 
     pub fn remove(&mut self, index: usize) {
@@ -71,7 +98,9 @@ impl History {
     }
 
     fn to_json(&self) -> Vec<u8> {
-        let rows: Vec<_> = self.items.iter().map(|c| serde_json::json!({"pinned": c.pinned,"text": c.text, "at": c.at})).collect();
+        let rows: Vec<_> = self.items.iter().map(|c| serde_json::json!({
+            "pinned": c.pinned, "text": c.text, "at": c.at, "top_order": c.top_order,
+        })).collect();
         serde_json::to_vec(&rows).unwrap_or_default()
     }
 
@@ -81,6 +110,7 @@ impl History {
             text: row.get("text")?.as_str()?.to_string(),
             at: row.get("at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             pinned: row.get("pinned").and_then(|v| v.as_bool()).unwrap_or(true),
+            top_order: row.get("top_order").and_then(|v| v.as_u64()),
         })).filter(|c| !c.text.is_empty()).take(MAX_PINNED + MAX_RECENT).collect();
         Self { items, ..Self::default() }
     }
@@ -341,9 +371,13 @@ mod tests {
         assert_eq!(h.items.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(h.items[0].at, "09:03");
         h.items[1].pinned = true; // b
+        assert_eq!(h.toggle_top("a"), Some(true));
+        assert_eq!(h.toggle_top("b"), Some(true));
         for i in 0..(MAX_RECENT + 5) { h.push(&format!("n{i}"), "10:00"); }
         assert_eq!(h.items.iter().filter(|c| !c.pinned).count(), MAX_RECENT);
-        assert!(h.items.iter().any(|c| c.text == "b" && c.pinned), "固定的不会被挤掉");
+        assert_eq!(h.toggle_top("a"), None, "仅置顶的仍受最近历史上限约束");
+        let first = &h.display_items()[0];
+        assert!(first.text == "b" && first.pinned && first.top_order.is_some(), "固定的不会被挤掉");
         h.clear_recent();
         assert_eq!(h.items.len(), 1);
         assert!(!h.push(&"x".repeat(MAX_CHARS + 1), "10:00"), "超长内容不记录");
@@ -355,16 +389,46 @@ mod tests {
         std::fs::write(&path, br#"[{"text":"old","at":"08:00"}]"#).unwrap();
         let mut history = History::load_from(path.clone());
         assert!(history.items[0].pinned);
-        history.push("保留", "09:00");
+        assert_eq!(history.items[0].top_order, None, "旧固定记录升级后默认不置顶");
+        history.push("临时置顶", "09:00");
         history.push("删除", "09:01");
+        assert_eq!(history.toggle_top("old"), Some(true));
+        assert_eq!(history.toggle_top("临时置顶"), Some(true));
         history.remove(0);
         let mut reopened = History::load_from(path.clone());
         assert_eq!(reopened.items, history.items);
+        assert_eq!(reopened.display_items()[0].text, "临时置顶");
+        assert_eq!(reopened.display_items()[1].text, "old");
         reopened.clear_recent();
         let final_history = History::load_from(path.clone());
         assert_eq!(final_history.items.len(), 1);
         assert_eq!(final_history.items[0].text, "old");
+        assert!(final_history.items[0].top_order.is_some());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn clipboard_top_uses_record_identity_and_preserves_copy_order() {
+        let mut history = History::default();
+        for text in ["a", "b", "c"] {
+            history.push(text, "09:00");
+        }
+        let selected = history.display_items()[1].text.clone();
+        history.push("d", "09:00");
+        assert_eq!(history.toggle_top(&selected), Some(true));
+        assert_eq!(history.toggle_top("a"), Some(true));
+        let visible = |history: &History| {
+            history.display_items().into_iter().map(|clip| clip.text).collect::<Vec<_>>()
+        };
+        assert_eq!(visible(&history), ["a", "b", "d", "c"]);
+        assert!(history.push("b", "09:01"));
+        assert_eq!(history.items[0].text, "b");
+        assert_eq!(history.items[0].at, "09:01");
+        assert_eq!(visible(&history), ["a", "b", "d", "c"]);
+        assert_eq!(history.toggle_top("a"), Some(false));
+        assert_eq!(visible(&history), ["b", "d", "c", "a"]);
+        assert_eq!(history.toggle_top("b"), Some(false));
+        assert_eq!(visible(&history), ["b", "d", "c", "a"]);
     }
 
     #[test]
