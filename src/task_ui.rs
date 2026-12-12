@@ -2,8 +2,11 @@
 //!
 //! 数据全部来自本机已经落盘的会话记录（`task_scan` 只读文件、不联网），
 //! 进度只在能真实算出来时才画：DeepSeek 的待办、Codex 的 `update_plan`、
-//! Claude 的 `TodoWrite` 都算「客户端自己报上来的计划」，拿不到就画一段转圈的弧，
-//! 不假装知道百分比——「不知道」比「编一个」有用。
+//! Claude 的 `TodoWrite` 都算「客户端自己报上来的计划」，Pacer / 岛仔这类上报工具则
+//! 只给一个百分比；拿不到就画一段转圈的弧，不假装知道百分比——「不知道」比「编一个」有用。
+//!
+//! 列表比一屏长时用滚轮往下看（`App::task_scroll`），悬停一行约 0.4 秒就地换成这一条的
+//! 详情；标题一律走 `crate::task_meta::display_title`，隐私规则只有那一处。
 use crate::app::*;
 use crate::paint::{self, Card, H};
 use crate::task_scan::{Source, Stage, TaskItem};
@@ -24,6 +27,11 @@ const ROW_H: f32 = 42.0;
 const ROWS: usize = 4;
 /// 子任务行往右缩进多少：一眼看出它是被上面那行带出来的。
 const CHILD_INDENT: f32 = 12.0;
+/// 悬停多久才把列表换成详情：太短一阵风就把列表掀走，太长又等不到。
+const HOVER_DETAIL_S: f64 = 0.4;
+/// 一个会话多久没动静就不再报速度（毫秒）。每个会话自己过期，
+/// 停下来的那一条不该继续撑着「合计速度」。
+const SPEED_STALE_MS: i64 = 15_000;
 
 
 /// 收起态岛上那个小角标：挑「最该显示」的一个任务——等你确认的优先，其次最近有动静的。
@@ -71,10 +79,13 @@ impl App {
         self.task.tick(std::time::Instant::now(), cfg);
     }
 
-    pub(crate) fn page_task(&mut self, c: &Card, _env: &Env, cmds: &mut Vec<Cmd>) {
+    pub(crate) fn page_task(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         let now = now_ms();
         let items: Vec<TaskItem> = self.task.items().to_vec();
         if items.is_empty() {
+            self.task_hover = None;
+            self.task_scroll = 0;
+            self.task_order.clear();
             c.text(34.0, 70.0, "没有正在跑的任务", 13.0, W::Bold, theme::WHITE, H::Left);
             let hint = c.fit(
                 "Codex CLI、Claude Code 或 DeepSeek Harness 跑起来以后，这里会显示它们在做什么",
@@ -87,13 +98,41 @@ impl App {
             c.ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             return;
         }
+        if !c.live {
+            // 岛没展开（或是翻页时留下的残影）：不接管悬停，免得回来时详情还挂着。
+            self.task_hover = None;
+        }
         // 汇总按整份列表算：折叠起来的、被 4 行截掉的会话同样在跑，数字不能少算。
         let alive = items.iter().filter(|task| task.stage.alive()).count();
         let waiting = items.iter().filter(|task| task.stage.needs_user()).count();
-        let rows = display_rows(&items, |id| self.task_fold_open(id));
-        for (index, row) in rows.iter().take(ROWS).enumerate() {
+        let mut rows = display_rows(&items, |id| self.task_fold_open(id));
+        // 行序：有人盯着列表时按上一帧的位置画，没人看着的时候照扫描器给的新顺序走。
+        self.place_rows(&mut rows);
+        self.task_scroll = self.task_scroll.min(rows.len().saturating_sub(ROWS));
+        let first = self.task_scroll;
+        // 悬停够久了就把列表换成这一条的详情：还在同一个岛里，不弹第二个窗。
+        let detail = hover_ready(self.task_hover.as_ref(), self.t).map(str::to_string);
+        if let Some(id) = detail {
+            let index = rows
+                .iter()
+                .position(|row| row.task.id == id)
+                .filter(|index| *index >= first && *index - first < ROWS);
+            if let Some(index) = index {
+                let row = rows[index];
+                if c.live && pointer_in(c, env, row_hover_rect(index - first, row.depth).expand(8.0)) {
+                    let children = child_stats(&items, &row.task.id);
+                    self.task_detail(c, row.task, children, now, cmds);
+                    return;
+                }
+            }
+            // 指针走了、或者那一行已经不在屏幕上：回列表，滚动位置保持原样。
+            self.task_hover = None;
+        }
+        let mut hovered: Option<String> = None;
+        let mut fold_hover = false;
+        for (slot, row) in rows.iter().skip(first).take(ROWS).enumerate() {
             let task = row.task;
-            let y = ROW_TOP + index as f32 * ROW_H;
+            let y = ROW_TOP + slot as f32 * ROW_H;
             let indent = row.depth as f32 * CHILD_INDENT;
             let accent = if task.stage.needs_user() {
                 AMBER
@@ -103,12 +142,12 @@ impl App {
                 theme::WHITE
             };
             // 左边给翻页箭头留一条空档：它画在页高正中，正好压在行首。
-            let row_x = 40.0 + indent;
-            let row_w = PW - 52.0 - indent;
-            let hit = c.hit(row_x, y - 6.0, row_w, ROW_H - 4.0, ("task-row", task.id.as_str()));
+            let rect = row_hover_rect(slot, row.depth);
+            let hit = c.hit(rect.min.x, rect.min.y, rect.width(), rect.height(), ("task-row", task.id.as_str()));
             let (hover, _) = c.hover_t(&hit);
             if hover > 0.01 {
-                c.fill(row_x, y - 6.0, row_w, ROW_H - 4.0, 8.0, Color32::from_white_alpha((hover * 10.0) as u8));
+                c.fill(rect.min.x, rect.min.y, rect.width(), rect.height(), 8.0, Color32::from_white_alpha((hover * 10.0) as u8));
+                hovered = Some(task.id.clone());
             }
             // 子行图标小一号：缩进 + 小图标两层都在说「这行属于上面那行」。
             let logo = if row.depth > 0 { 13.0 } else { 16.0 };
@@ -121,16 +160,15 @@ impl App {
                 .as_ref()
                 .map_or(0.0, |(label, _)| ARROW_W + c.text_w(label, 9.0, W::Regular) + 10.0);
             let text_w = (PW - 64.0 - text_x - 12.0 - fold_w).max(80.0);
-            let title = c.fit(&task.title, 12.0, W::Semibold, text_w);
+            // 标题一律走统一脱敏：开了「隐藏任务标题」就换成同客户端序号，正常模式也不
+            // 让标题退回目录名时把项目名漏出来。
+            let title = crate::task_meta::display_title(task, self.settings.task_hide_title, self.settings.task_hide_project);
+            let title = c.fit(&title, 12.0, W::Semibold, text_w);
             c.text(text_x, y + 10.0, &title, 12.0, W::Semibold, accent, H::Left);
-            // 标题已经退回到项目名时，副标题里就别再重复一遍。
-            let hide_project = self.settings.task_hide_project || task.project == task.title;
+            // 隐藏项目名时副标题里也别再重复一遍。
+            let hide_project = self.settings.task_hide_project;
             // 父行显示自己 + 名下子 agent 的合计：只看父进程自己的数字会以为它已经停了。
-            let rate = if row.depth == 0 {
-                crate::task_scan::rate_with_children(&items, &task.id)
-            } else {
-                task.rate
-            };
+            let rate = row_rate(&items, task, row.depth, now);
             let sub = fitted_subtitle(c, task, rate, now, hide_project, text_w);
             c.text(text_x, y + 25.0, &sub, 10.0, W::Regular, theme::GRAY, H::Left);
             ring(c, task, PW - 64.0, y + 11.0, self.t as f32);
@@ -143,6 +181,7 @@ impl App {
                 let (th, _) = c.hover_t(&toggle);
                 if th > 0.01 {
                     c.fill(fx - 5.0, y + 13.0, ARROW_W + w + 10.0, 17.0, 6.0, Color32::from_white_alpha((th * 14.0) as u8));
+                    fold_hover = true;
                 }
                 let color = if th > 0.01 { theme::WHITE } else { theme::DIM };
                 // 文字基线在 y+25，箭头按小字的中线对齐。
@@ -157,26 +196,132 @@ impl App {
                 let tip = format!(
                     "{}｜{}｜点击回到{}",
                     task.source.label(),
-                    subtitle(task, rate, now, self.settings.task_hide_project),
+                    subtitle(task, rate, now, hide_project),
                     task.source.label()
                 );
                 if hit.clone().on_hover_text(tip).clicked() {
-                    cmds.push(Cmd::OpenTask(task.source, task.log.clone()));
+                    cmds.push(Cmd::OpenTask(crate::task_meta::TaskTarget::from(task)));
                 }
             }
         }
-        let summary = if waiting > 0 {
+        // 指针压在折叠标记上时不算「在看这一行」：否则 400 ms 后详情会盖掉折叠按钮，
+        // 再点下去就成了跳转——折叠按钮不该触发跳转。
+        if fold_hover {
+            hovered = None;
+        }
+        let mut summary = if waiting > 0 {
             format!("{alive} 个在跑 · {waiting} 个等你")
         } else if alive > 0 {
             format!("{alive} 个在跑")
         } else {
             format!("{} 个已结束", items.len())
         };
+        // 合计百分比和收起环用的是同一个数（`mixed_progress`），只是这里多说一句覆盖率：
+        // 不然 54% 看着像全岛都算进去了。
+        if let Some((value, with, total)) = mixed_progress(&items) {
+            if with < total {
+                summary.push_str(&format!(" · 合计 {}（{with}/{total} 有进度）", percent_text(value)));
+            } else {
+                summary.push_str(&format!(" · 合计 {}", percent_text(value)));
+            }
+        }
+        let summary = c.fit(&summary, 10.0, W::Regular, PW - 108.0);
         c.text(15.0, TASK_H - 16.0, &summary, 10.0, W::Regular, theme::DIM, H::Left);
+        // 列表比一屏长时在右下角标出正在看的是哪一段（滚轮由外壳按 `task_scroll_max` 推进）。
+        if rows.len() > ROWS {
+            let range = format!("{}-{}/{}", first + 1, (first + ROWS).min(rows.len()), rows.len());
+            c.text(PW - 12.0, TASK_H - 16.0, &range, 10.0, W::Regular, theme::DIM, H::Right);
+        }
+        if c.live {
+            // 同一个 id 接着算悬停时长；换了行或指针走开就重新计时。
+            self.task_hover = hover_step(self.task_hover.take(), hovered.as_deref(), self.t);
+            // 鼠标不动时 egui 不会自己重绘：到点之前先排一帧，否则 400 ms 的详情永远等不到。
+            if self.task_hover.as_ref().is_some_and(|(_, since)| self.t - *since < HOVER_DETAIL_S) {
+                c.ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+            }
+        }
         // 有任务在跑/在等你时，让转圈的弧和用时继续走。
         if alive + waiting > 0 {
             c.ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
+    }
+
+    /// 行序：没人盯着列表时照扫描器的顺序（「等你处理」自然在最前）；有人悬停/按住某一行
+    /// 时沿用上一帧的位置——后台每两秒刷一次，刷一次就把行换走，会让人点到另一条会话上去。
+    fn place_rows(&mut self, rows: &mut Vec<TaskRow<'_>>) {
+        if self.task_hover.is_none() {
+            self.task_order = rows.iter().map(|row| row.task.id.clone()).collect();
+            return;
+        }
+        // 顶层行按它在上一帧的顺序排；子行永远跟着父行走，新出现的行只能排在后面。
+        let mut keys: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
+        let mut group = usize::MAX;
+        for (index, row) in rows.iter().enumerate() {
+            if row.depth == 0 {
+                group = self.task_order.iter().position(|kept| *kept == row.task.id).unwrap_or(usize::MAX);
+            }
+            keys.push((group, index));
+        }
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by_key(|index| keys[*index]);
+        let frozen: Vec<TaskRow<'_>> = order.iter().map(|index| rows[*index]).collect();
+        *rows = frozen;
+        self.task_order = rows.iter().map(|row| row.task.id.clone()).collect();
+    }
+
+    /// 悬停详情：同一个岛里把「这一条到底在干什么」摊开——进度从哪来、多久没更新、
+    /// 宿主是谁、当前阶段、名下子任务、近段速度。脱敏规则和列表共用一套。
+    fn task_detail(&mut self, c: &Card, task: &TaskItem, children: (usize, usize), now: i64, cmds: &mut Vec<Cmd>) {
+        let area = task_list_area();
+        c.fill(area.min.x, area.min.y, area.width(), area.height(), 10.0, Color32::from_white_alpha(6));
+        let accent = if task.stage.needs_user() {
+            AMBER
+        } else if task.stage == Stage::Failed {
+            FAIL
+        } else {
+            theme::WHITE
+        };
+        let text_x = 28.0;
+        let text_w = PW - 58.0;
+        let title = crate::task_meta::display_title(task, self.settings.task_hide_title, self.settings.task_hide_project);
+        let title = c.fit(&title, 12.5, W::Semibold, text_w);
+        c.text(text_x, 48.0, &title, 12.5, W::Semibold, accent, H::Left);
+        let mut y = 68.0;
+        let lines = detail_lines(task, children, now, self.settings.task_hide_project);
+        for (index, line) in lines.iter().enumerate() {
+            let color = if index == 0 { theme::WHITE } else { theme::GRAY };
+            let fitted = c.fit(line, 10.5, W::Regular, text_w);
+            c.text(text_x, y, &fitted, 10.5, W::Regular, color, H::Left);
+            y += 16.0;
+        }
+        ring(c, task, PW - 32.0, 54.0, self.t as f32);
+        let hint = c.fit(&format!("点击回到{} · 移开回列表", task.source.label()), 9.5, W::Regular, text_w);
+        c.text(text_x, TASK_H - 32.0, &hint, 9.5, W::Regular, theme::DIM, H::Left);
+        let hit = c.hit(area.min.x, area.min.y, area.width(), area.height(), "task-detail");
+        if hit.on_hover_text(hint.as_str()).clicked() {
+            cmds.push(Cmd::OpenTask(crate::task_meta::TaskTarget::from(task)));
+        }
+    }
+
+    /// 列表还要滚多少才看得到底：外壳的滚轮/翻页拿它当上限。
+    /// `task_ui` 只决定「从第几条开始画」，滚动量本身由外壳推进 `task_scroll`。
+    pub(crate) fn task_scroll_max(&self) -> usize {
+        let items = self.task.items();
+        if items.is_empty() {
+            return 0;
+        }
+        display_rows(items, |id| self.task_fold_open(id)).len().saturating_sub(ROWS)
+    }
+
+    /// 把列表滚 `steps` 行（正数往下）：到边界就停住，不绕回第一行。
+    pub(crate) fn task_scroll_by(&mut self, steps: i32) {
+        let max = self.task_scroll_max();
+        let next = if steps >= 0 {
+            self.task_scroll.saturating_add(steps as usize)
+        } else {
+            self.task_scroll.saturating_sub(steps.unsigned_abs() as usize)
+        };
+        self.task_scroll = next.min(max);
     }
 
     pub(crate) fn task_settings(&mut self, ui: &mut egui::Ui) {
@@ -187,7 +332,7 @@ impl App {
         settings_card(ui, |ui| {
             setting_row(ui, "DeepSeek Harness", "读取本机会话缓存，不联网", &mut self.settings.task_sources[0]);
             ui.separator();
-            setting_row(ui, "Codex CLI", "读取 ~/.codex 下的会话记录", &mut self.settings.task_sources[1]);
+            setting_row(ui, "Codex CLI", "含桌面客户端，优先使用 CODEX_HOME", &mut self.settings.task_sources[1]);
             ui.separator();
             setting_row(ui, "Claude Code", "读取 ~/.claude 下的会话记录", &mut self.settings.task_sources[2]);
         });
@@ -205,8 +350,6 @@ impl App {
                     .color(Color32::from_gray(150)),
             );
             ui.separator();
-            setting_row(ui, "隐藏项目名", "共享屏幕时不显示工作目录名", &mut self.settings.task_hide_project);
-            ui.separator();
             setting_row(
                 ui,
                 "收起时显示速度",
@@ -217,7 +360,7 @@ impl App {
             setting_row(
                 ui,
                 "显示进度环",
-                "角标里的环画所有报了待办的会话合起来的总进度；没报待办就不画",
+                "角标里的环画所有报了进度的顶层会话合起来的合计进度；没报进度就不画",
                 &mut self.settings.task_island_progress,
             );
             ui.separator();
@@ -226,21 +369,62 @@ impl App {
             });
             settings_hint(ui, "速度与进度环画在药丸的哪一侧；换边后药丸会自己重新腾位置。");
         });
+        settings_label(ui, "隐私");
+        settings_card(ui, |ui| {
+            setting_row(
+                ui,
+                "隐藏任务标题",
+                "共享屏幕时用「同客户端序号 + 阶段」代替任务标题",
+                &mut self.settings.task_hide_title,
+            );
+            ui.separator();
+            setting_row(ui, "隐藏项目名", "共享屏幕时不显示工作目录名", &mut self.settings.task_hide_project);
+            ui.separator();
+            ui.label(
+                egui::RichText::new("列表、悬停详情、完成提醒和诊断共用同一套脱敏规则：不写命令全文、完整路径、提示词正文和原始错误。")
+                    .size(11.5)
+                    .color(Color32::from_gray(150)),
+            );
+        });
+        settings_label(ui, "提醒");
+        settings_card(ui, |ui| {
+            setting_row(
+                ui,
+                "任务完成提醒",
+                "会话跑完时在岛上提示一次；同类短时间内会合并成一条",
+                &mut self.settings.task_notify_done,
+            );
+            ui.separator();
+            setting_row(
+                ui,
+                "等你处理提醒",
+                "会话在等你回复或确认时提示一次，解除后自动撤掉",
+                &mut self.settings.task_notify_wait,
+            );
+            ui.separator();
+            ui.label(
+                egui::RichText::new("关掉上面两个角标不影响这两条提醒：只要有提醒要发，后台仍会读取会话记录。")
+                    .size(11.5)
+                    .color(Color32::from_gray(150)),
+            );
+        });
         settings_label(ui, "说明");
         settings_card(ui, |ui| {
             ui.label(
                 egui::RichText::new(
                     "岛仔只读本机已经写好的会话记录，不联网、不上传。\
-                     进度来自客户端自己报的待办清单：DeepSeek Harness 的待办、\
-                     Codex 的 update_plan、Claude Code 的 TodoWrite；\
-                     客户端没报计划就不画环，不猜百分比。\
+                     进度来自客户端自己报的待办清单，或 Pacer / 岛仔这类上报工具：\
+                     客户端没报就不画环，不猜百分比。\
                      需要你回复或确认的会话标成琥珀色。\
-                     父会话展开后能看到它名下的子 agent，子任务也占行数。",
+                     父会话展开后能看到它名下的子 agent，子任务也占行数。\
+                     列表比一屏长时用滚轮往下看，悬停一行约 0.4 秒会展开这一条的详情。",
                 )
                 .size(11.5)
                 .color(Color32::from_gray(155)),
             );
         });
+        // 进度接入（沿用 Pacer / 安装岛仔 / 仅本地记录）由主代理的 `task_progress_settings` 画。
+        self.task_progress_settings(ui);
     }
 
     /// 与 island_badge 同义：下载角标复用同一份总速度/总进度。
@@ -268,19 +452,18 @@ impl App {
         badge_for(rate, progress)
     }
 
-    /// 环画的那个数：**所有报了待办的会话合起来的总进度**，不是一个会话一份。
-    /// 条数拿得到就按条数加权（见 `progress_share`），所以清单长的会话不会被
-    /// 一个只有三条待办的会话平分掉；没报过待办的会话根本不进这个环。
+    /// 环画的那个数：**所有报了进度的顶层会话合起来的总进度**，不是一个会话一份。
+    /// 纯清单按待办条数加权（原有的 4/6 口径不变），混了百分比上报时按有值的会话等权
+    /// 平均（68% 和 40% 得 54%）；没报过进度的会话根本不进这个环。
     pub(crate) fn island_progress(&self) -> Option<f32> {
-        let mut done = 0.0f32;
-        let mut total = 0.0f32;
-        for item in self.task.items() {
-            if let Some((part_done, part_total)) = progress_share(item) {
-                done += part_done;
-                total += part_total;
-            }
-        }
-        (total > 0.0).then(|| (done / total).clamp(0.0, 1.0))
+        mixed_progress(self.task.items()).map(|(value, _, _)| value)
+    }
+
+    /// 环里有几条是真有进度的：「2/3 有进度」靠它说清楚 54% 是怎么来的。
+    /// 全都报了进度就没什么可说的，给 `None`。
+    pub(crate) fn island_progress_coverage(&self) -> Option<(usize, usize)> {
+        let (_, with, total) = mixed_progress(self.task.items())?;
+        (with < total).then_some((with, total))
     }
 
     /// 角标用的总速度：优先用平滑之后的值，还没有平滑值时退回本次扫描的合计。
@@ -307,7 +490,12 @@ impl App {
         if !self.settings.visible_pages[TASK_PAGE] {
             return;
         }
-        if !(self.settings.task_island_speed || self.settings.task_island_progress) {
+        // 角标（速度/进度环）和任务提醒是两拨消费者：两个角标关了不等于不用提醒，
+        // 只要还有一拨要数据就继续读盘。
+        if !task_needs_background_scan(
+            self.settings.task_island_speed || self.settings.task_island_progress,
+            self.settings.task_notify_done || self.settings.task_notify_wait,
+        ) {
             return;
         }
         let watching =
@@ -325,15 +513,72 @@ impl App {
     }
 }
 
-/// 把一个会话折成「进度的一份」：拿得到待办条数就按条数算（`(已完成条数, 总条数)`），
-/// 只有百分比时按一份算——这样老数据（还没带条数的）也照样能合成总进度，不至于被丢掉。
-/// 收场的会话不算（`live_progress` 的门槛），留着上一次的 10% 会拖累整岛的环。
-fn progress_share(task: &TaskItem) -> Option<(f32, f32)> {
+/// 一个会话在总进度里占的那「一份」：拿得到待办条数就按条数算，
+/// 只报了一个百分比（Pacer / 岛仔这类上报工具）就算一份。收场的会话不算
+/// （`live_progress` 的门槛）——挂着上一次的 10% 只会拖累整岛的环。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TaskShare {
+    /// 待办清单：`(已完成条数, 总条数)`。
+    Items(u32, u32),
+    /// 只报了百分比。
+    Percent(f32),
+}
+
+impl TaskShare {
+    fn value(self) -> f32 {
+        match self {
+            TaskShare::Items(done, total) => (done as f32 / total as f32).clamp(0.0, 1.0),
+            TaskShare::Percent(percent) => percent.clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// 顶层会话才参与合计：子会话报的是父会话里的一段，两边都算会把同一份工作数两遍。
+fn top_level_items<'a>(items: &'a [TaskItem]) -> impl Iterator<Item = &'a TaskItem> + 'a {
+    items.iter().filter(|item| {
+        item.parent
+            .as_deref()
+            .is_none_or(|parent| !items.iter().any(|other| other.source == item.source && bare_id(&other.id) == parent))
+    })
+}
+
+fn task_share(task: &TaskItem) -> Option<TaskShare> {
     let progress = live_progress(task)?;
     match task.progress_items {
-        Some((done, total)) if total > 0 => Some((done as f32, total as f32)),
-        _ => Some((progress, 1.0)),
+        Some((done, total)) if total > 0 => Some(TaskShare::Items(done, total)),
+        _ => Some(TaskShare::Percent(progress)),
     }
+}
+
+/// 整岛的总进度：`(百分比, 有进度的条数, 顶层条数)`。
+///
+/// * 全是清单：按待办条数加权（4/6 的老口径，清单长的不该被短的平分）；
+/// * 混了百分比上报：有值的一条一票、等权平均（68% 与 40% 得 54%）。
+///
+/// 覆盖率单独返回，好让界面说清「2/3 有进度」：把 54% 当成全岛的完成度会骗人。
+fn mixed_progress(items: &[TaskItem]) -> Option<(f32, usize, usize)> {
+    let top: Vec<&TaskItem> = top_level_items(items).filter(|t| t.stage.alive() || t.stage.needs_user()).collect();
+    let shares: Vec<TaskShare> = top.iter().filter_map(|item| task_share(item)).collect();
+    if shares.is_empty() {
+        return None;
+    }
+    let all_items = shares.iter().all(|share| matches!(share, TaskShare::Items(..)));
+    let value = if all_items {
+        let (mut done, mut total) = (0.0f32, 0.0f32);
+        for share in &shares {
+            if let TaskShare::Items(part_done, part_total) = share {
+                done += *part_done as f32;
+                total += *part_total as f32;
+            }
+        }
+        if total <= 0.0 {
+            return None;
+        }
+        done / total
+    } else {
+        shares.iter().map(|share| share.value()).sum::<f32>() / shares.len() as f32
+    };
+    Some((value.clamp(0.0, 1.0), shares.len(), top.len()))
 }
 
 /// 把算好的速度（`< 1.0` 当作没有）和总进度翻成角标：两样都没有时给 `None`。
@@ -374,6 +619,7 @@ fn pick_island_task(items: &[TaskItem]) -> Option<&TaskItem> {
 }
 
 /// 展开页要画的一行：父行（可能带若干子行）或缩进后的子行。
+#[derive(Clone, Copy)]
 struct TaskRow<'a> {
     task: &'a TaskItem,
     /// 0 = 顶层，1 = 子任务（缩进 + 小一号图标）。
@@ -392,7 +638,7 @@ fn bare_id(id: &str) -> &str {
 /// 这一条是不是 `parent` 名下的子会话。
 fn is_child_of(child: &TaskItem, parent: &TaskItem) -> bool {
     let bare = bare_id(&parent.id);
-    child.parent.as_deref() == Some(bare)
+    child.source == parent.source && child.parent.as_deref() == Some(bare)
 }
 
 /// 把任务列表和折叠状态摊成「按顺序要画的若干行」：
@@ -404,7 +650,7 @@ fn display_rows<'a>(items: &'a [TaskItem], is_open: impl Fn(&str) -> bool) -> Ve
         let orphan = item
             .parent
             .as_deref()
-            .is_some_and(|parent| items.iter().any(|other| bare_id(&other.id) == parent));
+            .is_some_and(|parent| items.iter().any(|other| other.source == item.source && bare_id(&other.id) == parent));
         if orphan {
             continue;
         }
@@ -497,7 +743,7 @@ fn ago_text(ms: i64) -> String {
 /// `rate` 由调用方给：父行传「自己 + 子 agent」的合计，子行传它自己的。
 fn subtitle(task: &TaskItem, rate: f32, now: i64, hide_project: bool) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(6);
-    parts.push(task.stage.label().to_string());
+    parts.push(stage_text(task).to_string());
     // 8.5 点的圆环看不清百分比，有真实进度时顺手写在阶段后面。
     if let Some(progress) = live_progress(task) {
         parts.push(percent_text(progress));
@@ -537,12 +783,180 @@ fn percent_text(progress: f32) -> String {
 
 /// 只有还在跑/还在等你的时候才拿计划进度来说事：已经结束的会话留着上一次的 10%，
 /// 说「已完成 · 10%」只会让人觉得没做完。
+fn stage_text(task: &TaskItem) -> &'static str {
+    if task.stage.alive() && task.progress == Some(1.0) { "收尾中" } else { task.stage.label() }
+}
+
 fn live_progress(task: &TaskItem) -> Option<f32> {
     if task.stage.alive() || task.stage.needs_user() {
         task.progress
     } else {
         None
     }
+}
+
+/// 一条会话「现在」的速度：收场了、或者很久没动静的那一行不再报速度。
+/// 每个会话自己过期——一个停下来的会话不该继续撑着合计速度。
+fn live_rate(task: &TaskItem, now: i64) -> f32 {
+    if !task.stage.alive() || now.saturating_sub(task.updated_ms) > SPEED_STALE_MS {
+        return 0.0;
+    }
+    task.rate
+}
+
+/// 这一行要显示的速度：父行是「自己 + 名下子 agent」的合计（折叠只是不画子行，
+/// 不是子任务不跑了，所以展开与否数字必须一样），子行只报自己的。
+fn row_rate(items: &[TaskItem], task: &TaskItem, depth: u8, now: i64) -> f32 {
+    if depth > 0 {
+        return live_rate(task, now);
+    }
+    if now.saturating_sub(task.updated_ms) > SPEED_STALE_MS {
+        return 0.0;
+    }
+    crate::task_scan::rate_with_children(items, &task.id)
+}
+
+/// 一条会话名下有几个子任务：`(总数, 还在跑的)`。
+fn child_stats(items: &[TaskItem], parent_id: &str) -> (usize, usize) {
+    let bare = bare_id(parent_id);
+    let mut total = 0;
+    let mut alive = 0;
+    for item in items {
+        if item.parent.as_deref() == Some(bare) && parent_id.split_once(':').is_none_or(|(source,_)| source == item.source.key()) {
+            total += 1;
+            if item.stage.alive() {
+                alive += 1;
+            }
+        }
+    }
+    (total, alive)
+}
+
+/// 悬停计时：同一个 id 接着算，换了行或指针走开就重新开始。
+fn hover_step(prev: Option<(String, f64)>, id: Option<&str>, now: f64) -> Option<(String, f64)> {
+    let id = id?;
+    match prev {
+        Some((kept, since)) if kept == id => Some((kept, since)),
+        _ => Some((id.to_owned(), now)),
+    }
+}
+
+/// 悬停够久了没有：够久才把列表换成详情，鼠标划过去就掀翻列表太粗暴。
+fn hover_ready(hover: Option<&(String, f64)>, now: f64) -> Option<&str> {
+    let (id, since) = hover?;
+    (now >= since + HOVER_DETAIL_S).then_some(id.as_str())
+}
+
+/// 任务页正文（列表与详情）占的那块：悬停判定和外壳的滚轮热区共用它。
+pub(crate) fn task_list_area() -> egui::Rect {
+    egui::Rect::from_min_max(egui::Pos2::new(15.0, 30.0), egui::Pos2::new(PW - 8.0, TASK_H - 26.0))
+}
+
+/// 一行的热区（卡片局部坐标）：点击命中与「悬停是不是还停在这一行」共用同一块。
+fn row_hover_rect(slot: usize, depth: u8) -> egui::Rect {
+    let indent = depth as f32 * CHILD_INDENT;
+    egui::Rect::from_min_size(
+        egui::Pos2::new(40.0 + indent, ROW_TOP + slot as f32 * ROW_H - 6.0),
+        egui::vec2(PW - 52.0 - indent, ROW_H - 4.0),
+    )
+}
+
+/// 指针在不在卡片局部坐标的这块矩形里（还要落在岛当前的可视范围内）。
+fn pointer_in(c: &Card, env: &Env, rect: egui::Rect) -> bool {
+    let Some(pointer) = c.ui.ctx().pointer_hover_pos().or(env.cursor) else {
+        return false;
+    };
+    c.painter.clip_rect().contains(pointer) && rect.contains(c.to_local(pointer))
+}
+
+/// 缓存命中比例：只有「缓存输入」和「输入总量」都拿得到时才算得出来。
+/// 缺一半就不写——用半个样本算出来的比例会骗人（数值 0 也要照写，0% 是有效结果）。
+fn cache_ratio(meta: &crate::task_meta::TaskMeta) -> Option<f32> {
+    let cached = meta.cached_input?;
+    let input = meta.input_tokens?;
+    (input > 0 && cached <= input).then(|| cached as f32 / input as f32)
+}
+
+/// 「128k」这种给人看的大数：上下文窗口、样本数都只有一两个字符的位置。
+fn count_text(count: u64) -> String {
+    if count >= 1_000_000 {
+        format!("{:.1}m", count as f64 / 1_000_000.0)
+    } else if count >= 1_000 {
+        format!("{:.0}k", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
+/// 「Pacer 估计 68% · 12 秒前更新」：进度数字必须带来源和更新时间，
+/// 否则用户会以为它在自己涨——其实上一次上报可能已经过去很久了。
+fn progress_line(task: &TaskItem, now: i64) -> String {
+    let Some(progress) = live_progress(task) else {
+        return "还没有可信进度".to_string();
+    };
+    let who = if task.meta.progress_source.is_empty() {
+        "AI"
+    } else {
+        task.meta.progress_source.as_str()
+    };
+    let when = if task.meta.progress_at_ms > 0 {
+        let age = now.saturating_sub(task.meta.progress_at_ms);
+        if age < 2_000 {
+            "刚刚更新".to_string()
+        } else {
+            format!("{}前更新", age_text(age))
+        }
+    } else {
+        "更新时间未知".to_string()
+    };
+    format!("{who} 估计 {} · {when}", percent_text(progress))
+}
+
+/// 悬停详情里除标题外的几行字：进度来源与更新时间、宿主与阶段、
+/// 子任务与近段速度、可算的计量。隐私规则和列表一致：隐藏项目名时这里也不写。
+fn detail_lines(task: &TaskItem, children: (usize, usize), now: i64, hide_project: bool) -> Vec<String> {
+    let mut lines = Vec::with_capacity(3);
+    lines.push(progress_line(task, now));
+    let mut host = vec![task.source.label().to_string()];
+    if !task.meta.originator.is_empty() {
+        host.push(task.meta.originator.clone());
+    }
+    host.push(stage_text(task).to_string());
+    if !task.meta.action.is_empty() {
+        host.push(task.meta.action.clone());
+    }
+    lines.push(host.join(" · "));
+    let mut more: Vec<String> = Vec::with_capacity(4);
+    if children.0 > 0 {
+        more.push(if children.1 > 0 {
+            format!("{} 个子任务（{} 个在跑）", children.0, children.1)
+        } else {
+            format!("{} 个子任务", children.0)
+        });
+    }
+    let rate = live_rate(task, now);
+    if rate >= 1.0 {
+        more.push(speed_text(rate));
+    }
+    if !hide_project && !task.project.is_empty() {
+        more.push(format!("项目 {}", task.project));
+    }
+    if let Some(ratio) = cache_ratio(&task.meta) {
+        more.push(format!("缓存 {}", percent_text(ratio)));
+    }
+    if let Some(window) = task.meta.context_window {
+        more.push(format!("上下文窗口 {}", count_text(window)));
+    }
+    if !more.is_empty() {
+        lines.push(more.join(" · "));
+    }
+    lines
+}
+
+/// 后台还要不要读盘：角标（速度/进度环）和任务提醒是两拨消费者，
+/// 「角标关了」不等于「不用提醒了」。
+fn task_needs_background_scan(badge: bool, notify: bool) -> bool {
+    badge || notify
 }
 
 /// 「已跑 3 分」；遇到一轮开了好几天、其实还在动的会话，说「N 分钟前更新」更实在。
@@ -583,7 +997,7 @@ fn fitted_subtitle(c: &Card, task: &TaskItem, rate: f32, now: i64, hide_project:
 /// 副标题的各段，去掉末尾的「速度/词元」段（那一段在窄行里最先牺牲）。
 fn subtitle_parts(task: &TaskItem, rate: f32, now: i64, with_project: bool, with_model: bool) -> Vec<String> {
     let mut parts: Vec<String> = Vec::with_capacity(5);
-    parts.push(task.stage.label().to_string());
+    parts.push(stage_text(task).to_string());
     if let Some(progress) = live_progress(task) {
         parts.push(percent_text(progress));
     }
@@ -639,7 +1053,7 @@ fn ring(c: &Card, task: &TaskItem, cx: f32, cy: f32, t: f32) {
 }
 
 /// 来源图标：复用额度页那套 ai-icons，DeepSeek 保留品牌蓝，其余染白。
-fn source_logo(c: &Card, source: Source, x: f32, y: f32, size: f32) {
+pub(crate) fn source_logo(c: &Card, source: Source, x: f32, y: f32, size: f32) {
     let ctx = c.ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let pixels = (size * c.s * ppp).round().max(1.0) as u32;
@@ -699,6 +1113,8 @@ mod tests {
             output_tokens: 0,
             rate: 0.0,
             log: None,
+            // 共享契约：这一轮的上报与计量都挂在 meta 上，测试里给默认值。
+            meta: crate::task_meta::TaskMeta::default(),
         }
     }
 
@@ -983,6 +1399,234 @@ mod tests {
         let rows = display_rows(&items, |_| true);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].depth, 0);
+    }
+
+    /// 混合口径：两条报了百分比、一条还不知道 —— 等权平均 (68+40)/2 = 54%，覆盖 2/3。
+    #[test]
+    fn ai_task_page_completed_rows_do_not_dilute_coverage() {
+        let active = badge_task(Stage::Tool, Some(1.0), 0.0, 1000);
+        assert_eq!(stage_text(&active), "收尾中");
+        let done = badge_task(Stage::Done, None, 0.0, 900);
+        assert_eq!(mixed_progress(&[active, done]), Some((1.0, 1, 1)));
+    }
+
+    #[test]
+    fn ai_task_page_mixed_progress_averages_reported_percentages() {
+        let mut first = badge_task(Stage::Tool, Some(0.68), 10.0, 2_000);
+        first.id = "codex:first".into();
+        first.meta.progress_source = "Pacer".into();
+        first.meta.progress_at_ms = 2_000;
+        let mut second = badge_task(Stage::Tool, Some(0.40), 10.0, 1_500);
+        second.id = "dsh:second".into();
+        second.meta.progress_source = "计划".into();
+        second.meta.progress_at_ms = 1_500;
+        let mut silent = badge_task(Stage::Tool, None, 0.0, 1_000);
+        silent.id = "claude:silent".into();
+
+        let app = app_with(vec![first, second, silent], true, true, "mixed");
+        let progress = app.island_progress().expect("两条报了进度，环要画");
+        assert!((progress - 0.54).abs() < 0.005, "混合总进度要等权平均，实际 {progress}");
+        assert_eq!(app.island_progress_coverage(), Some((2, 3)));
+    }
+
+    #[test]
+    fn ai_task_page_progress_coverage_stays_quiet_when_everyone_reports() {
+        let app = app_with(vec![badge_task(Stage::Tool, Some(0.5), 10.0, 1_000)], true, true, "covered");
+        assert_eq!(app.island_progress_coverage(), None);
+        // 一条都没报：环不画，也就没有覆盖率可说。
+        let app = app_with(vec![badge_task(Stage::Tool, None, 10.0, 1_000)], true, true, "noshare");
+        assert_eq!(app.island_progress(), None);
+        assert_eq!(app.island_progress_coverage(), None);
+    }
+
+    #[test]
+    fn ai_task_page_hover_detail_waits_before_replacing_the_list() {
+        let hover = hover_step(None, Some("dsh:a"), 1.0);
+        assert_eq!(hover, Some(("dsh:a".to_string(), 1.0)));
+        assert_eq!(hover_ready(hover.as_ref(), 1.2), None, "还没到 400 ms 不该掀翻列表");
+        assert_eq!(hover_ready(hover.as_ref(), 1.4), Some("dsh:a"));
+        // 同一个 id 接着算；换一行重新计时；指针走开就散。
+        let same = hover_step(hover, Some("dsh:a"), 5.0);
+        assert_eq!(same, Some(("dsh:a".to_string(), 1.0)));
+        let moved = hover_step(same, Some("dsh:b"), 6.0);
+        assert_eq!(moved, Some(("dsh:b".to_string(), 6.0)));
+        assert_eq!(hover_step(moved, None, 7.0), None);
+    }
+
+    #[test]
+    fn ai_task_page_hover_detail_shows_progress_source() {
+        let mut item = task(Stage::Tool, Some(0.68));
+        item.meta.progress_source = "Pacer".into();
+        item.meta.progress_at_ms = 48_000;
+        item.meta.originator = "orca_desktop".into();
+        item.meta.action = "改 task_ui.rs".into();
+        item.rate = 176.0;
+        item.updated_ms = 59_000;
+        item.meta.cached_input = Some(1_200);
+        item.meta.input_tokens = Some(2_000);
+        item.meta.context_window = Some(128_000);
+
+        let lines = detail_lines(&item, (2, 1), 60_000, false);
+        assert_eq!(lines[0], "Pacer 估计 68% · 12 秒前更新");
+        assert!(lines[1].contains("Codex"), "{lines:?}");
+        assert!(lines[1].contains("orca_desktop"), "{lines:?}");
+        assert!(lines[1].contains("调用工具"), "{lines:?}");
+        let more = lines.last().expect("除标题外至少两行");
+        assert!(more.contains("2 个子任务（1 个在跑）"), "{more}");
+        assert!(more.contains("176 t/s"), "{more}");
+        assert!(more.contains("缓存 60%"), "{more}");
+        assert!(more.contains("上下文窗口 128k"), "{more}");
+    }
+
+    #[test]
+    fn ai_task_page_cache_ratio_needs_both_halves() {
+        let mut item = task(Stage::Tool, Some(0.5));
+        item.meta.cached_input = Some(400);
+        assert_eq!(cache_ratio(&item.meta), None, "只有缓存输入、没有输入总量就不算");
+        item.meta.input_tokens = Some(1_000);
+        assert_eq!(cache_ratio(&item.meta), Some(0.4));
+        // 缓存比输入还多说明样本不完整：不写，宁可留空也不给一个假比例。
+        item.meta.cached_input = Some(2_000);
+        assert_eq!(cache_ratio(&item.meta), None);
+    }
+
+    #[test]
+    fn ai_task_privacy_detail_keeps_the_project_name_out() {
+        let mut item = task(Stage::Tool, Some(0.5));
+        item.project = "超级秘密项目".into();
+        let shown = detail_lines(&item, (0, 0), 1_000, false);
+        assert!(shown.iter().any(|line| line.contains("超级秘密项目")), "{shown:?}");
+        let hidden = detail_lines(&item, (0, 0), 1_000, true);
+        assert!(hidden.iter().all(|line| !line.contains("超级秘密项目")), "{hidden:?}");
+    }
+
+    #[test]
+    fn ai_task_privacy_hiding_the_title_uses_the_redacted_name() {
+        let item = task(Stage::Tool, Some(0.5));
+        let shown = crate::task_meta::display_title(&item, false, false);
+        assert!(shown.contains("写解析器"), "{shown}");
+        let hidden = crate::task_meta::display_title(&item, true, false);
+        assert!(!hidden.contains("写解析器"), "开了隐藏任务标题就不该出现标题：{hidden}");
+    }
+
+    #[test]
+    fn folding_children_does_not_change_the_speed_shown() {
+        let mut parent = badge_task(Stage::Tool, None, 96.0, 1_000);
+        parent.id = "dsh:parent".into();
+        parent.source = Source::Dsh;
+        let mut child = badge_task(Stage::Tool, None, 40.0, 1_000);
+        child.id = "dsh:child".into();
+        child.source = Source::Dsh;
+        child.parent = Some("parent".into());
+        let items = vec![parent, child];
+
+        let closed = display_rows(&items, |_| false);
+        let open = display_rows(&items, |_| true);
+        let folded = row_rate(&items, closed[0].task, closed[0].depth, 1_500);
+        let expanded = row_rate(&items, open[0].task, open[0].depth, 1_500);
+        assert!((folded - 136.0).abs() < 0.01, "父行是父子合计，实际 {folded}");
+        assert!((expanded - folded).abs() < 0.01, "折叠只影响画不画子行，不影响速度");
+        assert!((row_rate(&items, open[1].task, open[1].depth, 1_500) - 40.0).abs() < 0.01, "子行只报自己的");
+    }
+
+    #[test]
+    fn a_quiet_task_stops_reporting_speed() {
+        let mut item = badge_task(Stage::Tool, None, 120.0, 1_000);
+        assert!((live_rate(&item, 5_000) - 120.0).abs() < 0.01);
+        assert_eq!(live_rate(&item, 61_000), 0.0, "一分钟没动静就不该再报速度");
+        item.stage = Stage::Done;
+        assert_eq!(live_rate(&item, 2_000), 0.0, "收场之后本来就不报");
+    }
+
+    #[test]
+    fn ai_task_page_scrolling_reaches_the_last_of_twenty_tasks() {
+        let items: Vec<TaskItem> = (0..20i64)
+            .map(|index| {
+                let mut item = badge_task(Stage::Tool, None, 10.0, 1_000 - index);
+                item.id = format!("dsh:{index:02}");
+                item.source = Source::Dsh;
+                item
+            })
+            .collect();
+        let mut app = app_with(items, true, true, "scroll");
+        assert_eq!(app.task_scroll_max(), 16, "20 条减一屏 4 行");
+        app.task_scroll_by(5);
+        assert_eq!(app.task_scroll, 5);
+        app.task_scroll_by(1_000);
+        assert_eq!(app.task_scroll, 16, "到底就停住，不往空处滚");
+        {
+            let items = app.task.items().to_vec();
+            let rows = display_rows(&items, |_| false);
+            let visible: Vec<&str> = rows
+                .iter()
+                .skip(app.task_scroll)
+                .take(ROWS)
+                .map(|row| row.task.id.as_str())
+                .collect();
+            assert!(visible.contains(&"dsh:19"), "滚到底要能看到第 20 条：{visible:?}");
+        }
+        app.task_scroll_by(-100);
+        assert_eq!(app.task_scroll, 0, "往上滚到头顶就停住");
+    }
+
+    #[test]
+    fn ai_task_page_keeps_rows_in_place_while_hovering() {
+        let mut first = badge_task(Stage::Tool, None, 10.0, 1_000);
+        first.id = "dsh:first".into();
+        let mut second = badge_task(Stage::Tool, None, 10.0, 900);
+        second.id = "dsh:second".into();
+        let mut app = app_with(vec![first.clone(), second.clone()], true, true, "order");
+        let items = app.task.items().to_vec();
+        let mut rows = display_rows(&items, |_| false);
+        app.place_rows(&mut rows);
+        assert_eq!(app.task_order, vec!["dsh:first".to_string(), "dsh:second".to_string()]);
+
+        // 有人盯着第二行：新来的「等你回复」不能把行换走，只能排在后面。
+        app.task_hover = Some(("dsh:second".into(), 0.0));
+        let mut waiting = badge_task(Stage::WaitingInput, None, 0.0, 2_000);
+        waiting.id = "dsh:waiting".into();
+        let items = vec![waiting, first, second];
+        let mut rows = display_rows(&items, |_| false);
+        app.place_rows(&mut rows);
+        let order: Vec<&str> = rows.iter().map(|row| row.task.id.as_str()).collect();
+        assert_eq!(order, vec!["dsh:first", "dsh:second", "dsh:waiting"]);
+
+        // 没人看着了：照扫描器的顺序重排，「等你回复」的行立刻顶上第一行。
+        app.task_hover = None;
+        let mut rows = display_rows(&items, |_| false);
+        app.place_rows(&mut rows);
+        let order: Vec<&str> = rows.iter().map(|row| row.task.id.as_str()).collect();
+        assert_eq!(order, vec!["dsh:waiting", "dsh:first", "dsh:second"]);
+    }
+
+    #[test]
+    fn ai_task_page_shorter_list_pulls_the_scroll_back() {
+        let items: Vec<TaskItem> = (0..20i64)
+            .map(|index| {
+                let mut item = badge_task(Stage::Tool, None, 10.0, 1_000 - index);
+                item.id = format!("dsh:{index:02}");
+                item.source = Source::Dsh;
+                item
+            })
+            .collect();
+        let mut app = app_with(items, true, true, "shrink");
+        app.task_scroll_by(10);
+        assert_eq!(app.task_scroll, 10);
+        // 只剩两条：滚动位置必须跟着收回来，否则页面空一大片。
+        let mut only_two = app.task.items().to_vec();
+        only_two.truncate(2);
+        app.task.inject(only_two);
+        assert_eq!(app.task_scroll_max(), 0);
+        app.task_scroll_by(0);
+        assert_eq!(app.task_scroll, 0);
+    }
+
+    #[test]
+    fn notifications_alone_keep_the_background_scan_alive() {
+        // 两个角标都关、只开了任务提醒：还得继续扫，不然提醒永远不来。
+        assert!(task_needs_background_scan(false, true));
+        assert!(task_needs_background_scan(true, false));
+        assert!(!task_needs_background_scan(false, false));
     }
 
     /// 出图用：收起态药丸上的角标到底压没压到电池/时钟，只有看图才知道。

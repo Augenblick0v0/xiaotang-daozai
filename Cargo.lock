@@ -548,6 +548,7 @@ dependencies = [
  "serde",
  "serde_json",
  "svgtypes",
+ "toml_edit",
  "tungstenite",
  "ureq",
  "url",

@@ -101,6 +101,13 @@ pub mod system;
 pub mod paint;
 pub mod qq_toast;
 pub mod task_scan;
+pub mod task_meta;
+pub mod task_open;
+mod task_notice;
+#[cfg(windows)]
+pub mod progress_mcp;
+#[cfg(windows)]
+pub mod progress_config;
 pub mod download_scan;
 mod task_ui;
 mod download_ui;
