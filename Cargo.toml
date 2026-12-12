@@ -146,6 +146,7 @@ imap = "2.4"
 imap-proto = "0.10.2"
 native-tls = "0.2"
 keyring = { version = "3", features = ["windows-native"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 
 [target.'cfg(windows)'.dev-dependencies]

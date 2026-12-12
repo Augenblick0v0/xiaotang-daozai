@@ -8,6 +8,7 @@ use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AlertSource {
+    AiTask(crate::task_notice::TaskNotice),
     Internal,
     MailCode(String,u32),
     Messenger(crate::app::Messenger),
@@ -797,6 +798,7 @@ impl App {
         let pending=self.pending_messengers.clone();
         self.messenger_toasts.retain(|(unread,_)|pending.contains(unread));
         let allowed=|a:&Alert|match &a.source {
+            AlertSource::AiTask(_) => self.settings.notifications && !self.fullscreen_hidden,
             AlertSource::Internal=>!self.fullscreen_hidden || a.health().is_none(),
             AlertSource::MailCode(..)=>!self.fullscreen_hidden,
             AlertSource::Messenger(client)=>client.enabled(&self.settings),
@@ -831,6 +833,7 @@ impl App {
     }
     pub(crate) fn draw_notice(&mut self, c:&Card,panel:Rect,a:&Alert,_cmds:&mut Vec<Cmd>){
         let nc=c.clipped(0.0,0.0,panel.width(),panel.height());
+        if a.ai_task().is_some() { self.draw_task_notice(&nc, a, false, _cmds); return; }
         #[cfg(windows)]
         if let AlertSource::Plugin { source, id } = &a.source {
             self.draw_plugin_notice_banner(&nc, a, source, id, _cmds);

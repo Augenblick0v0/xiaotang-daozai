@@ -571,7 +571,7 @@ pub fn open_uri(uri: &str) -> bool {
 
 /// 把某个 exe 的主窗口抬到前台。AI 任务行点开的「回到客户端」就靠它：
 /// 会话日志本身不用打开，用户要的是那个 harness 窗口。
-/// 只挑可见、非工具窗、面积最大的窗口；`exe_name` 不区分大小写的全名匹配。
+/// 只有唯一匹配窗口时才激活，避免错误跳转。
 pub fn focus_process_window(exe_name: &str) -> bool {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::{BOOL, CloseHandle};
@@ -582,7 +582,7 @@ pub fn focus_process_window(exe_name: &str) -> bool {
 
     struct Find {
         wanted: String,
-        best: Option<(HWND, i64)>,
+        matched: Option<HWND>,
     }
 
     unsafe extern "system" fn visit(hwnd: HWND, lp: LPARAM) -> BOOL {
@@ -614,7 +614,7 @@ pub fn focus_process_window(exe_name: &str) -> bool {
             return BOOL(1);
         }
         let path = String::from_utf16_lossy(&buffer[..length as usize]).to_lowercase();
-        if !path.ends_with(&find.wanted) {
+        if path.rsplit(['\\','/']).next() != Some(find.wanted.as_str()) {
             return BOOL(1);
         }
         let mut rect = RECT::default();
@@ -625,27 +625,29 @@ pub fn focus_process_window(exe_name: &str) -> bool {
         if area <= 0 {
             return BOOL(1);
         }
-        if find.best.is_none_or(|(_, best)| area > best) {
-            find.best = Some((hwnd, area));
+        if find.matched.is_some() {
+            find.matched = None;
+            return BOOL(0);
         }
+        find.matched = Some(hwnd);
         BOOL(1)
     }
 
-    let mut find = Find { wanted: exe_name.to_lowercase(), best: None };
+    let mut find = Find { wanted: exe_name.to_lowercase(), matched: None };
     unsafe {
         let _ = EnumWindows(Some(visit), LPARAM((&mut find as *mut Find) as isize));
     }
-    let Some((hwnd, _)) = find.best else {
+    let Some(hwnd) = find.matched else {
         return false;
     };
     unsafe {
-        let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        if IsIconic(hwnd).as_bool() { let _ = ShowWindowAsync(hwnd, SW_RESTORE); }
         // 前台锁：系统只放行「刚收到过键盘输入」的进程抢前台，所以先点一下 Alt 再抬。
         keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_EXTENDEDKEY, 0);
         keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
         let _ = BringWindowToTop(hwnd);
         let raised = SetForegroundWindow(hwnd).as_bool();
-        raised || IsWindowVisible(hwnd).as_bool()
+        raised || GetForegroundWindow() == hwnd
     }
 }
 

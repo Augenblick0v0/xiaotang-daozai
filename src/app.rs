@@ -262,9 +262,8 @@ pub enum Cmd {
     /// 需要键盘输入：外壳应让窗口可激活并取得焦点。
     Focus,
     Reveal(PathBuf),
-    /// AI 任务行被点开：回到那个客户端（DSH 就是 DeepSeek Harness 窗口），
-    /// 日志路径只作为「找不到窗口」时的兜底。
-    OpenTask(crate::task_scan::Source, Option<PathBuf>),
+    /// 列表与提醒使用同一个不可变目标，禁止把日志路径传给系统。
+    OpenTask(crate::task_meta::TaskTarget),
     /// 下载页删掉一行：外壳把文件送进回收站（可撤销），不动记录本身。
     DownloadDelete(PathBuf),
     /// 父任务行右侧的「▸ N 个子任务」被点：展开/收起它名下的子 agent 会话。
@@ -929,16 +928,6 @@ impl PinnedFrame {
     }
 }
 
-/// 收起态岛下的「会话完成」横幅：点一下跳到对应客户端，十秒后自己退场。
-#[derive(Clone, Debug)]
-pub(crate) struct TaskBanner {
-    pub stage: crate::task_scan::Stage,
-    pub title: String,
-    pub source: crate::task_scan::Source,
-    pub log: Option<PathBuf>,
-    pub at: f64,
-}
-
 pub struct App {
     #[cfg(windows)]
     pub(crate) wireless_enhancement: crate::bt::halo_component::Component,
@@ -1257,12 +1246,10 @@ pub struct App {
     pub(crate) caption_api_rx: Option<std::sync::mpsc::Receiver<Result<(Vec<String>, String), String>>>,
     /// 已经被点开、正在展开显示子 agent 的父任务 id（默认折叠）。
     pub(crate) task_expanded: Vec<String>,
-    /// 岛下那条完成横幅：一次显示一条，点过或十秒后退场。
-    pub(crate) task_banner: Option<TaskBanner>,
-    pub(crate) task_banner_queue: Vec<TaskBanner>,
-    /// 报过完成的会话（id → 毫秒时间）：第一次扫描只记账不弹，避免历史完成全涌上来。
-    pub(crate) task_banner_done: std::collections::HashSet<(String, i64, i64)>,
-    pub(crate) task_banner_primed: bool,
+    pub(crate) task_notices: crate::task_notice::TaskNotices,
+    pub(crate) task_scroll: usize,
+    pub(crate) task_hover: Option<(String, f64)>,
+    pub(crate) task_order: Vec<String>,
     /// 岛角标显示的总速度（t/s）：原始值随「这一步在出字还是在跑工具」跳，
     /// 这里按时间常数平滑后再画。
     pub(crate) task_rate_ema: f32,
@@ -1536,10 +1523,10 @@ impl App {
             caption_api_status: None,
             caption_api_rx: None,
             task_expanded: Vec::new(),
-            task_banner: None,
-            task_banner_queue: Vec::new(),
-            task_banner_done: Default::default(),
-            task_banner_primed: false,
+            task_notices: Default::default(),
+            task_scroll: 0,
+            task_hover: None,
+            task_order: Vec::new(),
         task_rate_ema: 0.0,
         task_rate_at: 0.0,
         }
@@ -2691,6 +2678,7 @@ impl App {
     /// 药丸上的滚动内容：歌词优先，歌词不在时用实时字幕。
     fn island_ticker_active(&self)->bool {self.island_lyrics_active()||self.island_caption_active()}
     pub(crate) fn compact_notices(&self)->bool {
+        if self.task_banner_shown() { return false; }
         #[cfg(windows)]
         if self.notice.as_ref().is_some_and(|a| matches!(a.source, crate::extras::AlertSource::Plugin { .. })) {
             return false;
@@ -2824,7 +2812,7 @@ impl App {
         if self.settings.task_badge_side==1 {-half} else {half}
     }
     /// 自检用：现在岛上有没有正在显示的「会话完成」横幅。
-    pub fn task_banner_shown(&self)->bool {self.task_banner.is_some()}
+    pub fn task_banner_shown(&self)->bool { self.notice.as_ref().is_some_and(|a| a.ai_task().is_some()) }
     /// 父任务名下的子 agent 会话是不是被展开了（默认折叠）。
     pub fn task_fold_open(&self, id: &str) -> bool {
         self.task_expanded.iter().any(|open| open == id)
@@ -2869,6 +2857,7 @@ impl App {
     /// 当前滚动条用哪套宽度：歌词占位优先，其次字幕。
     fn island_ticker_width(&self)->f32 {if self.island_lyrics_active(){self.lyric_bar_width()}else{self.caption_bar_width()}}
     fn notice_size(&self,a:&Alert)->(f32,f32) {
+        if a.ai_task().is_some() { return (314.0, 54.0); }
         if matches!(a.source, crate::extras::AlertSource::MailCode(..)) { return (270.0,60.0); }
         let (width,height)=if a.meeting.is_some(){(360.0,136.0)}
             else if a.download.is_some(){(334.0,56.0)}
@@ -3051,7 +3040,7 @@ impl App {
         self.download_island_tick();
         self.caption_tick();
         self.task_rate_tick();
-        self.task_banner_tick();
+        self.task_notice_tick(env.screen_locked || env.fullscreen_hidden);
         self.current_hour=env.hour();
         self.system_idle=env.idle_seconds;
         self.dt = dt;
@@ -3348,7 +3337,18 @@ impl App {
                     }).is_some_and(|area|area.contains(cursor));
                 #[cfg(not(feature="sdk-js"))]
                 let status_scroll=false;
-                if caption_list {
+                if self.page == TASK_PAGE && crate::task_ui::task_list_area().contains(cursor)
+                    && self.task_scroll_max() > 0 {
+                    if self.t - self.wheel_at > 0.18 || self.wheel_delta * scroll < 0.0 { self.wheel_delta = 0.0; }
+                    self.wheel_at = self.t;
+                    self.wheel_delta += scroll;
+                    if self.wheel_delta.abs() >= 8.0 {
+                        self.task_scroll_by(if self.wheel_delta < 0.0 { 1 } else { -1 });
+                        self.task_hover = None;
+                        self.wheel_delta = 0.0;
+                    }
+                    ctx.input_mut(|i| { i.raw_scroll_delta=Vec2::ZERO; i.smooth_scroll_delta=Vec2::ZERO; });
+                } else if caption_list {
                     // 滚轮单位本身就是点（一格约 50），再乘 48 会把一屏直接甩到顶。
                     let next=(self.caption_scroll-scroll).clamp(0.0,self.caption_max_scroll);
                     self.caption_follow=next>=self.caption_max_scroll-2.0;
@@ -3725,9 +3725,11 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),if bottom {-36.0}else{h+8.0})
         }else{None};
-        // 会话完成横幅：和岛下提示同一位置，但它是可以点的（点了回到那个客户端）。
-        // 岛体贴着屏幕顶端时上方没有空间，所以横幅只能排在药丸下方。
-        let task_banner=self.task_banner_layer(&Card::new(ui,origin,win),h+8.0+if floating_toast.is_some(){26.0}else{0.0},&mut cmds);
+        if self.open && reveal > 0.9 && !plugin_notice_detail && !self.is_editing() {
+            if let Some(a) = self.notice.clone().filter(|a| a.ai_task().is_some()) {
+                self.draw_task_notice(&base, &a, true, &mut cmds);
+            }
+        }
         if !plugin_notice_detail && reveal > 0.9 && self.page == TODO_PAGE && self.page_e() > 0.25 {
             if let Some(rect) = self.todo_input_rect {
                 self.input_field(ui, rect, &mut cmds);
@@ -3798,7 +3800,6 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
-            if let Some(r)=task_banner {shapes.push(GlassShape::Round(rel(r),12.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
             shapes
         };
@@ -3920,7 +3921,7 @@ impl App {
         let file_drop_zone = shelf_drop_zone();
         FrameOut {
             geometry_transitioning,
-            region: rel(floating_toast.into_iter().chain(task_banner).chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
+            region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
             glass: glass_region,
             blur: glass_skin && self.settings.glass_blur,
             #[cfg(all(windows, feature = "sdk-material"))]
@@ -3930,7 +3931,7 @@ impl App {
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             watch_outside_hover:opening_area_hovered && !inside,
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(task_banner).chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
@@ -5686,74 +5687,6 @@ impl App {
             CALENDAR_PAGE => self.page_calendar(c,header,env),
             _ => self.page_settings(c),
         }
-    }
-
-    /// 首次收到扫描结果只记账，之后每轮只报一次。
-    fn task_banner_tick(&mut self) {
-        if !self.task.has_snapshot() {
-            return;
-        }
-        let initial_snapshot = !self.task_banner_primed;
-        self.task_banner_primed = true;
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as i64);
-        let keep_ms = i64::from(self.settings.task_keep_minutes) * 60_000;
-        self.task_banner_done.retain(|(_, _, finished)| now_ms.saturating_sub(*finished) <= keep_ms);
-        for task in self.task.items().iter().filter(|task| task.stage.terminal()) {
-            // 结束时间由本轮计时得到，避免之后的日志写入（如会话重命名）触发重复横幅。
-            let finished = if task.turn_ms > 0 {
-                task.started_ms.saturating_add(task.turn_ms)
-            } else {
-                task.updated_ms
-            };
-            if now_ms.saturating_sub(finished) > keep_ms {
-                continue;
-            }
-            let key = (task.id.clone(), task.started_ms, finished);
-            if self.task_banner_done.insert(key) && !initial_snapshot {
-                self.task_banner_queue.push(TaskBanner {
-                    stage: task.stage,
-                    title: task.title.clone(),
-                    source: task.source,
-                    log: task.log.clone(),
-                    at: self.t,
-                });
-            }
-        }
-        if self.task_banner.is_none() && !self.task_banner_queue.is_empty() {
-            let mut banner = self.task_banner_queue.remove(0);
-            banner.at = self.t;
-            self.task_banner = Some(banner);
-        }
-    }
-
-    /// 岛下的完成横幅：一条可点的卡片，十秒后自己退场。
-    fn task_banner_layer(&mut self, c: &Card, base_y: f32, cmds: &mut Vec<Cmd>) -> Option<Rect> {
-        let banner = self.task_banner.clone()?;
-        let e = (self.t - banner.at) as f32;
-        if e > 10.0 {
-            self.task_banner = None;
-            return None;
-        }
-        let a = smoothstep(0.0, 0.16, e) * (1.0 - smoothstep(9.4, 10.0, e));
-        let rise = (1.0 - anim::ease_out_cubic(e / 0.3)) * 6.0;
-        let status = banner.stage.label();
-        let msg = c.fit(&format!("「{}」{status} · 点这里打开", banner.title), size::BODY, W::Regular, 300.0);
-        let w = c.text_w(&msg, size::BODY, W::Regular) + 30.0;
-        let tc = c.faded(a);
-        let y = base_y + rise;
-        let response = tc.hit(PW / 2.0 - w / 2.0, y, w, 24.0, "task-banner").on_hover_text("回到那个客户端");
-        tc.fill(PW / 2.0 - w / 2.0, y, w, 24.0, 12.0, Color32::from_rgb(44, 44, 48));
-        tc.text(PW / 2.0, y + 16.0, &msg, size::BODY, W::Regular, theme::WHITE, H::Center);
-        if response.clicked() {
-            cmds.push(Cmd::OpenTask(banner.source, banner.log.clone()));
-            self.task_banner = None;
-        } else if self.task_banner.is_some() {
-            // 退场的那一下要画出来，否则它会「突然消失」。
-            c.ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
-        }
-        Some(tc.rect(PW / 2.0 - w / 2.0, y, w, 24.0))
     }
 
     fn toast_layer(&mut self, c: &Card, base_y:f32)->Option<Rect> {

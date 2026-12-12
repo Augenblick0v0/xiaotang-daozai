@@ -12966,7 +12966,7 @@ fn ai_task_page_gallery(){
         r.free_textures(&output.textures_delta);
     };
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-    let item=|id:&str,source:Source,title:&str,project:&str,model:&str,stage:Stage,progress:Option<f32>,mins:i64|TaskItem{
+    let item=|id:&str,source:Source,title:&str,project:&str,model:&str,stage:Stage,progress:Option<f32>,mins:i64|TaskItem{meta:Default::default(),
         id:id.into(),parent:None,source,title:title.into(),project:project.into(),model:model.into(),stage,progress,progress_items:None,
         started_ms:now-mins*60_000,updated_ms:now-30_000,turn_ms:mins*60_000,output_tokens:41230,rate:96.4,log:None};
     h.app.task.inject(vec![
@@ -12982,6 +12982,13 @@ fn ai_task_page_gallery(){
     h.app.task.inject(vec![]);
     for _ in 0..4{h.frame(vec![]);}
     shoot(&mut h,&mut r,"ai-task-empty");
+    h.app.open=false;
+    h.cursor=None;
+    let mut completed=item("codex:preview",Source::Codex,"优化 AI 任务进度识别","测试项目","",Stage::Done,None,2);
+    completed.updated_ms=now;
+    h.app.task.inject(vec![completed]);
+    for _ in 0..70{h.frame(vec![]);}
+    shoot(&mut h,&mut r,"ai-task-notice");
 }
 
 /// 用本机真实会话记录出图（#\[ignore\]，不进 CI）：验证「扫描本机 → 页面」整条链路。
@@ -13543,17 +13550,19 @@ fn finished_task_raises_a_clickable_banner(){
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-    let item=|stage:Stage|TaskItem{id:"dsh:banner".into(),parent:None,source:Source::Dsh,title:"整理下载中心的来源".into(),
+    let item=|stage:Stage|TaskItem{meta:Default::default(),id:"dsh:banner".into(),parent:None,source:Source::Dsh,title:"整理下载中心的来源".into(),
         project:"daozai".into(),model:"deepseek-v4.1-flash".into(),stage,progress:None,progress_items:None,
         started_ms:now-120_000,updated_ms:now-1_000,turn_ms:119_000,output_tokens:1024,rate:150.0,log:None};
     // 先有一条在跑的任务：首轮只记账，不能把「本来就在跑」当成「刚完成」报出来。
     h.app.task.inject(vec![item(Stage::Tool)]);
     for _ in 0..4{h.frame(vec![]);}
     assert!(!h.app.task_banner_shown(),"刚启动不该弹完成横幅");
-    // 同一条任务收场：岛下应该冒出一条可点的横幅。
+    // 同一条任务收场：岛内应该出现可点的通知。
     h.app.task.inject(vec![item(Stage::Done)]);
     for _ in 0..4{h.frame(vec![]);}
     assert!(h.app.task_banner_shown(),"任务完成后没有横幅");
+    assert!(h.app.notice.as_ref().is_some_and(|a| a.ai_task().is_some()));
+    for _ in 0..32 { h.frame(vec![]); }
     let rect=h.ctx.read_response(egui::Id::new(("card",true,"task-banner")))
         .or_else(||h.ctx.read_response(egui::Id::new(("card",false,"task-banner"))))
         .expect("横幅要能点").rect;
@@ -13563,7 +13572,7 @@ fn finished_task_raises_a_clickable_banner(){
     h.frame(vec![egui::Event::PointerMoved(pos)]);
     h.frame(vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()}]);
     h.frame(vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()}]);
-    assert!(h.cmds.iter().any(|cmd|matches!(cmd,Cmd::OpenTask(Source::Dsh,_))),"点横幅没有回到那个客户端：{:?} @{pos:?}",h.cmds);
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,Cmd::OpenTask(t) if t.source==Source::Dsh && t.id=="dsh:banner")),"点横幅没有回到那个客户端：{:?} @{pos:?}",h.cmds);
     assert!(!h.app.task_banner_shown(),"点过之后横幅应该退场");
     let mut next = item(Stage::Failed);
     next.started_ms += 119_000;
@@ -13571,10 +13580,46 @@ fn finished_task_raises_a_clickable_banner(){
     next.turn_ms = 500;
     h.app.task.inject(vec![next]);
     for _ in 0..4 { h.frame(vec![]); }
-    assert_eq!(h.app.task_banner.as_ref().map(|banner| banner.stage), Some(Stage::Failed));
+    assert_eq!(h.app.notice.as_ref().and_then(|a| a.ai_task()).map(|n| n.stage), Some(Stage::Failed));
     assert!(h.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
         if text.galley.text().contains("出错了"))));
-    assert!(h.app.task_banner_queue.is_empty(),"不能因为重复读取同一快照而重复排队");
+    assert!(!h.app.alerts.iter().any(|a| a.ai_task().is_some()),"不能因为重复读取同一快照而重复排队");
+}
+
+#[test]
+fn ai_task_notice_group_and_scroll_in_the_island() {
+    use crate::task_scan::{TaskItem, Stage, Source};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let sample=|id:usize, stage| TaskItem {
+        id:format!("codex:{id}"), source:Source::Codex, parent:None,
+        title:format!("测试 {id}"), project:"demo".into(), model:"test".into(), stage,
+        progress:None, progress_items:None, started_ms:now-2000, turn_ms:2000, updated_ms:now,
+        output_tokens:0, rate:0.0, log:None, meta:Default::default(),
+    };
+    h.app.task.inject(vec![sample(0,Stage::Tool)]);
+    h.frame(vec![]);
+    h.app.task.inject((0..20).map(|i|sample(i,Stage::Done)).collect());
+    for _ in 0..40 { h.frame(vec![]); }
+    assert_eq!(h.app.notice.as_ref().map(|a| a.title.as_str()), Some("20 个任务已完成"));
+    assert!(h.app.alerts.is_empty());
+    let hit=h.ctx.read_response(egui::Id::new(("card",true,"task-banner"))).unwrap().rect;
+    h.click(hit.center());
+    assert_eq!(h.app.page,crate::app::TASK_PAGE);
+    h.hover(H::local(300.0,60.0),1.0);
+    for _ in 0..18 {h.wheel(-40.0);}
+    assert_eq!(h.app.task_scroll,16);
+    assert_eq!(h.app.page,crate::app::TASK_PAGE);
+    h.app.task.inject(vec![sample(21,Stage::Cancelled),sample(22,Stage::Stale)]);
+    h.frame(vec![]);
+    assert!(!h.app.task_banner_shown(),"停止和无响应不能报成功");
+    h.app.task.inject(vec![sample(23,Stage::WaitingApproval)]);
+    h.frame(vec![]);
+    assert!(h.app.task_banner_shown());
+    h.app.task.inject(vec![sample(23,Stage::Tool)]);
+    h.frame(vec![]);
+    assert!(!h.app.task_banner_shown());
 }
 
 #[test]
@@ -13609,7 +13654,7 @@ fn island_badge_text_does_not_land_on_the_clock_or_weather(){
     h.app.settings.task_island_speed=true;
     h.app.settings.task_island_progress=true;
     let now=chrono::Utc::now().timestamp_millis();
-    h.app.task.inject(vec![crate::task_scan::TaskItem{
+    h.app.task.inject(vec![crate::task_scan::TaskItem{meta:Default::default(),
         id:"dsh:badge-shift".into(),
         source:crate::task_scan::Source::Dsh,
         parent:None,
@@ -13646,7 +13691,7 @@ fn island_badge_shift_moves_the_whole_resident_block(){
     h.app.settings.task_island_speed=true;
     h.app.settings.task_island_progress=true;
     let now=chrono::Utc::now().timestamp_millis();
-    h.app.task.inject(vec![crate::task_scan::TaskItem{
+    h.app.task.inject(vec![crate::task_scan::TaskItem{meta:Default::default(),
         id:"dsh:badge-shift-value".into(),
         source:crate::task_scan::Source::Dsh,
         parent:None,

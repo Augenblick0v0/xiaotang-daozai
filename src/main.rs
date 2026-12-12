@@ -14,6 +14,7 @@ mod graphics;
 
 struct Shell {
     app: App,
+    task_launch: Option<std::sync::mpsc::Receiver<&'static str>>,
     #[cfg(all(windows, feature = "sdk-js"))]
     desktop_snow: daozai::christmas_desktop::DesktopSnow,
     #[cfg(windows)]
@@ -388,6 +389,7 @@ impl Shell {
             desktop_snow: Default::default(),
             #[cfg(windows)]
             mcp: Default::default(),
+            task_launch: None,
             t0: Instant::now(),
             interaction_interval: daozai::display_layout::DEFAULT_INTERACTION_INTERVAL,
             #[cfg(windows)]
@@ -1041,6 +1043,13 @@ impl eframe::App for Shell {
         let Some(out) = out else { return };
         #[cfg(windows)]
         self.mcp.poll(&mut self.app, ctx, env.screen_locked);
+        if let Some(rx) = &self.task_launch {
+            match rx.try_recv() {
+                Ok(message) => { self.app.say(message); self.task_launch = None; }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(80)),
+                Err(_) => { self.task_launch = None; self.app.say("未能唤起客户端"); }
+            }
+        }
         #[cfg(windows)]
         if !self.app.settings.dock.is_side() && self.next_horizontal_width(ctx.pixels_per_point()) != self.horizontal_width {
             ctx.request_repaint();
@@ -1327,18 +1336,15 @@ impl eframe::App for Shell {
                         Err(error)=>eprintln!("删除下载文件失败：{}（{error}）",p.display()),
                     }
                 },
-                Cmd::OpenTask(source,log)=>{
+                Cmd::OpenTask(target)=>{
                     #[cfg(windows)]
-                    let focused=source.window_exe().is_some_and(|exe| daozai::native::focus_process_window(exe));
-                    #[cfg(not(windows))]
-                    let focused=false;
-                    if focused {
-                        // 已经跳到那个客户端了，日志不用再打开。
-                    } else if let Some(p)=log {
-                        let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));
-                        self.app.say(format!("没找到{}窗口，已打开会话记录",source.label()));
-                    } else {
-                        self.app.say(format!("没找到{}窗口",source.label()));
+                    if self.task_launch.is_none() {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        self.task_launch = Some(rx);
+                        let _ = std::thread::Builder::new().name("task-open".into()).spawn(move || {
+                            let _ = tx.send(daozai::task_open::open(&target));
+                        });
+                        ctx.request_repaint();
                     }
                 },
                 Cmd::ToggleTaskFold(id)=>{
@@ -1920,6 +1926,16 @@ fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     if option_env!("DAOZAI_TEST_BUILD").is_some() && std::env::args_os().nth(1).is_some_and(|arg| arg == "--wireless-snapshot") {
         return wireless_snapshot();
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--progress-mcp") {
+        return match daozai::progress_mcp::run_stdio() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("岛仔进度 MCP：{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
     }
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {

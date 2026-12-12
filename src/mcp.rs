@@ -19,6 +19,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(3);
 const INACTIVE: &str = "请启动岛仔，并在「设置 → 通用 → MCP 接入」启用服务。";
 const PROTOCOL: &str = "2025-11-25";
+/// 进度上报只属于专用入口 `--progress-mcp`：通用入口要显式挡住，
+/// 避免「启用普通 AI 接入」被顺带理解成放开了进度写入权限。
+const PROGRESS_TOOL: &str = "report_progress";
+const PROGRESS_ISOLATED: &str = "进度上报只在岛仔的专用入口（启动参数 --progress-mcp）提供，这里启用的普通 AI 接入不含该工具，也不会因此新增任何权限。";
 type Outcome = Result<Value, String>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -369,6 +373,10 @@ fn tool_list() -> Value {
 fn tool_call(params: &Value, dispatch: impl FnOnce(Request) -> Outcome) -> Value {
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let outcome = match params["name"].as_str() {
+        // 专用入口的工具必须在这里挡回，不能因为名字不认识就落到通用分支。
+        Some(PROGRESS_TOOL) => {
+            return json!({"content":[{"type":"text","text":PROGRESS_ISOLATED}],"isError":true})
+        }
         Some("add_todo") => serde_json::from_value(args).map(Request::AddTodo),
         Some("list_calendar") => serde_json::from_value(args).map(Request::ListCalendar),
         Some("focus_timer") => serde_json::from_value(args).map(Request::FocusTimer),
@@ -464,6 +472,10 @@ mod tests {
         assert_eq!(call["result"]["structuredContent"]["running"], true);
         let invalid = session.message(br#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_todo","arguments":{"text":123}}}"#, |_| unreachable!()).unwrap();
         assert_eq!(invalid["result"]["isError"], true);
+        // 普通入口即使收到进度工具名也必须在派发前就挡回，不能把权限放大到进度上报。
+        let progress = session.message(br#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"report_progress","arguments":{"percent":68}}}"#, |_| unreachable!()).unwrap();
+        assert_eq!(progress["result"]["isError"], true);
+        assert!(progress["result"]["content"][0]["text"].as_str().unwrap().contains("--progress-mcp"));
     }
 
     #[test]
