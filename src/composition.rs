@@ -157,7 +157,7 @@ impl Backdrop {
             let mut rect = RECT::default();
             if GetWindowRect(island, &mut rect).is_err() { return; }
             let below = GetWindow(island, GW_HWNDNEXT).ok() == Some(self.hwnd);
-            if self.placed.0 != rect || !below || !self.placed.1 {
+            if self.placed.0 != rect || !below || !self.placed.1 || !IsWindowVisible(self.hwnd).as_bool() {
                 let _ = SetWindowPos(self.hwnd, island, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 self.placed = (rect, true);
             }

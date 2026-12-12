@@ -1,4 +1,130 @@
 use super::*;
+
+#[cfg(windows)]
+#[test]
+fn christmas_desktop_and_island_snow_are_independent() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("daozai-christmas-{}", std::process::id()));
+    let dir = root.join("package");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(COVER_FILE), include_bytes!("examples/payday/cover.png"))?;
+    fs::write(dir.join("main.js"), "function refresh() { return {status:{state:'idle',label:'圣诞桌面'}}; }")?;
+    let manifest = json!({
+        "id": CHRISTMAS_PLUGIN, "name": "圣诞桌面", "author": "小唐", "version": "1.2.1",
+        "api": 2, "runtime": "js", "entry": "main.js", "cover": COVER_FILE,
+        "owner": "status", "capabilities": ["status.page", "settings", "appearance.christmas"],
+        "dataVersion": 1, "permissions": {}, "settings": [
+            {"key": "desktop-snow", "label": "桌面落雪", "type": "switch", "default": "true"},
+            {"key": "island-snow", "label": "岛仔积雪", "type": "switch", "default": "false"}
+        ],
+    });
+    let mut invalid = manifest.clone();
+    invalid["id"] = json!("example.snow");
+    assert!(Manifest::decode(&invalid.to_string()).is_err());
+    let path = dir.join("plugin.json");
+    fs::write(&path, manifest.to_string())?;
+    let mut host = LocalPlugins::open(root.join("installed"));
+    host.install(&path)?;
+    assert_eq!(host.christmas_effects(), (false, false));
+    host.enable(CHRISTMAS_PLUGIN, true)?;
+    assert_eq!(host.christmas_effects(), (true, false));
+
+    let mut values = host.installed(CHRISTMAS_PLUGIN)?.values;
+    values.insert("island-snow".into(), "true".into());
+    host.save(CHRISTMAS_PLUGIN, values.clone())?;
+    assert_eq!(host.christmas_effects(), (true, true));
+    values.insert("desktop-snow".into(), "false".into());
+    host.save(CHRISTMAS_PLUGIN, values)?;
+    assert_eq!(host.christmas_effects(), (false, true));
+    host.set_status_page_enabled(CHRISTMAS_PLUGIN, false)?;
+    assert_eq!(host.christmas_effects(), (false, false));
+    host.set_status_page_enabled(CHRISTMAS_PLUGIN, true)?;
+    host.enable(CHRISTMAS_PLUGIN, false)?;
+    assert_eq!(host.christmas_effects(), (false, false));
+    host.enable(CHRISTMAS_PLUGIN, true)?;
+    assert_eq!(host.christmas_effects(), (false, true));
+    host.uninstall(CHRISTMAS_PLUGIN, false)?;
+    assert_eq!(host.christmas_effects(), (false, false));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn selection_event_requires_grant_and_only_reaches_the_active_plugin() -> Result<()> {
+    use plugin_selection::{Shortcut, MAX_AGE};
+
+    let root = std::env::temp_dir().join(format!(
+        "daozai-selection-grant-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),
+    ));
+    let installed = root.join("installed");
+    let mut host = LocalPlugins::open(installed.clone());
+    let id = "example.selected";
+    let other = "example.other";
+    for id in [id, other] {
+        let dir = root.join(id);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(COVER_FILE), include_bytes!("examples/payday/cover.png"))?;
+        fs::write(dir.join("main.js"), r#"
+            function refresh() { return {status: {state: "idle", label: "Selection"}}; }
+            function event(i) {
+                const result = refresh();
+                if (i.event.name === "selection.triggered") result.status.summary = i.event.text;
+                return result;
+            }
+        "#)?;
+        let path = dir.join("plugin.json");
+        let manifest = json!({
+            "id": id, "name": "Selection", "author": "Example", "version": "1.0.0",
+            "api": 1, "runtime": "js", "entry": "main.js", "cover": COVER_FILE,
+            "owner": "status", "capabilities": ["status.page", "event", "selection.read"],
+            "events": ["selection.triggered"], "dataVersion": 1, "permissions": {}, "settings": [],
+        });
+        let mut invalid = manifest.clone();
+        invalid["capabilities"] = json!(["status.page", "event"]);
+        assert!(Manifest::decode(&invalid.to_string()).is_err());
+        fs::write(&path, manifest.to_string())?;
+        host.install(&path)?;
+        host.enable(id, true)?;
+    }
+
+    let text = "selected text";
+    let deliver = |host: &mut LocalPlugins, id: &str, when| {
+        host.deliver_selection(id.to_owned(), when, text.to_owned());
+    };
+    assert_eq!(host.selection_owner(), None);
+    deliver(&mut host, id, Instant::now());
+    assert!(!host.interactions.has_call(id));
+    assert!(!host.queue_host_event(id, EventName::SelectionTriggered, json!({"text": text})));
+    host.set_selection_shortcut(id, Some(Shortcut::CtrlAltT))?;
+    assert!(host.set_selection_shortcut(other, Some(Shortcut::CtrlTab)).is_err());
+    assert_eq!(LocalPlugins::open(installed).selection_owner(), Some((id.into(), Shortcut::CtrlAltT)));
+    deliver(&mut host, other, Instant::now());
+    deliver(&mut host, id, Instant::now() - MAX_AGE);
+    assert!(!host.interactions.has_call(other));
+    assert!(!host.interactions.has_call(id));
+    deliver(&mut host, id, Instant::now());
+    settle(&mut host, "2026-12-04");
+    assert_eq!(host.status_page(id).and_then(|(_, page, _)| page?.summary.as_deref()), Some(text));
+    assert_eq!(host.status_page(other).and_then(|(_, page, _)| page?.summary.as_deref()), None);
+    assert!(!host.interactions.has_call(id));
+
+    deliver(&mut host, id, Instant::now());
+    host.poll_selection(&eframe::egui::Context::default(), false);
+    assert!(!host.interactions.has_call(id));
+    deliver(&mut host, id, Instant::now());
+    host.enable(id, false)?;
+    assert!(!host.interactions.has_call(id));
+    assert_eq!(host.selection_owner(), None);
+    host.enable(id, true)?;
+    deliver(&mut host, id, Instant::now());
+    host.set_selection_shortcut(id, None)?;
+    assert!(!host.interactions.has_call(id));
+    assert_eq!(host.selection_owner(), None);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 fn settle(host: &mut LocalPlugins, today: &str) {
     let end = Instant::now() + Duration::from_secs(5);
     loop {
@@ -875,11 +1001,11 @@ fn deadline_work_never_blocks_frames_or_starts_twice() -> Result<()> {
     host.enable(id, true)?;
     let start = Instant::now();
     host.tick(true, true, "2026-11-19");
-    let worker = host.jobs[id].result.thread().id();
+    let worker = host.jobs[id].worker.thread().id();
     assert_ne!(worker, std::thread::current().id());
     for _ in 0..10 {
         host.tick(true, true, "2026-11-19");
-        assert_eq!(host.jobs[id].result.thread().id(), worker);
+        assert_eq!(host.jobs[id].worker.thread().id(), worker);
     }
     assert!(
         start.elapsed() < Duration::from_millis(25),

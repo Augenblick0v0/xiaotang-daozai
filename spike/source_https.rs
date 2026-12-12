@@ -24,6 +24,7 @@ const EXCHANGE_TTL_MAX: u64 = 7 * 86400;
 const EXCHANGE_RETRY: Duration = Duration::from_secs(60);
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ADDRESS_ERROR: &str = "请输入白名单域名下的 HTTPS 地址，端口使用 443";
+const USER_ADDRESS_ERROR: &str = "请输入 HTTPS 数据源的完整域名和地址，端口使用 443";
 const SERVICE: &str = "daozai.plugin-https-source";
 pub(super) const MIN_REFRESH_SECONDS: u32 = 60;
 pub(super) const MAX_REFRESH_SECONDS: u32 = 86400;
@@ -32,7 +33,14 @@ pub(super) const REFRESH_FIELD: &str = "";
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Network {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub(super) user_url: bool,
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub(super) user_post: bool,
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub(super) allow_private: bool,
     #[serde(
         default,
         deserialize_with = "super::present_value",
@@ -144,7 +152,20 @@ impl Network {
     }
 
     pub(super) fn valid(&self, settings: &Values) -> bool {
-        (1..=4).contains(&self.hosts.len())
+        if self.user_url {
+            return !self.allow_private && self.hosts.is_empty() && self.url.is_none() && self.sources.is_none()
+                && self.credentials.is_none()
+                && (!self.user_post || self.min_refresh_seconds.is_none())
+                && self.credential.as_ref().is_none_or(|config| {
+                    config.id.is_none() && config.exchange.is_none() && config.valid()
+                })
+                && self.min_refresh_seconds.is_none_or(|seconds| {
+                    (MIN_REFRESH_SECONDS..=MAX_REFRESH_SECONDS).contains(&seconds)
+                });
+        }
+        !self.user_post && (!self.allow_private || (self.sources.is_none() && self.credentials.is_none()
+            && self.credential.as_ref().is_none_or(|credential| credential.exchange.is_none())))
+            && (1..=4).contains(&self.hosts.len())
             && self.hosts.iter().enumerate().all(|(i, host)| {
                 valid_host(host)
                     && !self.hosts[..i]
@@ -188,7 +209,7 @@ impl Network {
     }
 
     pub(super) fn only_hosts(&self) -> bool {
-        self.url.is_none()
+        !self.user_url && !self.user_post && !self.allow_private && self.url.is_none()
             && self.sources.is_none()
             && self.credential.is_none()
             && self.credentials.is_none()
@@ -196,7 +217,8 @@ impl Network {
     }
 
     pub(super) fn same_authorization(&self, other: &Self) -> bool {
-        self.hosts == other.hosts
+        self.user_url == other.user_url && self.user_post == other.user_post
+            && self.allow_private == other.allow_private && self.hosts == other.hosts
             && self.sources == other.sources
             && self.url == other.url
             && self.credential == other.credential
@@ -214,6 +236,24 @@ impl Network {
         allowed_url(raw, &self.hosts).ok_or_else(|| io::Error::other(ADDRESS_ERROR))
     }
 
+    pub(super) fn source_address(&self, raw: &str) -> io::Result<Url> {
+        if self.user_url {
+            https_url(raw).ok_or_else(|| io::Error::other(USER_ADDRESS_ERROR))
+        } else {
+            self.address(raw)
+        }
+    }
+
+    pub(super) fn same_user_destination(&self, approved: Option<&SourceGrant>, proposed: &str) -> bool {
+        match approved {
+            Some(SourceGrant::HttpsPost { url }) if self.user_post => self.source_address(proposed.trim()).is_ok_and(|new| new.as_str() == url),
+            Some(SourceGrant::Https { url }) if self.user_url && !self.user_post =>
+                self.source_address(url).ok().zip(self.source_address(proposed.trim()).ok())
+                    .is_some_and(|(old, new)| old.origin() == new.origin()),
+            _ => false,
+        }
+    }
+
     pub(super) fn grant(&self, raw: &str) -> io::Result<SourceGrant> {
         if let Some(sources) = &self.sources {
             return Ok(SourceGrant::HttpsSources {
@@ -221,14 +261,22 @@ impl Network {
                 sources: sources.clone(),
             });
         }
-        Ok(SourceGrant::Https {
-            url: self.address(raw.trim())?.into(),
-        })
+        let url = self.source_address(raw.trim())?.into();
+        Ok(if self.user_post { SourceGrant::HttpsPost { url } } else { SourceGrant::Https { url } })
+    }
+
+    pub(super) fn private_grant(&self, raw: &str, address: &str) -> io::Result<SourceGrant> {
+        let ip = address.trim().parse::<IpAddr>().ok().filter(|ip| private_ip(*ip))
+            .filter(|_| self.allow_private && !self.user_post)
+            .ok_or_else(|| io::Error::other("请输入授权域名对应的内网 IPv4 或 IPv6 地址"))?;
+        Ok(SourceGrant::HttpsPrivate { url: self.source_address(raw.trim())?.into(), ip })
     }
 
     pub(super) fn accepts(&self, grant: &SourceGrant) -> bool {
         match grant {
-            SourceGrant::Https { url } => self.sources.is_none() && self.address(url).is_ok(),
+            SourceGrant::Https { url } => !self.user_post && self.sources.is_none() && self.source_address(url).is_ok(),
+            SourceGrant::HttpsPost { url } => self.user_post && self.source_address(url).is_ok(),
+            SourceGrant::HttpsPrivate { url, ip } => self.allow_private && private_ip(*ip) && self.source_address(url).is_ok(),
             SourceGrant::HttpsSources { hosts, sources } => {
                 self.hosts == *hosts && self.sources.as_ref() == Some(sources)
             }
@@ -257,12 +305,13 @@ impl Network {
         &self,
         id: &str,
         raw: &str,
+        private: Option<IpAddr>,
         cancelled: &AtomicBool,
         fetch: &mut FetchState,
         interval: Duration,
     ) -> SourceInput {
         fetch.read("", Instant::now(), interval, |cache| {
-            self.address(raw).and_then(|url| self.read_address(id, url, None, cancelled, cache, || load_secret(id)))
+            self.source_address(raw).and_then(|url| self.read_address(id, url, None, private, cancelled, cache, || load_secret(id)))
         })
     }
 
@@ -286,7 +335,7 @@ impl Network {
             .filter(|value| validate_secret(value).is_ok()).collect();
         fetch.read_sources(sources, Instant::now, interval, &protected, |source, cache| {
             self.expand_at(&source.url, settings, now)
-                .and_then(|url| self.read_address(id, url, Some(source), cancelled, cache, || {
+                .and_then(|url| self.read_address(id, url, Some(source), None, cancelled, cache, || {
                     secrets[source.credential.as_deref().unwrap_or_default()].as_ref().cloned()
                         .map_err(|_| io::Error::other("无法读取数据源密钥"))
                 }))
@@ -301,7 +350,7 @@ impl Network {
         source.ready().then_some(source)
     }
 
-    fn read_address(&self, id: &str, url: Url, source: Option<&NetworkSource>, cancelled: &AtomicBool,
+    fn read_address(&self, id: &str, url: Url, source: Option<&NetworkSource>, private: Option<IpAddr>, cancelled: &AtomicBool,
         cache: &mut ExchangeCache, read_secret: impl FnOnce() -> io::Result<Option<String>>) -> io::Result<Option<String>> {
         check_cancelled(cancelled)?;
         let started = Instant::now();
@@ -324,7 +373,7 @@ impl Network {
         let gold = id == "daozai.gold" && url.host_str() == Some("xaus.com")
             && url.path() == "/api/v1/spot" && secret.is_none();
         let remaining = request_budget(deadline)?;
-        let agent = https_agent(deadline, gold);
+        let agent = https_agent_with_address(deadline, gold, private);
         let mut request = agent
             .get(url.as_str())
             .timeout(remaining)
@@ -339,9 +388,7 @@ impl Network {
             request = request.set_sensitive(header, value);
         }
         check_cancelled(cancelled)?;
-        let response = request
-            .call()
-            .map_err(|_| io::Error::other("HTTPS 数据源无法读取"))?;
+        let response = request.call().map_err(|error| fetch_error_for(error, private.is_some()))?;
         let text = response_text(response, cancelled)?;
         if secret
             .as_ref()
@@ -353,14 +400,50 @@ impl Network {
         }
         Ok(Some(text))
     }
+
+    pub(super) fn post(&self, id: &str, grant: &SourceGrant, body: &Value, cancelled: &AtomicBool) -> io::Result<Value> {
+        use super::source_write::{rate_limit, valid_body};
+        let SourceGrant::HttpsPost { url } = grant else { return Err(io::Error::other("请先授权 HTTPS 提交地址")); };
+        if !self.accepts(grant) || !valid_body(body) {
+            return Err(io::Error::other("HTTPS 提交地址或 JSON 内容无效"));
+        }
+        let url = self.source_address(url)?;
+        check_cancelled(cancelled)?;
+        rate_limit(id, Instant::now())?;
+        let timeout = Duration::from_secs(20);
+        let agent = https_agent(Instant::now() + timeout, false);
+        let mut request = agent.post(url.as_str()).timeout(timeout).set("Accept", "application/json")
+            .set("Content-Type", "application/json").set("Accept-Encoding", "identity");
+        let secret = if let Some(credential) = &self.credential {
+            let raw = load_secret(id)?.ok_or_else(|| io::Error::other("请先填写 HTTPS 提交密钥"))?;
+            request = request.set_sensitive(&credential.header, &credential.header_value(&raw)?);
+            Some(raw)
+        } else { None };
+        check_cancelled(cancelled)?;
+        let response = request.send_string(&body.to_string()).map_err(fetch_error)?;
+        if !(200..300).contains(&response.status()) {
+            return Err(io::Error::other("HTTPS 提交不允许重定向"));
+        }
+        let status = response.status();
+        let text = response_text(response, cancelled)?;
+        if secret.as_deref().is_some_and(|secret| contains_secret(&text, secret)) {
+            return Err(io::Error::other("HTTPS 提交回执包含密钥"));
+        }
+        let body: Value = serde_json::from_str(&text).map_err(|_| io::Error::other("HTTPS 提交回执不是有效 JSON"))?;
+        Ok(serde_json::json!({"status":status,"body":body}))
+    }
 }
 
 fn https_agent(deadline: Instant, gold: bool) -> ureq::Agent {
+    https_agent_with_address(deadline, gold, None)
+}
+
+fn https_agent_with_address(deadline: Instant, gold: bool, private: Option<IpAddr>) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
         .redirects(0)
         .timeout_connect(TIMEOUT)
-        .resolver(move |address: &str| resolve_public(address, deadline, gold))
+        .resolver(move |address: &str| resolve_https(address, deadline, gold, private))
         .build()
 }
 
@@ -372,7 +455,62 @@ fn request_budget(deadline: Instant) -> io::Result<Duration> {
     Ok(remaining)
 }
 
-fn contains_secret(text: &str, secret: &str) -> bool {
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "kind", content = "code", rename_all = "snake_case")]
+pub(super) enum SourceFailure {
+    HttpStatus(u16),
+    Dns,
+    PublicAddressRequired,
+    PrivateAddressMismatch,
+    Timeout,
+    Connection,
+}
+
+impl SourceFailure {
+    pub(super) fn description(self) -> String {
+        match self {
+            Self::HttpStatus(code) => crate::tr!("服务返回 HTTP {}", "The service returned HTTP {}"; code),
+            Self::Dns => crate::tr!("域名解析失败", "DNS resolution failed").into(),
+            Self::PublicAddressRequired => crate::tr!("域名没有解析到允许的公网地址", "The domain did not resolve to an allowed public address").into(),
+            Self::PrivateAddressMismatch => crate::tr!("域名没有解析到已授权的内网地址", "The domain did not resolve to the approved private address").into(),
+            Self::Timeout => crate::tr!("HTTPS 数据源读取超时", "The HTTPS source timed out").into(),
+            Self::Connection => crate::tr!("无法连接 HTTPS 数据源", "Could not connect to the HTTPS source").into(),
+        }
+    }
+}
+
+impl std::fmt::Display for SourceFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.description())
+    }
+}
+
+impl std::error::Error for SourceFailure {}
+
+fn fetch_error(error: ureq::Error) -> io::Error {
+    fetch_error_for(error, false)
+}
+
+fn fetch_error_for(error: ureq::Error, private: bool) -> io::Error {
+    use std::error::Error as _;
+    let failure = match error {
+        ureq::Error::Status(code, _) => SourceFailure::HttpStatus(code),
+        ureq::Error::Transport(transport) => {
+            let io_kind = transport.source().and_then(|cause| cause.downcast_ref::<io::Error>()).map(io::Error::kind);
+            match (transport.kind(), io_kind) {
+                (_, Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)) => SourceFailure::Timeout,
+                (ureq::ErrorKind::Dns, Some(io::ErrorKind::PermissionDenied)) => if private {
+                    SourceFailure::PrivateAddressMismatch
+                } else { SourceFailure::PublicAddressRequired },
+                (ureq::ErrorKind::Dns, _) => SourceFailure::Dns,
+                _ => SourceFailure::Connection,
+            }
+        }
+    };
+    io::Error::other(failure)
+}
+
+pub(super) fn contains_secret(text: &str, secret: &str) -> bool {
     fn matches(value: &Value, secret: &str) -> bool {
         match value {
             Value::String(text) => text.contains(secret),
@@ -505,6 +643,13 @@ struct Attempt {
 }
 
 impl FetchState {
+    pub(super) fn failures(&self) -> impl Iterator<Item = (&str, SourceFailure)> + '_ {
+        self.attempts.iter().filter_map(|(key, attempt)| match attempt.state {
+            SourceInput::OfflineWithReason { reason } => Some((key.as_str(), reason)),
+            _ => None,
+        })
+    }
+
     pub(super) fn invalidate_credentials<'a>(&mut self, network: &Network, slots: impl Iterator<Item = &'a str>) {
         for slot in slots {
             self.exchanges.remove(slot);
@@ -617,7 +762,11 @@ fn read_state(result: io::Result<Option<String>>) -> SourceInput {
     match result {
         Ok(Some(text)) => SourceInput::Ready { text },
         Ok(None) => SourceInput::Unconfigured,
-        Err(_) => SourceInput::Offline,
+        Err(error) => {
+            let reason = error.get_ref().and_then(|cause| cause.downcast_ref::<SourceFailure>()).copied()
+                .or_else(|| (error.kind() == io::ErrorKind::TimedOut).then_some(SourceFailure::Timeout));
+            reason.map_or(SourceInput::Offline, |reason| SourceInput::OfflineWithReason { reason })
+        }
     }
 }
 
@@ -756,6 +905,11 @@ pub(super) fn valid_host(host: &str) -> bool {
 }
 
 fn allowed_url(raw: &str, hosts: &[String]) -> Option<Url> {
+    let url = https_url(raw)?;
+    hosts.iter().any(|allowed| url.host_str().is_some_and(|host| host.eq_ignore_ascii_case(allowed))).then_some(url)
+}
+
+fn https_url(raw: &str) -> Option<Url> {
     if raw.len() > 2048
         || raw.chars().any(|c| c.is_control() || c == '\\')
         || !raw.get(..8)?.eq_ignore_ascii_case("https://")
@@ -775,9 +929,7 @@ fn allowed_url(raw: &str, hosts: &[String]) -> Option<Url> {
         && url.password().is_none()
         && url.port_or_known_default() == Some(443)
         && url.fragment().is_none()
-        && hosts
-            .iter()
-            .any(|allowed| host.eq_ignore_ascii_case(allowed)))
+        && valid_host(host))
     .then_some(url)
 }
 
@@ -812,15 +964,33 @@ fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
+fn private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private(),
+        IpAddr::V6(ip) => ip.is_unique_local(),
+    }
+}
+
+fn approved_addresses(addresses: Vec<SocketAddr>, private: Option<IpAddr>) -> io::Result<Vec<SocketAddr>> {
+    if let Some(ip) = private {
+        let addresses = addresses.into_iter().filter(|addr| private_ip(ip) && addr.ip() == ip).collect::<Vec<_>>();
+        if addresses.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "HTTPS 域名未解析到已授权的内网地址"));
+        }
+        return Ok(addresses);
+    }
+    public_addresses(addresses.into_iter())
+}
+
 fn public_addresses(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<Vec<SocketAddr>> {
     let addresses: Vec<_> = addresses.filter(|addr| public_ip(addr.ip())).collect();
     if addresses.is_empty() {
-        return Err(io::Error::other("HTTPS 域名未解析到公网地址"));
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "HTTPS 域名未解析到公网地址"));
     }
     Ok(addresses)
 }
 
-fn resolve_public(address: &str, deadline: Instant, gold: bool) -> io::Result<Vec<SocketAddr>> {
+fn resolve_https(address: &str, deadline: Instant, gold: bool, private: Option<IpAddr>) -> io::Result<Vec<SocketAddr>> {
     // 系统 DNS 是同步调用。最多保留一个查询线程，请求超时后立即结束等待。
     static RESOLVING: AtomicBool = AtomicBool::new(false);
     let (host, port) = address
@@ -848,7 +1018,7 @@ fn resolve_public(address: &str, deadline: Instant, gold: bool) -> io::Result<Ve
     let addresses = receive
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "HTTPS 域名解析超时"))??;
-    if gold && host == "xaus.com" && !addresses.iter().any(|addr| public_ip(addr.ip()))
+    if private.is_none() && gold && host == "xaus.com" && !addresses.iter().any(|addr| public_ip(addr.ip()))
         && addresses.iter().any(|addr| matches!(addr.ip(), IpAddr::V4(ip)
             if matches!(ip.octets(), [198, 18 | 19, _, _])))
     {
@@ -863,7 +1033,7 @@ fn resolve_public(address: &str, deadline: Instant, gold: bool) -> io::Result<Ve
         }
         return gold_dns_answers(response.into_reader());
     }
-    public_addresses(addresses.into_iter())
+    approved_addresses(addresses, private)
 }
 
 fn gold_dns_answers(reader: impl Read) -> io::Result<Vec<SocketAddr>> {
@@ -880,7 +1050,7 @@ fn gold_dns_answers(reader: impl Read) -> io::Result<Vec<SocketAddr>> {
 
 fn response_text(response: ureq::Response, cancelled: &AtomicBool) -> io::Result<String> {
     if !(200..300).contains(&response.status()) {
-        return Err(io::Error::other("HTTPS 数据源没有直接返回数据"));
+        return Err(io::Error::other(SourceFailure::HttpStatus(response.status())));
     }
     read_text(response.into_reader(), cancelled, LIMIT)
 }
@@ -917,6 +1087,41 @@ pub(super) fn delete_secret(id: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_https_requires_the_exact_user_approved_dns_result() {
+        let network: Network = serde_json::from_value(serde_json::json!({
+            "hosts":["gateway.example.test"], "allowPrivate":true,
+        })).unwrap();
+        let url = "https://gateway.example.test/v1/usage";
+        assert!(network.valid(&Values::new()));
+        assert!(matches!(network.grant(url).unwrap(), SourceGrant::Https { .. }));
+        let grant = network.private_grant(url, "10.20.0.8").unwrap();
+        assert!(network.accepts(&grant));
+        for rejected in ["8.8.8.8", "127.0.0.1", "::1", "169.254.169.254", "fe80::1", "::ffff:10.20.0.8"] {
+            assert!(network.private_grant(url, rejected).is_err(), "{rejected}");
+        }
+        assert!(network.private_grant("https://another.example.test/v1/usage", "10.20.0.8").is_err());
+        let pinned = "10.20.0.8:443".parse::<SocketAddr>().unwrap();
+        let other = "10.20.0.9:443".parse::<SocketAddr>().unwrap();
+        let public = "8.8.8.8:443".parse::<SocketAddr>().unwrap();
+        assert_eq!(approved_addresses(vec![other, pinned, public], Some(pinned.ip())).unwrap(), [pinned]);
+        assert!(approved_addresses(vec![other, public], Some(pinned.ip())).is_err());
+        assert_eq!(approved_addresses(vec![other, pinned, public], None).unwrap(), [public]);
+    }
+
+    #[test]
+    fn https_post_credentials_are_pinned_to_the_exact_endpoint() {
+        let network: Network = serde_json::from_value(serde_json::json!({"userUrl":true,"userPost":true})).unwrap();
+        assert!(network.valid(&Values::new()));
+        let url = "https://api.example.test/v1/translate";
+        let grant = network.grant(url).unwrap();
+        assert!(matches!(grant, SourceGrant::HttpsPost { .. }));
+        assert!(network.same_user_destination(Some(&grant), url));
+        assert!(!network.same_user_destination(Some(&grant), "https://api.example.test/v1/other"));
+        assert!(!network.accepts(&SourceGrant::Https { url: url.into() }));
+        assert!(network.private_grant(url, "10.20.0.8").is_err());
+    }
 
     #[test]
     fn gold_dns_answers_accept_only_public_ipv4_records() {
@@ -965,6 +1170,50 @@ mod tests {
                 .as_str(),
             "https://example.com/path?arg=1"
         );
+    }
+
+    #[test]
+    fn user_https_source_requires_a_user_grant_and_pins_credential_reuse_to_the_same_origin() {
+        use serde_json::json;
+
+        let network: Network = serde_json::from_value(json!({
+            "userUrl": true, "credential": {"label":"接口密钥","header":"Authorization","prefix":"Bearer "}
+        })).unwrap();
+        assert!(network.valid(&Values::new()));
+        assert!(!network.only_hosts());
+        let grant = network.grant("https://one.example.com/v1/usage").unwrap();
+        assert!(network.accepts(&grant));
+        assert!(network.address("https://one.example.com/v1/usage").is_err(),
+            "用户的数据源授权不能变成插件的外部链接白名单");
+        assert!(network.same_user_destination(Some(&grant), "https://ONE.example.com:443/other"));
+        assert!(!network.same_user_destination(Some(&grant), "https://two.example.com/other"));
+        for rejected in ["http://one.example.com", "https://127.0.0.1", "https://one.example.com:8443",
+            "https://secret@one.example.com", "https://api.localhost"] {
+            assert!(network.grant(rejected).is_err(), "{rejected}");
+        }
+        for extra in [
+            json!({"hosts":["one.example.com"]}),
+            json!({"url":"https://one.example.com/v1"}),
+            json!({"sources":[{"key":"usage","url":"https://one.example.com/v1"}]}),
+        ] {
+            let mut bad = json!({"userUrl":true});
+            bad.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let bad: Network = serde_json::from_value(bad).unwrap();
+            assert!(!bad.valid(&Values::new()));
+        }
+    }
+
+    #[test]
+    fn https_failures_report_a_safe_reason_without_the_response_body() {
+        let response = ureq::Response::new(403, "Forbidden", "不应交给插件的响应正文").unwrap();
+        let result = read_state(Err(fetch_error(ureq::Error::Status(403, response))));
+        assert_eq!(serde_json::to_value(result).unwrap(), serde_json::json!({
+            "status":"offline", "reason":{"kind":"http_status","code":403}
+        }));
+        let timeout = read_state(Err(io::Error::new(io::ErrorKind::TimedOut, "自定义超时详情")));
+        assert_eq!(serde_json::to_value(timeout).unwrap(), serde_json::json!({
+            "status":"offline", "reason":{"kind":"timeout"}
+        }));
     }
 
     #[test]

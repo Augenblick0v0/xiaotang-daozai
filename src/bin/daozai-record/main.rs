@@ -169,9 +169,9 @@ fn script(drag: PathBuf) -> Vec<Act> {
         Wait(0.15),
         Click,
         Wait(0.9),
-        Move(p(78.0, 109.0), 0.45),
+        Move(p(180.0, 43.0), 0.45),
         Wait(0.2),
-        Click, // 加一个
+        Click, // 输入待办
         Wait(0.5),
         Type("写"),
         Wait(0.12),
@@ -181,7 +181,7 @@ fn script(drag: PathBuf) -> Vec<Act> {
         Wait(0.5),
         Enter,
         Wait(0.9),
-        Move(p(212.0, 46.0), 0.45),
+        Move(p(136.0, 64.5), 0.45),
         Wait(0.2),
         Click, // 勾掉
         Wait(1.4),
@@ -450,6 +450,7 @@ fn main() {
             screen_locked:false,
             recording:true,
             fullscreen_hidden:false,
+            island_hotkey_pressed:false,
             browser_at_top:None,
             media: media.np.clone(),
             volume: Some((62, false)),

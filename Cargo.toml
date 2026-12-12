@@ -1,6 +1,6 @@
 [package]
 name = "daozai"
-version = "0.6.74"
+version = "0.6.76"
 edition = "2021"
 license = "MIT"
 description = "岛仔：Windows 顶部的桌面伙伴与信息岛"
@@ -115,7 +115,7 @@ windows = { version = "0.58", features = [
   "Win32_System_Diagnostics_Debug",
   "Win32_Storage_FileSystem",
   "Win32_Storage_Packaging_Appx",
-  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_XboxController",
   "Win32_UI_Input_Ime", "Win32_UI_TextServices",
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
@@ -138,7 +138,7 @@ windows = { version = "0.58", features = [
   "Win32_Devices_Properties",
   "Win32_Devices_Bluetooth",
   "Devices_Bluetooth", "Devices_Enumeration", "Devices_Bluetooth_GenericAttributeProfile",
-  "Devices_Bluetooth_Advertisement", "implement",
+  "Devices_Bluetooth_Advertisement", "Devices_Power", "Gaming_Input", "implement",
 ] }
 windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Devices_Display", "Win32_Security", "Win32_System_EventLog", "Win32_System_ProcessStatus"] }
 # v0.5.5 邮件：IMAP 走系统 TLS，凭据进 Windows 凭据管理器。

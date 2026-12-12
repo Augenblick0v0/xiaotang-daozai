@@ -41,18 +41,22 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "card", runtime: "js", role: Role::Output(Surface::TasksCard) },
     Capability { name: "calendar.marker", runtime: "js", role: Role::Output(Surface::CalendarMarker) },
     Capability { name: "quota.source", runtime: "js", role: Role::Output(Surface::Quota) },
+    Capability { name: "quota.read", runtime: "js", role: Role::Helper },
     Capability { name: "status.page", runtime: "js", role: Role::Output(Surface::StatusPage) },
     Capability { name: "status.canvas", runtime: "js", role: Role::CanvasOutput },
+    Capability { name: "appearance.christmas", runtime: "js", role: Role::Helper },
     Capability { name: "island.pinned", runtime: "js", role: Role::Output(Surface::IslandPinned) },
     Capability { name: "settings", runtime: "*", role: Role::Helper },
     Capability { name: "timer", runtime: "js", role: Role::Helper },
     Capability { name: "storage", runtime: "js", role: Role::Helper },
     Capability { name: "action", runtime: "js", role: Role::Helper },
+    Capability { name: "apps.launch", runtime: "js", role: Role::Helper },
     Capability { name: "browser.open", runtime: "js", role: Role::Helper },
     Capability { name: "event", runtime: "js", role: Role::Helper },
     Capability { name: "notice", runtime: "js", role: Role::Helper },
     Capability { name: "file.drop", runtime: "js", role: Role::Helper },
     Capability { name: "navigation.goto", runtime: "js", role: Role::Helper },
+    Capability { name: "selection.read", runtime: "js", role: Role::Helper },
     Capability { name: "codex.tasks", runtime: "js", role: Role::Helper },
     Capability { name: "input.state", runtime: "js", role: Role::Helper },
     Capability {
@@ -139,6 +143,12 @@ pub(super) fn check(runtime: &str, owner: &str, names: &[String]) -> Result<Vec<
     }
     if seen.contains("browser.open") && !seen.contains("action") {
         return Err("打开浏览器链接需要同时声明 action".into());
+    }
+    if seen.contains("quota.read") && owner != "status" {
+        return Err("AI 额度只读权限仅适用于独立状态页".into());
+    }
+    if seen.contains("apps.launch") && (!cfg!(windows) || owner != "status" || !seen.contains("action")) {
+        return Err("本机应用启动需要 Windows 独立状态页和 action 能力".into());
     }
     if seen.contains("status.canvas") && !seen.contains("status.page") {
         return Err("自绘画布需要同时声明 status.page".into());

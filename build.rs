@@ -39,6 +39,15 @@ fn main() {
         return;
     }
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if env::var_os("CARGO_FEATURE_SDK_JS").is_some() {
+        println!("cargo:rerun-if-changed=vendor/xiaotang-xmas");
+        let status = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "vendor/xiaotang-xmas/build.ps1", "-OutputPath"])
+            .arg(out_dir.join("daozai-christmas-desktop.exe"))
+            .status()
+            .expect("无法启动圣诞桌面组件构建");
+        assert!(status.success(), "圣诞桌面组件构建失败");
+    }
     if let Some(path) = env::var_os("DAOZAI_BUNDLED_HALO") {
         let path = PathBuf::from(path);
         println!("cargo:rerun-if-changed={}", path.display());

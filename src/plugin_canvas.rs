@@ -13,6 +13,8 @@ const MAX_DEPTH: usize = 8;
 const MAX_PATH_COMMANDS: usize = 4000;
 const MAX_TEXT: usize = 2000;
 const COORD_LIMIT: f32 = 2000.0;
+pub(crate) const PINNED_DEFAULT_HEIGHT: f32 = 22.0;
+pub(crate) const PINNED_MAX_HEIGHT: u32 = 28;
 
 pub(crate) type Point = [Num; 2];
 pub(crate) type Bounds = [Num; 4];
@@ -48,11 +50,11 @@ impl Canvas {
         let width = obj.remove("width").and_then(|width| width.as_f64())
             .filter(|width| (1.0..=156.0).contains(width))
             .ok_or("常驻画布宽度须在 1 到 156 之间")?;
-        obj.entry("height").or_insert(serde_json::json!(22));
+        obj.entry("height").or_insert(serde_json::json!(PINNED_DEFAULT_HEIGHT));
         let raw: RawCanvas = serde_json::from_value(value)
             .map_err(|error| format!("常驻画布格式有误（{error}）"))?;
-        if raw.height != 22.0 {
-            return Err("常驻画布高度须为 22".into());
+        if !(PINNED_DEFAULT_HEIGHT..=PINNED_MAX_HEIGHT as f32).contains(&raw.height) {
+            return Err("常驻画布高度须在 22 到 28 之间".into());
         }
         Ok((width as f32, Self::parse_nodes(raw, true)?))
     }
@@ -128,6 +130,11 @@ pub(crate) fn valid_image_path(path: &str) -> bool {
         && path.rsplit_once('.').is_some_and(|(_, ext)| {
             ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("svg")
         })
+}
+
+pub(crate) fn app_image_key(path: &str) -> Option<&str> {
+    let key = path.strip_prefix("app:")?;
+    (key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(key)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -705,7 +712,7 @@ impl Budget<'_> {
         if let Some(image) = raw.image.take() {
             let rect = raw.rect.take().ok_or("画布图片缺少 rect")?;
             self.bounds(&rect)?;
-            if !valid_image_path(&image) {
+            if !valid_image_path(&image) && app_image_key(&image).is_none() {
                 return Err(format!("画布图片须为包内 PNG 或 SVG（{image}）"));
             }
             return Ok(Kind::Image {
@@ -895,6 +902,11 @@ impl Budget<'_> {
             }
             if let Some(fill) = &hover.fill {
                 self.color(fill)?;
+            }
+            if !hover.details.is_empty() && (hover.hint.is_some() || raw.hit.is_none() || hover.details.len() > 10
+                || hover.details.iter().any(|line| !crate::plugin_status::valid_text(line, 96)))
+            {
+                return Err("画布悬停详情需要可聚焦的点击区域及 1 至 10 行有效文字".into());
             }
             if let Some(hint) = &hover.hint {
                 if !crate::plugin_status::valid_text(hint, 40) {

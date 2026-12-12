@@ -8,7 +8,7 @@ use windows::{core::{w, PCWSTR}, Win32::{
 
 use crate::messenger::{OpenError,Unread};
 use crate::messenger::windows::*;
-use crate::model::WechatWakeShortcut;
+use crate::model::KeyCombination;
 
 pub(crate) const ADAPTER:NativeAdapter=NativeAdapter{
     paths:installed_paths,main_frame:wechat_main_frame,accounts:None,ready:|_|true,strict_window:false,
@@ -34,13 +34,28 @@ unsafe fn visible_wechat_window(unread:Unread,paths:&[String],check_owner:bool)-
     account_main_window(unread.pid,unread.source,paths)
 }
 
-pub(crate) fn open_wechat(unread:Unread,paths:&[String],allow_tray:bool,shortcut:Option<WechatWakeShortcut>)->Result<(),OpenError>{
+/// 第三方任务栏隐藏了托盘按钮时，只恢复产生本次提醒的微信主窗口。
+unsafe fn hidden_notified_main(unread:Unread,paths:&[String])->Option<HWND>{
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow,MONITOR_DEFAULTTONULL};
+    let window=HWND(unread.window as *mut _);
+    if unread.pid==0 || !IsWindow(window).as_bool() || IsWindowVisible(window).as_bool()
+        || GetWindow(window,GW_OWNER).is_ok() || !matches(window,paths)
+        || account_pid(window_pid(window),paths)!=unread.pid {return None;}
+    let rect=window_rect(window);
+    if rect.right-rect.left<300 || rect.bottom-rect.top<300 || MonitorFromWindow(window,MONITOR_DEFAULTTONULL).0.is_null(){return None;}
+    wechat_main_frame(&class_name(window),GetWindowLongW(window,GWL_STYLE) as u32,GetWindowLongW(window,GWL_EXSTYLE) as u32).then_some(window)
+}
+
+pub(crate) fn open_wechat(unread:Unread,paths:&[String],allow_tray:bool,shortcut:Option<KeyCombination>)->Result<(),OpenError>{
     unsafe{
         if let Some(target)=visible_wechat_window(unread,paths,shortcut.is_some()){
             wake_step(format!("切前台 {}",describe_window(target)));
             if IsIconic(target).as_bool(){ShowWindowAsync(target,SW_RESTORE).ok().map_err(|_|{wake_step("还原最小化窗口失败");OpenError::Failed("请从任务栏打开微信".into())})?;}
-            if SetForegroundWindow(target).as_bool(){wake_step("系统已接受");return Ok(());}
-            wake_step("系统拒绝切前台");
+            let requested=SetForegroundWindow(target).as_bool();
+            if (requested || IsIconic(target).as_bool()) && wait_for_wechat_foreground(unread,paths,Duration::from_millis(400)){
+                wake_step("目标账号的主窗口已到前台");return Ok(());
+            }
+            wake_step("未确认目标账号到达前台");
         }else{wake_step("没有该账号可见的微信主窗口");}
     }
     let shortcut_sent=shortcut.is_some_and(|shortcut|unsafe{send_wechat_shortcut(unread,paths,shortcut)});
@@ -63,7 +78,7 @@ fn single_shortcut_account(unread:Unread,hosts:&[(u32,HWND)])->bool{
         && matches!(hosts,[(pid,_)] if *pid==unread.pid)
 }
 
-unsafe fn send_wechat_shortcut(unread:Unread,paths:&[String],shortcut:WechatWakeShortcut)->bool{
+unsafe fn send_wechat_shortcut(unread:Unread,paths:&[String],shortcut:KeyCombination)->bool{
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     if !single_shortcut_account(unread,&tray_hosts(paths)) || visible_wechat_window(unread,paths,true).is_some(){
         wake_step("未发送快捷键：无法确认唯一的隐藏微信账号");return false;
@@ -84,9 +99,9 @@ unsafe fn send_wechat_shortcut(unread:Unread,paths:&[String],shortcut:WechatWake
     sent>=presses
 }
 
-fn shortcut_inputs(shortcut:WechatWakeShortcut)->Vec<windows::Win32::UI::Input::KeyboardAndMouse::INPUT>{
+fn shortcut_inputs(shortcut:KeyCombination)->Vec<windows::Win32::UI::Input::KeyboardAndMouse::INPUT>{
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    let modifiers=[(WechatWakeShortcut::CTRL,VK_CONTROL),(WechatWakeShortcut::ALT,VK_MENU),(WechatWakeShortcut::SHIFT,VK_SHIFT)];
+    let modifiers=[(KeyCombination::CTRL,VK_CONTROL),(KeyCombination::ALT,VK_MENU),(KeyCombination::SHIFT,VK_SHIFT)];
     let keys:Vec<_>=modifiers.into_iter().filter_map(|(mask,key)|(shortcut.modifiers&mask!=0).then_some(key))
         .chain(std::iter::once(VIRTUAL_KEY(shortcut.key))).collect();
     let keyboard=|key,flags|INPUT{r#type:INPUT_KEYBOARD,Anonymous:INPUT_0{ki:KEYBDINPUT{wVk:key,dwFlags:flags,..Default::default()}}};
@@ -292,7 +307,11 @@ unsafe fn reveal_taskbar(ui:&windows::Win32::UI::Accessibility::IUIAutomation,ta
     wait()
 }
 
-unsafe fn tray_overflow_button(ui:&windows::Win32::UI::Accessibility::IUIAutomation,taskbar:HWND)->Option<windows::Win32::UI::Accessibility::IUIAutomationElement>{
+fn overflow_button_name(name: &str) -> bool {
+    matches!(name.trim().to_ascii_lowercase().as_str(), "显示隐藏的图标" | "顯示隱藏的圖示" | "show hidden icons")
+}
+
+unsafe fn tray_overflow_button(ui:&windows::Win32::UI::Accessibility::IUIAutomation,taskbar:HWND,require_unique_name:bool)->Option<windows::Win32::UI::Accessibility::IUIAutomationElement>{
     use windows::Win32::UI::Accessibility::*;
     let usable=|item:&IUIAutomationElement|item.CurrentIsEnabled().is_ok_and(|b|b.as_bool())
         && item.CurrentIsOffscreen().is_ok_and(|b|!b.as_bool())
@@ -302,19 +321,108 @@ unsafe fn tray_overflow_button(ui:&windows::Win32::UI::Accessibility::IUIAutomat
     let legacy=FindWindowExW(taskbar,None,w!("TrayNotifyWnd"),PCWSTR::null()).ok()
         .and_then(|tray|FindWindowExW(tray,None,w!("Button"),PCWSTR::null()).ok())
         .and_then(|button|ui.ElementFromHandle(button).ok());
-    if let Some(button)=legacy.filter(usable){return Some(button);}
+    let legacy = legacy.filter(usable);
+    if !require_unique_name && legacy.is_some() { return legacy; }
     let items=ui.ElementFromHandle(taskbar).ok()?.FindAll(TreeScope_Descendants,&ui.CreateTrueCondition().ok()?).ok()?;
-    let mut found=None;
+    let mut found = legacy.filter(|button| button.CurrentName().is_ok_and(|name| overflow_button_name(&name.to_string())));
     for i in 0..items.Length().ok()?{
         let Ok(item)=items.GetElement(i) else{continue;};
         if item.CurrentControlType().ok()!=Some(UIA_ButtonControlTypeId)
-            || !item.CurrentName().is_ok_and(|name|matches!(name.to_string().trim().to_ascii_lowercase().as_str(),"显示隐藏的图标"|"顯示隱藏的圖示"|"show hidden icons"))
+            || !item.CurrentName().is_ok_and(|name|overflow_button_name(&name.to_string()))
             || !usable(&item){continue;}
         // 多个不同的折叠按钮时不猜，避免打开错误的通知区域。
         if let Some(previous)=&found{if !ui.CompareElements(previous,&item).ok()?.as_bool(){return None;}}
         found=Some(item);
     }
     found
+}
+
+const OVERFLOW_WINDOW_CLASSES: [PCWSTR; 2] = [
+    w!("TopLevelWindowForOverflowXamlIsland"), w!("NotifyIconOverflowWindow"),
+];
+static TRAY_INTERACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HiddenIconsError {
+    Busy,
+    TaskbarUnavailable,
+    ButtonUnavailable,
+    PanelUnavailable,
+}
+
+unsafe fn invoke_tray_button(button: &windows::Win32::UI::Accessibility::IUIAutomationElement) -> bool {
+    use windows::Win32::UI::Accessibility::{IUIAutomationInvokePattern, UIA_InvokePatternId};
+    button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+        .and_then(|pattern| pattern.Invoke()).is_ok()
+}
+
+/// 同一个 Explorer 只应有一个可见的原生折叠区。系统决定面板所在的屏幕。
+unsafe fn visible_overflow_panel(pid: u32) -> Result<Option<HWND>, HiddenIconsError> {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONULL};
+    let mut found = None;
+    for class in OVERFLOW_WINDOW_CLASSES {
+        let mut previous = HWND::default();
+        while let Ok(window) = FindWindowExW(HWND::default(), previous, class, PCWSTR::null()) {
+            previous = window;
+            if window_pid(window) == pid && IsWindowVisible(window).as_bool()
+                && !MonitorFromWindow(window, MONITOR_DEFAULTTONULL).0.is_null()
+            {
+                if found.is_some() { return Err(HiddenIconsError::PanelUnavailable); }
+                found = Some(window);
+            }
+        }
+    }
+    Ok(found)
+}
+
+unsafe fn show_hidden_icons_for_taskbar(
+    ui: &windows::Win32::UI::Accessibility::IUIAutomation, taskbar: HWND, autohide: bool,
+) -> Result<(), HiddenIconsError> {
+    let pid = window_pid(taskbar);
+    if pid == 0 { return Err(HiddenIconsError::TaskbarUnavailable); }
+    if visible_overflow_panel(pid)?.is_some() { return Ok(()); }
+    if autohide && !reveal_taskbar(ui, taskbar) { return Err(HiddenIconsError::TaskbarUnavailable); }
+    let button = tray_overflow_button(ui, taskbar, true).ok_or(HiddenIconsError::ButtonUnavailable)?;
+    if window_pid(taskbar) != pid { return Err(HiddenIconsError::TaskbarUnavailable); }
+    // 等待任务栏展开期间，用户可能已自行打开面板。
+    if visible_overflow_panel(pid)?.is_some() { return Ok(()); }
+    if !invoke_tray_button(&button) { return Err(HiddenIconsError::PanelUnavailable); }
+    let until = Instant::now() + Duration::from_millis(1500);
+    loop {
+        if window_pid(taskbar) != pid { return Err(HiddenIconsError::TaskbarUnavailable); }
+        if visible_overflow_panel(pid)?.is_some() { return Ok(()); }
+        if Instant::now() >= until { return Err(HiddenIconsError::PanelUnavailable); }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 从用户主动点击启动的后台线程打开折叠区，确认后由用户操作。
+pub(crate) fn open_hidden_icons() -> Result<(), HiddenIconsError> {
+    use windows::{core::Interface, Win32::{System::Com::*, UI::{Accessibility::*, HiDpi::*}}};
+    let _interaction = match TRAY_INTERACTION.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(HiddenIconsError::Busy),
+    };
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(|_| HiddenIconsError::PanelUnavailable)?;
+        let dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let result = (|| {
+            // 每次重新找主任务栏。Explorer 重建后，旧窗口和无障碍元素可能已失效。
+            let taskbar = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
+                .map_err(|_| HiddenIconsError::TaskbarUnavailable)?;
+            let ui: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .map_err(|_| HiddenIconsError::PanelUnavailable)?;
+            if let Ok(timed) = ui.cast::<IUIAutomation2>() {
+                let _ = timed.SetConnectionTimeout(2500);
+                let _ = timed.SetTransactionTimeout(2500);
+            }
+            show_hidden_icons_for_taskbar(&ui, taskbar, taskbar_autohide())
+        })();
+        if !dpi.0.is_null() { let _ = SetThreadDpiAwarenessContext(dpi); }
+        CoUninitialize();
+        result
+    }
 }
 
 /// 微信缩在托盘时：通过无障碍接口按下该账号自己的托盘按钮，由微信自己唤起主窗口。
@@ -403,14 +511,13 @@ fn open_wechat_from_tray_impl(unread:Unread,shortcut_sent:bool)->Result<(),Strin
             log.step(format!("资源管理器覆盖该点的其他窗口：{}",if find.found.is_empty(){"无".into()}else{find.found.iter().map(|h|format!("{} {:#x}",class_name(*h),h.0 as usize)).collect::<Vec<_>>().join("，")}));
             find.found.into_iter().take(4).find_map(|window|button_at(window,icon,log))
         };
-        let invoke=|element:&IUIAutomationElement|->bool{
-            element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).and_then(|p|p.Invoke()).is_ok()
-        };
+        let invoke=|element:&IUIAutomationElement|invoke_tray_button(element);
         let still_over_icon=|button:&IUIAutomationElement,host:HWND,id:u32|
             tray_rect(host,id).zip(button.CurrentBoundingRectangle().ok()).is_some_and(|(r,b)|button_sized(r,b));
         // 新版 Win11 与旧式（Windows 10 / 早期 Win11）的折叠区窗口。
-        let overflow_open=||[w!("TopLevelWindowForOverflowXamlIsland"),w!("NotifyIconOverflowWindow")].into_iter()
+        let overflow_open=||OVERFLOW_WINDOW_CLASSES.into_iter()
             .find_map(|class|FindWindowW(class,PCWSTR::null()).ok().filter(|h|IsWindowVisible(*h).as_bool()));
+        let _interaction = TRAY_INTERACTION.lock().unwrap_or_else(|error| error.into_inner());
         let Ok(taskbar)=FindWindowW(w!("Shell_TrayWnd"),PCWSTR::null()) else {return Err(log.fail("T3","找不到任务栏"));};
         // 任务栏自动隐藏时缩在屏幕外，无障碍树里没有托盘按钮：先让它弹出来（与鼠标移到屏幕边缘相同），
         // 微信切到前台后任务栏会自己缩回去。
@@ -455,7 +562,7 @@ fn open_wechat_from_tray_impl(unread:Unread,shortcut_sent:bool)->Result<(),Strin
             let mut target=by_exclusion();
             let mut opened=None;
             if target.is_none() && overflow_open().is_none(){
-                let chevron=tray_overflow_button(&ui,taskbar);
+                let chevron=tray_overflow_button(&ui,taskbar,false);
                 if let Some(result)=finish_shortcut(&mut log){return result;}
                 if let Some(button)=chevron.filter(|b|invoke(b)){
                     opened=Some(button);
@@ -478,7 +585,14 @@ fn open_wechat_from_tray_impl(unread:Unread,shortcut_sent:bool)->Result<(),Strin
             let pressed=target.as_ref().is_some_and(invoke);
             if !pressed{
                 if overflow_open().is_some(){if let Some(button)=opened{let _=invoke(&button);}}
-                return Err(log.fail("T1","无法唯一确认该账号的托盘按钮，请手动打开微信"));
+                if let Some(window)=hidden_notified_main(unread,&paths) {
+                    if ShowWindowAsync(window,SW_RESTORE).as_bool() {
+                        let _=SetForegroundWindow(window);
+                        wake_step("托盘按钮不可用，已请求还原提醒对应的微信主窗口");
+                        return confirmed(account.pid,&mut log);
+                    }
+                }
+                return Err(log.fail("T1","未找到该账号的托盘按钮或主窗口，可在岛仔设置中选择微信唤起快捷键"));
             }
             return confirmed(account.pid,&mut log);
         };
@@ -506,7 +620,7 @@ fn open_wechat_from_tray_impl(unread:Unread,shortcut_sent:bool)->Result<(),Strin
             chevron=button;from_chevron=true;
         } else {
             // 图标可能仍报告收起时的位置；两种识别路径都通过系统折叠按钮展开后重新定位。
-            let Some(element)=tray_overflow_button(&ui,taskbar) else {return Err(log.fail("T3","任务栏上找不到微信托盘按钮或隐藏图标按钮"));};
+            let Some(element)=tray_overflow_button(&ui,taskbar,false) else {return Err(log.fail("T3","任务栏上找不到微信托盘按钮或隐藏图标按钮"));};
             log.step(format!("任务栏上未命中；折叠按钮：{}",describe_element(&element)));
             if let Some(result)=finish_shortcut(&mut log){return result;}
             if !was_open && !invoke(&element){return Err(log.fail("T5","折叠按钮无法按下"));}
@@ -784,7 +898,7 @@ mod tests {
         let target = Unread { source: Messenger::Wechat, pid, window: 0 };
         assert!(unsafe { visible_wechat_window(target, &paths, true) }.is_none(),
             "WeChat main window is visible; no input sent");
-        let combo = WechatWakeShortcut::parse("Alt+Space").expect("Alt+Space must parse");
+        let combo = KeyCombination::parse("Alt+Space").expect("Alt+Space must parse");
         take_wake_steps();
         let result = open_wechat(target, &paths, false, Some(combo));
         let steps = take_wake_steps();
@@ -799,7 +913,7 @@ mod tests {
     #[test]
     fn wechat_shortcut_space_emits_the_windows_virtual_key() {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        let chord = WechatWakeShortcut::parse("Alt+Space").unwrap();
+        let chord = KeyCombination::parse("Alt+Space").unwrap();
         let events = shortcut_inputs(chord);
         let values: Vec<_> = events.iter().map(|event| unsafe {
             let input = event.Anonymous.ki;
@@ -815,7 +929,7 @@ mod tests {
     fn wechat_shortcut_presses_the_combination_and_releases_it_in_reverse(){
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         let key=VIRTUAL_KEY(u16::from(b'W'));
-        let events=shortcut_inputs(WechatWakeShortcut{modifiers:WechatWakeShortcut::CTRL|WechatWakeShortcut::ALT,key:key.0});
+        let events=shortcut_inputs(KeyCombination{modifiers:KeyCombination::CTRL|KeyCombination::ALT,key:key.0});
         let events:Vec<_>=events.iter().map(|event|unsafe{(event.Anonymous.ki.wVk,event.Anonymous.ki.dwFlags)}).collect();
         let down=KEYBD_EVENT_FLAGS(0);
         let up=KEYEVENTF_KEYUP;
@@ -915,6 +1029,22 @@ mod tests {
         assert_eq!(account_tray_pid(50,&[100,200,300,400],&parents),None);
     }
     #[test]
+    fn hidden_alert_window_requires_the_same_account_and_installation(){unsafe{
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        unsafe extern "system" fn proc(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{DefWindowProcW(h,m,w,l)}
+        let instance=GetModuleHandleW(None).unwrap().into();
+        let class=w!("WeChatMainWndForPC");
+        RegisterClassW(&WNDCLASSW{lpfnWndProc:Some(proc),hInstance:instance,lpszClassName:class,..Default::default()});
+        let window=CreateWindowExW(WINDOW_EX_STYLE(0),class,w!("微信"),WS_OVERLAPPEDWINDOW,64,64,600,500,None,None,instance,None).unwrap();
+        let paths=[normalized(&std::env::current_exe().unwrap().to_string_lossy())];
+        let unread=Unread{source:crate::app::Messenger::Wechat,pid:std::process::id(),window:window.0 as isize};
+        assert_eq!(hidden_notified_main(unread,&paths),Some(window));
+        assert!(hidden_notified_main(Unread{pid:0,..unread},&paths).is_none());
+        assert!(hidden_notified_main(unread,&[]).is_none());
+        DestroyWindow(window).unwrap();
+        assert!(hidden_notified_main(unread,&paths).is_none());
+    }}
+    #[test]
     fn offscreen_wechat_frame_is_not_treated_as_open(){unsafe{
         // 复现双开主号：有一个「可见」但不在任何显示器上的微信窗口，过去会被当成主窗口「切换」过去，用户什么也看不到。
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -945,7 +1075,12 @@ mod tests {
     struct TrayFixture {window:HWND,thread:Option<std::thread::JoinHandle<()>>,clicks:std::sync::Arc<std::sync::atomic::AtomicUsize>}
     impl TrayFixture {
         fn new(legacy:bool,buttons:&[(&str,bool,bool)])->Self{
+            Self::with_overflow(legacy, buttons, false)
+        }
+
+        fn with_overflow(legacy:bool,buttons:&[(&str,bool,bool)],show_panel:bool)->Self{
             use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+            struct Data { clicks: Arc<AtomicUsize>, panel: Option<HWND> }
             let buttons=buttons.iter().map(|(name,enabled,visible)|(name.to_string(),*enabled,*visible)).collect::<Vec<_>>();
             let clicks=Arc::new(AtomicUsize::new(0));let received=clicks.clone();
             let (tx,rx)=std::sync::mpsc::channel();
@@ -953,20 +1088,37 @@ mod tests {
                 use windows::Win32::{Foundation::COLORREF,System::LibraryLoader::GetModuleHandleW,UI::Input::KeyboardAndMouse::EnableWindow};
                 unsafe extern "system" fn proc(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
                     if m==WM_COMMAND {
-                        let clicks=GetWindowLongPtrW(h,GWLP_USERDATA) as *const AtomicUsize;
-                        if !clicks.is_null(){(*clicks).fetch_add(1,Ordering::SeqCst);}
+                        let data=GetWindowLongPtrW(h,GWLP_USERDATA) as *const Data;
+                        if let Some(data)=data.as_ref() {
+                            data.clicks.fetch_add(1,Ordering::SeqCst);
+                            if let Some(panel)=data.panel { let _=ShowWindow(panel,SW_SHOWNOACTIVATE); }
+                        }
                     }
                     if m==WM_DESTROY{PostQuitMessage(0);}
                     DefWindowProcW(h,m,w,l)
                 }
-                unsafe extern "system" fn child_proc(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{DefWindowProcW(h,m,w,l)}
+                unsafe extern "system" fn child_proc(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
+                    if m==WM_COMMAND {
+                        if let Ok(parent)=GetParent(h) { return SendMessageW(parent,m,w,l); }
+                    }
+                    DefWindowProcW(h,m,w,l)
+                }
                 let instance=GetModuleHandleW(None).unwrap().into();
                 RegisterClassW(&WNDCLASSW{lpfnWndProc:Some(proc),hInstance:instance,lpszClassName:w!("DaozaiTrayFixture"),..Default::default()});
                 RegisterClassW(&WNDCLASSW{lpfnWndProc:Some(child_proc),hInstance:instance,lpszClassName:w!("TrayNotifyWnd"),..Default::default()});
                 // 透明窗口只提供系统无障碍控件，不显示界面，也不抢占前台。
                 let window=CreateWindowExW(WS_EX_LAYERED|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,w!("DaozaiTrayFixture"),w!(""),WS_POPUP,10,10,240,220,None,None,instance,None).unwrap();
                 SetLayeredWindowAttributes(window,COLORREF(0),0,LWA_ALPHA).unwrap();
-                SetWindowLongPtrW(window,GWLP_USERDATA,Arc::as_ptr(&received) as isize);
+                let panel = show_panel.then(|| {
+                    let class = OVERFLOW_WINDOW_CLASSES[usize::from(legacy)];
+                    RegisterClassW(&WNDCLASSW{lpfnWndProc:Some(child_proc),hInstance:instance,lpszClassName:class,..Default::default()});
+                    let panel=CreateWindowExW(WS_EX_LAYERED|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,
+                        class,w!(""),WS_POPUP,20,60,160,140,window,None,instance,None).unwrap();
+                    SetLayeredWindowAttributes(panel,COLORREF(0),0,LWA_ALPHA).unwrap();
+                    panel
+                });
+                let data=Data{clicks:received,panel};
+                SetWindowLongPtrW(window,GWLP_USERDATA,&data as *const Data as isize);
                 let parent=if legacy{CreateWindowExW(WINDOW_EX_STYLE(0),w!("TrayNotifyWnd"),w!(""),WS_CHILD|WS_VISIBLE,0,0,240,220,window,None,instance,None).unwrap()}else{window};
                 for (i,(name,enabled,visible)) in buttons.iter().enumerate(){
                     let style=WS_CHILD|if *visible{WS_VISIBLE}else{WINDOW_STYLE(0)};
@@ -982,14 +1134,77 @@ mod tests {
     impl Drop for TrayFixture{fn drop(&mut self){unsafe{let _=PostMessageW(self.window,WM_CLOSE,WPARAM(0),LPARAM(0));}if let Some(thread)=self.thread.take(){thread.join().unwrap();}}}
 
     #[test]
+    fn hidden_icons_hands_off_the_unique_visible_panel_without_toggling_it_again(){unsafe{
+        use std::sync::atomic::Ordering;
+        use windows::Win32::{System::Com::*,UI::Accessibility::*};
+        let _=CoInitializeEx(None,COINIT_MULTITHREADED);
+        let ui:IUIAutomation=CoCreateInstance(&CUIAutomation8,None,CLSCTX_INPROC_SERVER).unwrap();
+        for legacy in [false, true] {
+            let fixture=TrayFixture::with_overflow(legacy,&[("显示隐藏的图标",true,true)],true);
+            assert_eq!(show_hidden_icons_for_taskbar(&ui,fixture.window,true),Ok(()), "旧式布局={legacy}");
+            let pid=window_pid(fixture.window);
+            assert!(visible_overflow_panel(pid).unwrap().is_some());
+            assert_eq!(show_hidden_icons_for_taskbar(&ui,fixture.window,true),Ok(()));
+            assert!(visible_overflow_panel(pid).unwrap().is_some());
+            assert_eq!(fixture.clicks.load(Ordering::SeqCst),1);
+        }
+    }}
+
+    #[test]
+    fn hidden_icons_rejects_missing_ambiguous_and_stale_targets(){unsafe{
+        use std::sync::atomic::Ordering;
+        use windows::Win32::{System::Com::*,UI::Accessibility::*};
+        let _=CoInitializeEx(None,COINIT_MULTITHREADED);
+        let ui:IUIAutomation=CoCreateInstance(&CUIAutomation8,None,CLSCTX_INPROC_SERVER).unwrap();
+        for buttons in [vec![],vec![("其他按钮",true,true)],vec![("显示隐藏的图标",true,true),("Show hidden icons",true,true)]] {
+            let fixture=TrayFixture::new(false,&buttons);
+            assert_eq!(show_hidden_icons_for_taskbar(&ui,fixture.window,false),Err(HiddenIconsError::ButtonUnavailable));
+            assert_eq!(fixture.clicks.load(Ordering::SeqCst),0);
+        }
+        let fixture=TrayFixture::new(false,&[]);
+        let stale_taskbar=fixture.window;
+        drop(fixture);
+        assert_eq!(show_hidden_icons_for_taskbar(&ui,stale_taskbar,false),Err(HiddenIconsError::TaskbarUnavailable));
+        let fixture=TrayFixture::new(false,&[("显示隐藏的图标",true,true)]);
+        assert_eq!(show_hidden_icons_for_taskbar(&ui,fixture.window,false),Err(HiddenIconsError::PanelUnavailable));
+        assert_eq!(fixture.clicks.load(Ordering::SeqCst),1);
+    }}
+
+    #[test]
+    fn hidden_icons_does_not_choose_between_two_visible_panels(){unsafe{
+        use std::sync::atomic::Ordering;
+        use windows::Win32::{System::Com::*,UI::Accessibility::*};
+        let _=CoInitializeEx(None,COINIT_MULTITHREADED);
+        let ui:IUIAutomation=CoCreateInstance(&CUIAutomation8,None,CLSCTX_INPROC_SERVER).unwrap();
+        let modern=TrayFixture::with_overflow(false,&[("显示隐藏的图标",true,true)],true);
+        let legacy=TrayFixture::with_overflow(true,&[("显示隐藏的图标",true,true)],true);
+        assert_eq!(show_hidden_icons_for_taskbar(&ui,modern.window,false),Ok(()));
+        assert!(invoke_tray_button(&tray_overflow_button(&ui,legacy.window,true).unwrap()));
+        let until=Instant::now()+Duration::from_secs(2);
+        while visible_overflow_panel(window_pid(modern.window)).is_ok() && Instant::now()<until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(show_hidden_icons_for_taskbar(&ui,modern.window,false),Err(HiddenIconsError::PanelUnavailable));
+        assert_eq!(modern.clicks.load(Ordering::SeqCst),1);
+    }}
+
+    #[test]
+    fn hidden_icons_leaves_an_in_progress_tray_interaction_alone() {
+        let _interaction=TRAY_INTERACTION.lock().unwrap();
+        assert_eq!(open_hidden_icons(),Err(HiddenIconsError::Busy));
+    }
+
+    #[test]
     fn tray_overflow_button_supports_legacy_and_modern_layouts(){unsafe{
         use windows::Win32::{System::Com::*,UI::Accessibility::*};
         let _=CoInitializeEx(None,COINIT_MULTITHREADED);
         let ui:IUIAutomation=CoCreateInstance(&CUIAutomation8,None,CLSCTX_INPROC_SERVER).unwrap();
         for legacy in [true,false]{
             let fixture=TrayFixture::new(legacy,&[("显示隐藏的图标",true,true)]);
-            let button=tray_overflow_button(&ui,fixture.window).unwrap_or_else(||panic!("未找到折叠按钮，旧式布局={legacy}"));
+            let button=tray_overflow_button(&ui,fixture.window,false).unwrap_or_else(||panic!("未找到折叠按钮，旧式布局={legacy}"));
             assert_eq!(button.CurrentName().unwrap().to_string(),"显示隐藏的图标");
+            let strict=tray_overflow_button(&ui,fixture.window,true).expect("独立入口应识别同一个折叠按钮");
+            assert!(ui.CompareElements(&button,&strict).unwrap().as_bool());
             button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).unwrap().Invoke().unwrap();
             if !legacy{
                 let until=Instant::now()+Duration::from_secs(2);
@@ -1007,16 +1222,16 @@ mod tests {
         for legacy in [true,false]{
             for buttons in [vec![("显示隐藏的图标",false,true)],vec![("显示隐藏的图标",true,false)]]{
                 let fixture=TrayFixture::new(legacy,&buttons);
-                assert!(tray_overflow_button(&ui,fixture.window).is_none(),"不得点击不可用的按钮：{buttons:?}");
+                assert!(tray_overflow_button(&ui,fixture.window,false).is_none(),"不得点击不可用的按钮：{buttons:?}");
             }
         }
         for buttons in [vec![("微信",true,true)],vec![("显示隐藏的图标",true,true),("Show hidden icons",true,true)]]{
             let fixture=TrayFixture::new(false,&buttons);
-            assert!(tray_overflow_button(&ui,fixture.window).is_none(),"不得点击不确定的按钮：{buttons:?}");
+            assert!(tray_overflow_button(&ui,fixture.window,false).is_none(),"不得点击不确定的按钮：{buttons:?}");
         }
         for name in ["Show hidden icons","顯示隱藏的圖示"]{
             let fixture=TrayFixture::new(false,&[(name,true,true)]);
-            assert!(tray_overflow_button(&ui,fixture.window).is_some(),"未识别系统语言：{name}");
+            assert!(tray_overflow_button(&ui,fixture.window,false).is_some(),"未识别系统语言：{name}");
         }
     }}
 
@@ -1034,7 +1249,7 @@ mod tests {
         assert!(!taskbar_fully_shown(fixture.window),"仅露出一个像素时应等待任务栏展开");
         SetWindowPos(fixture.window,None,rect.left,rect.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE).unwrap();
         assert!(taskbar_fully_shown(fixture.window));
-        let button=tray_overflow_button(&ui,fixture.window).expect("任务栏展开后应重新查找新版折叠按钮");
+        let button=tray_overflow_button(&ui,fixture.window,false).expect("任务栏展开后应重新查找新版折叠按钮");
         let bounds=button.CurrentBoundingRectangle().unwrap();
         let reported=RECT{left:17,top:1631,right:57,bottom:1671};
         assert!(!button_sized(reported,bounds),"用户日志中的旧坐标不应命中新按钮");
@@ -1048,7 +1263,7 @@ mod tests {
         let _=CoInitializeEx(None,COINIT_MULTITHREADED);
         let ui:IUIAutomation=CoCreateInstance(&CUIAutomation8,None,CLSCTX_INPROC_SERVER).unwrap();
         let taskbar=FindWindowW(w!("Shell_TrayWnd"),PCWSTR::null()).unwrap();
-        let button=tray_overflow_button(&ui,taskbar).expect("未找到本机隐藏图标按钮");
+        let button=tray_overflow_button(&ui,taskbar,false).expect("未找到本机隐藏图标按钮");
         println!("本机折叠按钮：{} · {}",button.CurrentClassName().unwrap(),show_rect(button.CurrentBoundingRectangle().unwrap()));
     }}
 

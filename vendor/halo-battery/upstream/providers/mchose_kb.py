@@ -43,7 +43,7 @@ from .base import DeviceStatus, Provider, hexdump, log
 
 VENDOR = 0x41E4
 G98_RECEIVER = 0x2004
-PRODUCTS = {0x2001: "MCHOSE K87", G98_RECEIVER: "MCHOSE G98 Pro / G98 V2"}
+PRODUCTS = {0x2001: "迈从 2.4G 键盘", G98_RECEIVER: "MCHOSE G98 Pro / G98 V2"}
 USAGE_PAGE = 0xFF02
 USAGE = 0x0002
 INTERFACE = 1
@@ -167,7 +167,11 @@ class MchoseKbProvider(Provider):
             if key in seen:
                 continue
             product = (d.get("product_string") or "").strip()
-            name = PRODUCTS[pid] if PRODUCTS[pid] else product
+            name = PRODUCTS[pid]
+            if pid == 0x2001:
+                # K87 与 G87 V2 共用 2001 接收器；通用产品串保留键盘类别。
+                model = product.casefold().removesuffix(" 2.4g")
+                name = {"mchose k87": "MCHOSE K87", "mchose g87 v2": "迈从 G87 V2"}.get(model, name)
             self._diag.append(f"[MCHOSE-KB] pid={pid:04x} product='{product}' "
                               f"iface={d.get('interface_number')} usage={USAGE_PAGE:04x}")
             got = self._read(d["path"])

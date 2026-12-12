@@ -155,6 +155,31 @@ fn plugin_canvas_hover_hint_stays_inside_the_canvas() {
 }
 
 #[test]
+fn plugin_canvas_hover_details_fit_even_when_the_page_is_short() {
+    let canvas = Arc::new(Canvas::parse(json!({
+        "height": 80,
+        "nodes": [{"rect":[364,0,23,25], "fill":"$card", "hit":{"action":"show"},
+            "hover":{"details":["设备状态","电量充足","最近已连接","第四行","第五行"]}}]
+    })).unwrap());
+    let ctx = egui::Context::default();
+    theme::load_fonts(&ctx);
+    let (output, result) = frame(&ctx, &canvas, 1.0, 1, vec![Event::PointerMoved(pos2(397.0, 50.0))], true);
+    let area = Rect::from_min_max(pos2(16.0, 42.0), pos2(403.0, 122.0));
+    let texts: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if ["设备状态", "电量充足", "最近已连接", "第五行"]
+            .iter().any(|label| text.galley.text().starts_with(label)) => {
+            assert!(area.contains_rect(shape.clip_rect) && shape.clip_rect.contains_rect(text.visual_bounding_rect()));
+            Some(text.galley.text())
+        }
+        _ => None,
+    }).collect();
+    assert_eq!(&texts[..2], &["设备状态", "电量充足"]);
+    assert_eq!(texts.len(), 3);
+    assert!(texts[2].ends_with('…'));
+    assert!(result.hit.is_none());
+}
+
+#[test]
 fn high_refresh_keeps_canvas_loop_at_30_hz() {
     let canvas = Arc::new(Canvas::parse(json!({"height":80,"nodes":[
         {"circle":[20,20,10],"fill":"#FFFFFF","loop":{"kind":"pulse","period_ms":800}}

@@ -177,6 +177,7 @@ fn relay_logo_texture(ctx:&egui::Context,provider:Provider,icon:RelayIcon,pixels
         RelayIcon::Link=>include_bytes!("../assets/ai-icons/relay-link.svg"),
         RelayIcon::Arrows=>include_bytes!("../assets/ai-icons/relay-arrows.svg"),
         RelayIcon::Box=>include_bytes!("../assets/ai-icons/relay-box.svg"),
+        RelayIcon::Blossom=>include_bytes!("../assets/ai-icons/relay-blossom.svg"),
     };
     let key=egui::Id::new(("relay-logo",icon.key(),pixels));
     if let Some(texture)=ctx.data(|data|data.get_temp(key)){return Some(texture);}
@@ -229,7 +230,7 @@ fn relay_icon_picker(ui:&mut egui::Ui,provider:Provider,icon:&mut RelayIcon){
 }
 fn deepseek_badge_svg(skin:crate::model::Skin)->String{
     use crate::model::Skin;
-    let (fill,rim)=match skin{Skin::Classic=>("#e9edff","#cfd7ff"),Skin::Cream=>("#e9edff","#dce2fc"),Skin::GlassLight=>("#f5f7ff","#dfe5fa"),Skin::GlassDark|Skin::Fluid=>("#dce4fa","#b8c9ec")};
+    let (fill,rim)=match skin{Skin::Classic|Skin::StarRain|Skin::GlassLens|Skin::DeepSea=>("#e9edff","#cfd7ff"),Skin::Cream=>("#e9edff","#dce2fc"),Skin::GlassLight=>("#f5f7ff","#dfe5fa"),Skin::GlassDark|Skin::Fluid=>("#dce4fa","#b8c9ec")};
     let whale=include_str!("../assets/ai-icons/deepseek.svg").replace("currentColor","#4d6bfe").replace("width=\"1em\"","x=\"12.5\" width=\"75\"").replace("height=\"1em\"","y=\"12.5\" height=\"75\"");
     format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"48\" fill=\"{fill}\" stroke=\"{rim}\" stroke-width=\"3\"/>{whale}</svg>")
 }
@@ -290,6 +291,41 @@ fn reset_text(at:Option<i64>,now:&chrono::DateTime<chrono::Local>)->String {
     let format=if at.date_naive()==now.date_naive(){crate::tr!("今天 %H:%M 重置", "Resets today at %H:%M")}else if at.year()==now.year(){crate::tr!("%-m月%-d日 %H:%M 重置", "Resets %b %-d at %H:%M")}else{crate::tr!("%Y/%-m/%-d %H:%M 重置", "Resets %Y/%-m/%-d at %H:%M")};
     at.format(format).to_string()
 }
+
+fn antigravity_value(window: &quota::antigravity::UsageWindow) -> String {
+    if window.disabled {
+        return crate::tr!("已停用", "Disabled").into();
+    }
+    if let Some(percent) = window.remaining_pct {
+        return if percent > 0.0 && percent < 1.0 { "<1%".into() } else { format!("{percent:.0}%") };
+    }
+    window.remaining_amount.map_or_else(
+        || crate::tr!("不可用", "Unavailable").into(),
+        |amount| crate::tr!("剩余 {amount}", "{amount} left";),
+    )
+}
+
+fn draw_antigravity_windows(c: &Card, snapshot: &Snapshot, colors: [Color32; 2]) -> bool {
+    let Some(details) = snapshot.antigravity.as_ref().filter(|details| !details.groups.is_empty()) else {
+        return false;
+    };
+    let rings = snapshot.rings();
+    let now = chrono::Local::now();
+    for (i, window) in details.groups.iter().flat_map(|group| &group.windows).take(4).enumerate() {
+        let y = 83.0 + i as f32 * 21.0;
+        let color = if window.remaining_pct == Some(0.0) || window.remaining_amount == Some(0.0) {
+            Color32::from_rgb(255, 166, 77)
+        } else {
+            rings.iter().position(|ring| ring.label == window.label && Some(ring.remaining) == window.remaining_pct)
+                .map_or(theme::GRAY, |slot| colors[slot])
+        };
+        c.circle(159.0, y - 4.0, 2.5, color);
+        c.text(168.0, y, &c.fit(&quota::display_label(&window.label), 11.0, W::Semibold, 116.0), 11.0, W::Semibold, theme::WHITE, H::Left);
+        c.text(355.0, y, &c.fit(&antigravity_value(window), 11.0, W::Semibold, 67.0), 11.0, W::Semibold, theme::WHITE, H::Right);
+        c.text(168.0, y + 9.0, &c.fit(&reset_text(window.reset, &now), 8.0, W::Regular, 187.0), 8.0, W::Regular, theme::GRAY, H::Left);
+    }
+    true
+}
 #[cfg(feature = "sdk-js")]
 fn plugin_quota_colors()->[Color32;2]{
     [theme::CYAN,crate::paint::mix(theme::CYAN,Color32::WHITE,0.16)]
@@ -308,11 +344,12 @@ fn draw_plugin_quota(c:&Card,name:&str,quota:&crate::quota_plugin::PluginQuota){
     }
     c.text(157.0,64.0,&c.fit(&crate::tr!("{name} · 插件", "{name} · Plugin";),12.0,W::Semibold,197.0),12.0,W::Semibold,theme::WHITE,H::Left);
     let now=chrono::Local::now();
+    let compact = quota.windows.len() == 4;
     for (i,window) in quota.windows.iter().enumerate(){
-        let y=83.0+i as f32*23.0;
+        let y=83.0+i as f32*if compact {21.0}else{23.0};
         let value=window.value_text();
         let value_width=112.0;
-        let preferred_size=15.0;
+        let preferred_size=if compact {13.0}else{15.0};
         let value_size=(preferred_size*(value_width-2.0)/c.text_w(&value,preferred_size,W::Semibold).max(value_width-2.0)).max(11.0);
         let shown=c.fit(&value,value_size,W::Semibold,value_width);
         let label_width=190.0-c.text_w(&shown,value_size,W::Semibold);
@@ -320,7 +357,9 @@ fn draw_plugin_quota(c:&Card,name:&str,quota:&crate::quota_plugin::PluginQuota){
         c.text(157.0,y,&c.fit(&window.label,11.0,W::Semibold,label_width.max(0.0)),11.0,W::Semibold,theme::WHITE,H::Left);
         c.text(355.0,y,&shown,value_size,W::Semibold,color,H::Right);
         if window.reset_at.is_some(){
-            c.text(157.0,y+12.0,&c.fit(&reset_text(window.reset_at,&now),9.0,W::Regular,197.0),9.0,W::Regular,theme::GRAY,H::Left);
+            let offset = if compact { 9.0 } else { 12.0 };
+            let size = if compact { 8.0 } else { 9.0 };
+            c.text(157.0,y+offset,&c.fit(&reset_text(window.reset_at,&now),size,W::Regular,197.0),size,W::Regular,theme::GRAY,H::Left);
         }
         if shown!=value{
             c.hit(235.0,y-13.0,122.0,16.0,("plugin-quota-value",i)).on_hover_text(value);
@@ -328,22 +367,34 @@ fn draw_plugin_quota(c:&Card,name:&str,quota:&crate::quota_plugin::PluginQuota){
     }
     if let Some(at)=quota.expires_at.and_then(|at|chrono::DateTime::from_timestamp(at,0)){
         let text=crate::tr!("{} 到期", "Expires {}";at.with_timezone(&chrono::Local).format("%Y/%-m/%-d %H:%M"));
-        c.text(157.0,154.0,&c.fit(&text,9.0,W::Regular,197.0),9.0,W::Regular,theme::GRAY,H::Left);
+        if compact {
+            c.text(103.0, 154.0, &c.fit(&text, 9.0, W::Regular, 130.0), 9.0, W::Regular, theme::GRAY, H::Center);
+        } else {
+            c.text(157.0,154.0,&c.fit(&text,9.0,W::Regular,197.0),9.0,W::Regular,theme::GRAY,H::Left);
+        }
     }
 }
 fn snapshot_details(snapshot:&Snapshot)->String{
     if let Some(relay)=&snapshot.relay{return relay.full();}
     if snapshot.kiro.is_some(){return kiro_details(snapshot);}
     let mut lines=Vec::new();let now=chrono::Local::now();
-    for w in snapshot.windows.iter().chain(snapshot.extra.iter()){
-        let value=if snapshot.antigravity.is_some(){w.value_text()}else{format!("{:.1}%",w.remaining)};
-        lines.push(crate::tr!("{}：剩余 {} · {}", "{}: {} left · {}";w.display_label(),value,reset_text(w.reset,&now)));
+    if snapshot.antigravity.as_ref().is_none_or(|details| details.groups.is_empty()) {
+        for w in snapshot.windows.iter().chain(snapshot.extra.iter()){
+            let value=if snapshot.antigravity.is_some(){w.value_text()}else{format!("{:.1}%",w.remaining)};
+            lines.push(crate::tr!("{}：剩余 {} · {}", "{}: {} left · {}";w.display_label(),value,reset_text(w.reset,&now)));
+        }
     }
     if let Some(details)=&snapshot.antigravity{
         if let Some(mode)=details.mode{lines.push(mode.label().into());}
-        for window in &details.unavailable{
-            let mut line=crate::tr!("{}：{}", "{}: {}";quota::display_label(&window.label),if window.disabled{crate::tr!("已停用", "Disabled")}else{crate::tr!("不可用", "Unavailable")});
-            if window.reset.is_some(){line.push_str(&format!(" · {}",reset_text(window.reset,&now)));}
+        for window in details.groups.iter().flat_map(|group| &group.windows) {
+            let label = quota::display_label(&window.label);
+            let value = antigravity_value(window);
+            let reset = reset_text(window.reset, &now);
+            let line = if window.remaining_pct.is_some() {
+                crate::tr!("{label}：剩余 {value} · {reset}", "{label}: {value} left · {reset}";)
+            } else {
+                crate::tr!("{label}：{value} · {reset}", "{label}: {value} · {reset}";)
+            };
             lines.push(line);
         }
         if let Some(credits)=details.credits{
@@ -490,9 +541,8 @@ impl App {
     }
     fn quota_ring_summary(&self,a:&Account,snapshot:Option<&Snapshot>)->String{
         if let Some(s)=snapshot{
-            let summary=s.rings().iter().map(|w|w.summary()).collect::<Vec<_>>().join(" · ");
-            if a.provider!=Provider::Antigravity||!summary.is_empty(){return summary;}
-            return antigravity_status(s).into();
+            if a.provider==Provider::Antigravity{return snapshot_details(s);}
+            return s.rings().iter().map(|w|w.summary()).collect::<Vec<_>>().join(" · ");
         }
         if self.quota.busy.contains(&a.id){return crate::tr!("正在更新", "Updating").into();}
         if a.provider==Provider::Antigravity{
@@ -736,6 +786,13 @@ impl App {
                     &meter
                 };
                 ring(c,a,Some(ring_snapshot),103.0,105.0,70.0,colors);
+                if antigravity && draw_antigravity_windows(c, snapshot, colors) {
+                    let details = c.hit(309.0, 51.0, 48.0, 20.0, ("api-quota-details", &a.id))
+                        .on_hover_text(snapshot_details(snapshot)).clicked();
+                    c.text(355.0,64.0,crate::tr!("明细 ›", "Details ›"),10.0,W::Regular,theme::GRAY,H::Right);
+                    if details{self.quota.detail_account=Some(a.id.clone());self.settings_tab=11;self.open_settings();}
+                    return;
+                }
                 let displayed=ring_snapshot.rings();
                 let mut rows=if antigravity{main.iter().take(3).copied().collect()}
                     else{snapshot.windows.iter().chain(snapshot.extra.iter()).take(3).collect::<Vec<_>>()};
@@ -821,10 +878,14 @@ impl App {
             if candidate.selected==id{candidate.selected=candidate.accounts.iter().find(|a|a.enabled).map(|a|a.id.clone()).unwrap_or_default();}
             if let Err(error)=candidate.save_checked(){self.quota.note=error;return;}
             self.quota.config=candidate;self.quota.rows.remove(id);self.quota.stale.remove(id);self.quota.busy.remove(id);self.quota.save_snapshots();
+            #[cfg(feature = "sdk-js")]
+            self.plugins.revoke_removed_quota_account(id);
             self.quota.note=match if a.provider==Provider::Doubao{quota::doubao::forget(&a)}else{quota::api::cleanup_pending(&self.quota.config)}{Ok(())=>crate::tr!("账号已移除", "Account removed").into(),Err(error)=>error};return;
         }
         if let Some(a)=self.quota.config.accounts.iter().find(|a|a.id==id){match a.provider{Provider::GrokBot=>quota::grok::forget(a),Provider::Gemini=>quota::gemini::forget(a),Provider::DeepSeek=>quota::deepseek::forget(a),Provider::WorkBuddy=>quota::workbuddy::forget(a),_=>{}}}
         self.quota.config.accounts.retain(|a|a.id!=id);self.quota.config.colors.remove(id);self.quota.rows.remove(id);self.quota.stale.remove(id);self.quota.busy.remove(id);self.quota.save_snapshots();
+        #[cfg(feature = "sdk-js")]
+        self.plugins.revoke_removed_quota_account(id);
         if self.quota.config.selected==id{self.quota.config.selected=self.quota.config.accounts.first().map(|a|a.id.clone()).unwrap_or_default();}
     }
     pub(crate) fn quota_settings(&mut self,ui:&mut egui::Ui){
@@ -1365,26 +1426,36 @@ mod tests {
     }
     #[test]
     fn antigravity_quota_details_keep_inactive_windows_and_ai_credits(){
+        use quota::antigravity::{UsageGroup, UsageWindow};
         let window=|label:&str,remaining:f32,seconds:i64|quota::Window{
             label:label.into(),seconds:Some(seconds),remaining,reset:None,amount:None,
         };
-        let snapshot=Snapshot{
+        let mut snapshot=Snapshot{
             windows:vec![window("Gemini · 5 小时",76.0,18000),window("Gemini · 每周",0.1,604800)],
             extra:vec![window("Argon · 每周",0.0,604800)],
             antigravity:Some(quota::antigravity::Details{
                 credits:Some(12.5),
-                unavailable:vec![
-                    quota::antigravity::UnavailableWindow{label:"Claude / GPT · 5 小时".into(),reset:None,disabled:true},
-                    quota::antigravity::UnavailableWindow{label:"Claude / GPT · 每周".into(),reset:None,disabled:false},
-                ],
                 ..Default::default()
             }),
             ..Default::default()
         };
+        let mut windows: Vec<_> = snapshot.windows.iter().chain(&snapshot.extra).map(|w| UsageWindow {
+            id: w.label.clone(), label: w.label.clone(), seconds: w.seconds, reset: None,
+            remaining_pct: Some(w.remaining), remaining_amount: None, disabled: false,
+        }).collect();
+        for (label, disabled, amount) in [
+            ("Claude / GPT · 5 小时", true, None),
+            ("Claude / GPT · 每周", false, None),
+            ("其他额度", false, Some(42.5)),
+        ] {
+            windows.push(UsageWindow { id: label.into(), label: label.into(), seconds: None, reset: None,
+                remaining_pct: None, remaining_amount: amount, disabled });
+        }
+        snapshot.antigravity.as_mut().unwrap().groups = vec![UsageGroup { id: None, name: None, windows }];
         assert_eq!(snapshot.rings().iter().map(|row|row.label.as_str()).collect::<Vec<_>>(),["Argon · 每周","Gemini · 每周"]);
         let details=snapshot_details(&snapshot);
         for row in ["Gemini · 5 小时：剩余 76%","Gemini · 每周：剩余 <1%","Argon · 每周：剩余 0%",
-            "Claude / GPT · 5 小时：已停用","Claude / GPT · 每周：不可用","AI 积分：12.5","重置时间未知"]{
+            "Claude / GPT · 5 小时：已停用","Claude / GPT · 每周：不可用","其他额度：剩余 42.5","AI 积分：12.5","重置时间未知"]{
             assert!(details.contains(row),"缺少额度明细：{row}");
         }
         let status=Snapshot{antigravity:Some(quota::antigravity::Details{
@@ -1487,8 +1558,12 @@ impl App {
 }
 /// 设置页账号折叠行上的一句额度摘要。
 fn quota_summary(s:&crate::quota::Snapshot)->String{
-    if s.antigravity.is_some(){
-        return s.antigravity_windows().first().map(|w|w.summary()).unwrap_or_else(||antigravity_status(s).into());
+    if let Some(details)=&s.antigravity{
+        if let Some(window) = s.antigravity_windows().first() { return window.summary(); }
+        return details.groups.iter().flat_map(|group| &group.windows)
+            .find(|window| window.remaining_amount.is_some())
+            .map(|window| format!("{} · {}", quota::display_label(&window.label), antigravity_value(window)))
+            .unwrap_or_else(||antigravity_status(s).into());
     }
     if let Some(credits)=&s.credits{return crate::tr!("积分 {}", "Credits {}";credits.full());}
     if let Some(wallet)=&s.wallet{return if wallet.available{crate::tr!("余额 {}", "Balance {}";wallet.primary().full(wallet.primary().total))}else{crate::tr!("余额不可用", "Balance unavailable").into()};}

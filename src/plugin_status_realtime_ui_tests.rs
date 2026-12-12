@@ -161,7 +161,7 @@ fn plugin_status_sensitive_list_requires_reveal_before_actions() {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let card = Card::new(ui, egui::Pos2::ZERO, canvas);
                     let mut form = std::collections::BTreeMap::new();
-                    let mut interaction = Interaction::new("test.status", 1, &mut form, true);
+                    let mut interaction = Interaction::new("test.status", 1, 1, &mut form, true, true);
                     draw_interactive_status_page(
                         &card, "test.status", &fixture.status, Some(&fixture.layout),
                         StatusBackdrop { palette: None, island: Color32::BLACK }, blocked, &mut interaction, None,

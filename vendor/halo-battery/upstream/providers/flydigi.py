@@ -46,7 +46,7 @@ VENDOR_USAGE_PAGE = 0xFFA0
 
 # PID -> name, from the ids SDL's driver knows with this channel
 KNOWN = {
-    0x2401: "FlyDigi Vader 5 Pro",
+    0x2401: "飞智黑武士系列",
 }
 
 # SDL's request for the device info record (``02`` asks for the Vader's record shape),
@@ -86,7 +86,7 @@ def collections() -> List[dict]:
     except Exception:
         return []
     for d in infos:
-        if d.get("product_id") in KNOWN and d.get("usage_page") == VENDOR_USAGE_PAGE:
+        if d.get("product_id") in KNOWN and (d.get("usage_page"), d.get("usage")) == (VENDOR_USAGE_PAGE, 1):
             out.append(d)
     return out
 
@@ -113,7 +113,7 @@ def _battery(state: int, step: int) -> Optional[Tuple[int, bool, str]]:
     return level, state in (1, 2), STATE_TEXT[state]
 
 
-def read_battery(path, diag: List[str], name: str) -> Optional[Reading]:
+def read_battery(path, diag: List[str]) -> Optional[Reading]:
     """Ask one collection for the device info record -> the pad's reading, or None."""
     dev = hid.device()
     try:
@@ -178,8 +178,14 @@ def read_battery(path, diag: List[str], name: str) -> Optional[Reading]:
                 if got is None:
                     diag.append(f"[Flydigi] unexpected battery byte 0x{byte:02x}: not shown")
                     return None
-                level, charging, approx = got
-                return Reading(level, charging, approx, name)
+                level, charging, _ = got
+                # SDL 将三种型号码归于黑武士 4 Pro，130 归于 5 Pro。
+                # https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_flydigi.c
+                name = {85: "飞智黑武士 4 Pro", 91: "飞智黑武士 4 Pro",
+                        105: "飞智黑武士 4 Pro", 130: "飞智黑武士 5 Pro"}.get(device)
+                if name is None:
+                    continue
+                return Reading(level, charging, f"about {level}%", name)
         diag.append("[Flydigi] no info reply"
                     + (f" (last shape tried:{wrote or ' none answered'})" if wrote else ""))
         for frame in seen:
@@ -205,7 +211,7 @@ def read_connected(diag: List[str]) -> Optional[Reading]:
     diag.append(f"[Flydigi] {name} (pid={cols[0].get('product_id'):04x}), "
                 f"{len(cols)} vendor collection(s)")
     for d in cols:
-        reading = read_battery(d["path"], diag, name)
+        reading = read_battery(d["path"], diag)
         if reading is not None:
             return reading
     return None

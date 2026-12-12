@@ -70,18 +70,14 @@ pub(super) fn report(exe: &Path, credits: bool) -> Result<Value, Failure> {
         return Err(Failure::Message(CLI_MISSING.into()));
     }
     let work_dir = env::temp_dir();
-    let version = run(exe, "--version", &work_dir, Duration::from_secs(5))?;
-    if version.code != 0 || !supports_read_only_report(&version.stdout) {
-        return Err(Failure::Message(CLI_OLD.into()));
+    let probe = run(exe, "--version", &work_dir, Duration::from_secs(5))?;
+    let version = cli_version(&probe.stdout)
+        .filter(|version| probe.code == 0 && *version >= (1, 1, 11))
+        .ok_or_else(|| Failure::Message(CLI_OLD.into()))?;
+    let (command, arguments, dedicated) = report_command(version, credits);
+    if !dedicated {
+        check_settings()?;
     }
-    check_settings()?;
-
-    let command = if credits { "credits" } else { "usage" };
-    let arguments = if credits {
-        "--disable-slash-commands=false -p /credits --output-format json"
-    } else {
-        "--disable-slash-commands=false -p /usage --output-format json"
-    };
     let result = run(exe, arguments, &work_dir, Duration::from_secs(20))?;
     let json = serde_json::from_slice::<Value>(without_bom(&result.stdout)).unwrap_or(Value::Null);
     if result.code == 0
@@ -95,14 +91,22 @@ pub(super) fn report(exe: &Path, credits: bool) -> Result<Value, Failure> {
     Err(classify_failure(&result, &json))
 }
 
+fn report_command(version: (u32, u32, u32), credits: bool) -> (&'static str, &'static str, bool) {
+    if credits {
+        ("credits", "--disable-slash-commands=false -p /credits --output-format json", false)
+    } else if version >= (1, 5, 22) {
+        ("usage", "usage --json", true)
+    } else {
+        ("usage", "--disable-slash-commands=false -p /usage --output-format json", false)
+    }
+}
+
 fn without_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)
 }
 
-fn supports_read_only_report(stdout: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(without_bom(stdout)) else {
-        return false;
-    };
+fn cli_version(stdout: &[u8]) -> Option<(u32, u32, u32)> {
+    let text = std::str::from_utf8(without_bom(stdout)).ok()?;
     let line = text.trim().lines().next().unwrap_or_default();
     let version = [
         "Antigravity CLI version ",
@@ -118,11 +122,14 @@ fn supports_read_only_report(stdout: &[u8]) -> bool {
     let version = version
         .split_once('+')
         .map_or(version, |(version, _)| version);
-    let numbers = version
-        .split('.')
-        .map(str::parse::<u32>)
-        .collect::<Result<Vec<_>, _>>();
-    matches!(numbers.as_deref(), Ok([major, minor, patch]) if (*major, *minor, *patch) >= (1, 1, 11))
+    let mut numbers = version.split('.');
+    let parsed = (numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?);
+    numbers.next().is_none().then_some(parsed)
+}
+
+#[cfg(test)]
+fn supports_read_only_report(stdout: &[u8]) -> bool {
+    cli_version(stdout).is_some_and(|version| version >= (1, 1, 11))
 }
 
 fn check_settings() -> Result<(), Failure> {
@@ -208,6 +215,8 @@ fn classify_failure(output: &Output, json: &Value) -> Failure {
         Failure::Login
     } else if has(&["too many requests", "resource_exhausted", "status code 429"]) {
         Failure::Temporary("Antigravity 额度查询暂时受限".into())
+    } else if output.code == 0 && (json.is_null() || json["status"].as_str() == Some("SUCCESS")) {
+        Failure::Temporary("Antigravity CLI 返回的额度报告格式无法识别".into())
     } else {
         Failure::Temporary("暂未读到 Antigravity 额度，请稍后重试".into())
     }
@@ -358,10 +367,22 @@ fn start(
 }
 
 fn child_environment() -> Vec<u16> {
-    let mut entries: Vec<_> = env::vars_os()
-        .filter(|(key, _)| !key.eq_ignore_ascii_case(UPDATE_KEY))
-        .collect();
-    // 每次查询沿用当前环境，只关闭本次官方 CLI 进程的自动更新。
+    child_environment_with(env::vars_os().collect(), crate::quota::system_proxy)
+}
+
+fn child_environment_with(
+    mut entries: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    system_proxy: impl FnOnce() -> Option<String>,
+) -> Vec<u16> {
+    let explicit = entries.iter().any(|(key, value)| !value.is_empty()
+        && ["HTTPS_PROXY", "ALL_PROXY", "HTTP_PROXY"].iter().any(|name| key.eq_ignore_ascii_case(*name)));
+    if !explicit {
+        if let Some(proxy) = system_proxy() {
+            entries.retain(|(key, _)| !key.eq_ignore_ascii_case("HTTPS_PROXY"));
+            entries.push(("HTTPS_PROXY".into(), proxy.into()));
+        }
+    }
+    entries.retain(|(key, _)| !key.eq_ignore_ascii_case(UPDATE_KEY));
     entries.push((UPDATE_KEY.into(), "true".into()));
     entries.sort_unstable_by_key(|(key, _)| key.to_string_lossy().to_uppercase());
     entries
@@ -427,6 +448,24 @@ fn run(exe: &Path, arguments: &str, dir: &Path, timeout: Duration) -> Result<Out
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_child_inherits_manual_proxy_without_overriding_explicit_settings() {
+        let block = |items: &[(&str, &str)]| {
+            let vars = items.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
+            let block = child_environment_with(vars, || Some("http://system.test:3128".into()));
+            String::from_utf16(&block).unwrap().split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert!(block(&[]).contains(&"HTTPS_PROXY=http://system.test:3128".to_owned()));
+        for key in ["https_proxy", "ALL_PROXY", "HTTP_PROXY"] {
+            let explicit = block(&[(key, "http://explicit.test:3128")]);
+            assert!(explicit.contains(&format!("{key}=http://explicit.test:3128")));
+            assert!(!explicit.iter().any(|item| item.contains("system.test")));
+        }
+        let empty = block(&[("https_proxy", ""), ("NO_PROXY", "localhost")]);
+        assert_eq!(empty.iter().filter(|v| v.to_ascii_uppercase().starts_with("HTTPS_PROXY=")).count(), 1);
+        assert!(empty.contains(&"NO_PROXY=localhost".into()));
+    }
 
     #[test]
     fn quota_process_has_no_console() {
@@ -505,6 +544,13 @@ mod tests {
         assert!(supports_read_only_report(b"agy version 1.1.11\r\n"));
         assert!(supports_read_only_report(b"Antigravity CLI v1.5.13"));
         assert!(supports_read_only_report(b"1.10.0"));
+    }
+
+    #[test]
+    fn usage_uses_the_dedicated_command_from_1_5_22() {
+        assert!(!report_command((1, 5, 21), false).2);
+        assert_eq!(report_command((1, 5, 22), false), ("usage", "usage --json", true));
+        assert!(!report_command((1, 5, 22), true).2);
     }
 
     #[test]

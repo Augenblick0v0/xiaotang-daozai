@@ -1,4 +1,4 @@
-//! 允许插件在用户主动聚焦岛仔后，通过数字键切换内置页面。
+//! 允许插件在用户主动聚焦岛仔后，通过数字键切换已启用的页面。
 use super::{EventName, LocalPlugins};
 use eframe::egui::{Event, Key, Modifiers};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +12,10 @@ pub(super) fn valid_keys(keys: &[String]) -> bool {
 
 pub(super) fn builtin_page(name: &str) -> Option<usize> {
     crate::app::PAGE_SHORTCUT_KEYS.iter().position(|key| *key == name)
+}
+
+pub(super) fn valid_page(name: &str) -> bool {
+    builtin_page(name).is_some() || name.strip_prefix("plugin:").is_some_and(super::valid_id)
 }
 
 pub(crate) fn digit(event: &Event) -> Option<&'static str> {
@@ -42,10 +46,10 @@ impl Session {
         focused || !self.focused && self.started.elapsed() < Duration::from_millis(350)
     }
 
-    pub(crate) fn send(&mut self, host: &mut LocalPlugins, key: &str) {
+    pub(crate) fn send(&mut self, host: &mut LocalPlugins, key: &str, pages: Vec<serde_json::Value>) {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let token = SERIAL.fetch_add(1, Ordering::Relaxed).to_string();
-        if host.queue_keyboard_key(&self.plugin, key, &token) {
+        if host.queue_keyboard_key(&self.plugin, key, &token, pages) {
             self.waiting = Some((token, Instant::now()));
         }
     }
@@ -75,16 +79,16 @@ impl LocalPlugins {
         record.package.as_ref()?.manifest.keyboard_keys.as_deref()
     }
 
-    fn queue_keyboard_key(&mut self, id: &str, key: &str, token: &str) -> bool {
+    fn queue_keyboard_key(&mut self, id: &str, key: &str, token: &str, pages: Vec<serde_json::Value>) -> bool {
         if !self.keyboard_keys(id).is_some_and(|keys| keys.iter().any(|allowed| allowed == key)) {
             return false;
         }
         self.queue_host_event(id, EventName::KeyboardKey, serde_json::json!({
-            "id": token, "at": chrono::Utc::now().timestamp(), "key": key,
+            "id": token, "at": chrono::Utc::now().timestamp(), "key": key, "pages": pages,
         }))
     }
 
-    pub(crate) fn take_keyboard_jump(&mut self) -> Option<(String, usize)> {
+    pub(crate) fn take_keyboard_jump(&mut self) -> Option<(String, String)> {
         self.keyboard_jump.take()
     }
 }
@@ -94,13 +98,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_declared_plain_digits_and_builtin_page_ids_are_supported() {
+    fn keyboard_accepts_plain_digits_and_distinguishes_plugin_ids_from_builtin_pages() {
         assert!(valid_keys(&["1".into(), "4".into()]));
         for invalid in [vec![], vec!["10".into()], vec!["A".into()], vec!["1".into(), "1".into()]] {
             assert!(!valid_keys(&invalid));
         }
         assert_eq!(builtin_page("calendar"), Some(crate::app::CALENDAR_PAGE));
-        assert!(builtin_page("test.other-plugin").is_none());
+        assert!(valid_page("plugin:test.other-plugin"));
+        assert!(!valid_page("test.other-plugin"));
+        assert!(!valid_page("plugin:../../hidden"));
         let key = |modifiers, repeat| Event::Key {key:Key::Num1, physical_key:None, pressed:true, repeat, modifiers};
         assert_eq!(digit(&key(Modifiers::NONE, false)), Some("1"));
         assert_eq!(digit(&key(Modifiers::CTRL, false)), None);

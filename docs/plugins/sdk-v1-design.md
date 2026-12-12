@@ -183,10 +183,14 @@ JS 卡片可用空权限，或申请一个本地只读数据源。材质插件�
 
 - `file` 读取系统选择器选中的一个 UTF-8 文件，拒绝网络盘、目录和重解析路径。数据文件可以在原路径更新。
 - `loopback` 对用户确认的完整地址做 GET，例如 `http://127.0.0.1:8080/status`。支持 `127.0.0.1`、`[::1]` 和 `localhost`，直接连接回环地址，设置 2 秒请求预算，拒绝重定向、URL 账号密码和非回环地址。
+- 清单可用 `"loopbackDefaultUrl":"http://127.0.0.1:39778/status"` 预填回环授权地址。用户可改端口和路径，保存授权后才开始读取。
 - `file` 和 `loopback` 的读取上限均为 128 KiB。
 - `https` · 实验。清单在 `network.hosts` 列出 1 至 4 个完整域名，由用户一次授权 `network.sources` 声明的 1 至 3 个 GET 来源。每个来源使用唯一 `key`，路径和查询串可以用 `{settings.设置键}` 引用清单中声明的设置值，宿主按 UTF-8 百分号编码。旧清单仍可使用 `network.url` 预填单一地址。
 - HTTPS 每次请求都按白名单核对地址，只连接解析出的公网地址，使用 443 端口。每个来源禁用代理和重定向，超时 10 秒，响应最多 256 KiB UTF-8。
+- 自建服务可声明 `"network":{"userUrl":true}`，由用户填写一条完整的 HTTPS 数据源地址。可搭配单份 `network.credential`，授权弹窗显示凭据发送的域名。同域名改路径可继续使用原凭据，更换域名须重新输入。用户选定的地址仅用于这一条 GET，沿用公网、443 端口、证书校验及其余 HTTPS 读取限制。
+- 白名单内的单一 HTTPS 读取源可声明 `"network":{"hosts":["gateway.example.com"],"allowPrivate":true}`。用户在授权窗口填写确切的内网 IPv4 或 IPv6 地址后，宿主只使用域名解析中与之相符的地址，继续验证域名证书。允许 RFC 1918 或 IPv6 ULA 地址，回环、链路本地、自动跳转和代理都不可用。留空时继续使用公网解析。更改内网地址须更新授权并重新填写密钥。
 - 脚本收到状态和响应文本。路径、地址、密钥及文件和网络操作留在宿主。
+- HTTPS 连接失败时，授权窗口会报告来源及原因。脚本收到 `status:"offline"` 的来源时，还可能收到 `reason:{kind:"http_status",code:403}`，或表示 DNS、必须使用公网地址、超时、连接失败的 `kind`。错误响应正文留在宿主。
 
 每个 HTTPS 来源都可以选择自己的凭据。在 `network.credentials` 声明 1 至 3 个条目，每个条目填写 `id`、给用户看的 `label`、请求头 `header`，有前缀时再填 `prefix`。ID 以英文字母开头，后面可用英文字母、数字、下划线或连字符，最多 40 个字符，忽略大小写后也须唯一。每个 `sources[].credential` 填写大小写完全相同的 ID。多个来源可以复用同一份凭据，省略引用的来源匿名访问。例如一个插件同时展示 DeepSeek 余额与用量时，可让余额来源引用 API Key，用量来源单独引用用户授权的会话令牌。
 
@@ -274,7 +278,7 @@ function refresh({ source }) {
 }
 ```
 
-- `windows` 可提供 1 至 3 项，每项填写 `label`。剩余百分比用 `remaining_pct`（0 至 100），剩余数量用 `remaining` 和 `unit`，已用数量或费用用 `used` 和 `unit`。三种写法每项选一种。`remaining` 和 `used` 均为非负数，可另填正数 `limit`。实际用量可以超过限额。
+- `windows` 可提供 1 至 4 项，每项填写 `label`。剩余百分比用 `remaining_pct`（0 至 100），剩余数量用 `remaining` 和 `unit`，已用数量或费用用 `used` 和 `unit`。三种写法每项选一种。`remaining` 和 `used` 均为非负数，可另填正数 `limit`。实际用量可以超过限额。需要兼容旧版宿主时，可通过 `input.quota_max_windows ?? 3` 选择返回条数。
 - 每项可填 `period_secs` 和 `reset_at`，分别是周期秒数和重置 Unix 时间戳。整份额度可选 `expires_at`，用于显示到期 Unix 时间戳。到期与重置各自独立。
 - 可返回 `quota: null` 撤下当前读数。申请取数权限的插件，在未授权或读取失败时由宿主管理撤下；其他来源的数据和选中设置可继续使用。暂停额度页或停用插件时，该来源会撤下。面板手动刷新会同时触发已启用的额度插件。
 - 额度输出保留在本次运行中。若插件声明了 `storage`，脚本可额外返回自己的私有存储。打包校验时源状态为 `unconfigured`，入口应能处理该状态。
@@ -416,7 +420,7 @@ function refresh() {
 
 内置图标节点写作 `{"icon":"heart","rect":[0,0,22,22]}`，图标名与列表设置的 `icon` 子项一致，可以指定填充和描边样式。
 
-常驻小画布同时需要 `island.pinned` 和 `status.canvas`，返回 `{"pinned":{"canvas":{"width":126,"nodes":[…]}}}`。高度固定为 22，宽度为 1–156，最多 60 个节点。每张画布可设置 `fit_width: true`，按节点的实际宽度收紧常驻位，以 `width` 为上限。固定图表可以沿用指定宽度。横向滚动给单行 `text` 节点传入完整文字并配置 `max_width` 与 `loop.kind:"flow"`，宿主在文字溢出时裁剪并滚动。画布数组每 8 秒轮换，每张画布再次出现时接着上次的滚动进度。[常驻画布样例](../../spike/examples/canvas-pinned-demo/plugin.json)
+状态页插件需声明 `island.pinned` 和 `status.canvas` 才能返回常驻小画布。纯常驻插件用 `owner:"pages"` 和 `island.pinned` 即可。两类都返回 `{"pinned":{"canvas":{"width":126,"nodes":[…]}}}`。高度默认 22，可显式指定 `height` 从 22 到 `input.pinned_canvas_max_height`，当前上限为 28。兼容旧版宿主时用 `input.pinned_canvas_max_height ?? 22`。宽度为 1–156，最多 60 个节点。每张画布可设置 `fit_width: true`，按节点的实际宽度收紧常驻位，以 `width` 为上限。固定图表可以沿用指定宽度。横向滚动给单行 `text` 节点传入完整文字并配置 `max_width` 与 `loop.kind:"flow"`，宿主在文字溢出时裁剪并滚动。画布数组每 8 秒轮换，每张画布再次出现时接着上次的滚动进度。[常驻画布样例](../../spike/examples/canvas-pinned-demo/plugin.json)
 
 收到 `input.supports_pinned_side_canvas === true` 时，可在 `pinned.canvas` 之外提供单张 `pinned.side_canvas`。左右停靠时使用这张画布，上下停靠和旧版本宿主继续使用 `pinned.canvas`。侧边画布尺寸和节点限制与常驻小画布相同，建议宽度为 32，适配收起的侧边栏。
 
@@ -448,8 +452,21 @@ function refresh() {
 - `loop:{kind:"pulse",period_ms:1600}` 支持 pulse、flow、bob、spin。周期至少 800 毫秒，一个画布最多 8 个循环节点，循环最多 30 帧每秒。带 `id` 的节点可用 `burst:"confetti"` 播放一次彩纸。
 - `{"pet":{"at":[226,24],"size":28,"mood":"expressions","motion":"run","id":"runner"}}` 由宿主绘制并沿用用户的表情包。尺寸为 12 至 96，`at` 是角色中心并支持绑定。表情可选轮换（`expressions`）、睡觉（`sleeping`）、开心（`happy`）或现有表情名。动作为原地跑跳（`run`）、浮动（`bob`）或静止（`none`）。每个展开画布最多一只，活动时计入循环预算。
 - `hit:{action:"select"}`、`hit:{open:"https://example.com"}`、`hit:{copy:"复制这段"}` 三选一，复用标准组件交互规则。需要声明 `action` 能力，链接沿用下文的白名单或 `browser.open` 确认机制，复制最多 2000 字。每画布最多 64 个点按区域，输出更新后旧点击失效。
-- 节点可用 `hover:{opacity:1,lift:2,fill:"$accent",hint:"复制"}` 调节悬停外观，并显示最多 40 字的单行提示。提示限制在画布可见区域内。折线可用 `tips:[{x:140,label:"12:40",value:"4,106.2"}]` 声明宿主的悬停读数。
+- 节点可用 `hover:{opacity:1,lift:2,fill:"$accent",hint:"复制"}` 调节悬停外观，并显示最多 40 字的单行提示。提示限制在画布可见区域内。可点击图元也可通过 `hover.details` 声明 1 至 10 行详情，每行最多 96 字。鼠标悬停和键盘聚焦时由宿主在画布范围内排版。折线可用 `tips:[{x:140,label:"12:40",value:"4,106.2"}]` 声明宿主的悬停读数。
 - 带 `clip` 的分组可加 `scroll:{axis:"y",content:420}`。滚轮在区域内移动内容，插件刷新会保留滚动位置。
+
+下面的分组可见高度为 96，内容高度为 200，最大滚动距离为 104。
+
+```js
+function refresh() {
+    return {canvas:{height:96,nodes:[{
+        clip:[0,0,387,96], scroll:{axis:"y",content:200}, group:[
+            {text:"第一行",at:[16,24],size:14,fill:"$text"},
+            {text:"最后一行",at:[16,184],size:14,fill:"$text"}
+        ]
+    }]}};
+}
+```
 
 [画布图元样例](../../spike/examples/canvas-demo/plugin.json)展示图元、渐变、包内图片，以及画布与标准组件混排的方式。脚本的 `canvas` 字段格式见[清单格式检查表的 `$defs.canvas`](sdk-v1.schema.json)。
 
@@ -603,11 +620,37 @@ function refresh({settings}) {
 
 卡片最多等待 30 秒；取消按钮和 Esc 返回 cancel，超时返回 timeout。锁屏、隐私遮挡、插件不可用或旧输出失效时宿主直接丢弃请求，不运行插件回调。已有无 interaction 的动作保持原行为。面向旧版宿主的插件应使用原有动作或声明最低岛仔版本。相关 Schema 类型为 $defs.statusIslandInteraction 和 $defs.statusIslandInteractionOutcome。
 
+#### 本机动作代理
+
+Windows 状态页可同时声明 `source.read: loopback` 和 `source.write: loopback`。通过 `writeSources: [{key, path}]` 列出最多四个 POST 路径。路径使用同一个用户授权的 HTTP 回环主机和端口。授权界面展示读地址和写路径。可选的 `loopbackBearer: true` 要求用户填写配对凭据，宿主通过 Windows 凭据管理器保存并向 GET 和 POST 注入 Bearer 请求头。含配对凭据的响应会被丢弃。
+
+用户点击可产生一次 `{request:{key:"device",method:"POST",body:{enabled:true}}}`。宿主重新验证授权、所属页面和数据源，限制 JSON 对象为 8 KiB、响应为 64 KiB、超时 3 秒，每插件每分钟最多 10 次。连接禁用代理和重定向。宿主再次调用 `action`，在 `input.action.lastWrite` 提供 `{status,body}` 或 `{error}`。回执调用、定时刷新和事件均无法提交新请求。停用、撤权或离开页面会取消尚未送出的请求。
+
+#### 公网 HTTPS 提交
+
+Windows 独立状态页声明 `action`、`"permissions":{"source.write":"https"}` 和 `"network":{"userUrl":true,"userPost":true}`。用户授权一条完整的 HTTPS 提交地址，可同时配置单份 `network.credential`。宿主提供 `input.httpsPostAuthorized`，插件可据此显示提交按钮。
+
+插件在用户点击后返回 `{httpsPost:{text:"待处理内容"}}`，宿主只向授权的完整地址发送这一个 JSON 对象。回执沿用 `input.action.lastWrite`。对象上限 8 KiB，JSON 回执上限 256 KiB，超时 20 秒，每分钟最多提交 10 次。仅允许公网 443 端口和有效证书。定时刷新、事件、回执和后台调用均不发起提交。
+
+#### 本机应用
+
+Windows 独立状态页同时声明 `action` 和 `apps.launch`。用户在插件所属设置页添加本机 EXE，或指向本机 EXE 且没有启动参数的快捷方式。每个插件最多授权 8 个应用。脚本从 `input.localApps` 得到 `[{id,name,image}]`，其中 `image` 可直接作为状态页画布的图标引用。点击动作可返回 `{launchApp:id}`。路径、命令行和选择器由宿主管理，撤销授权或更新插件后需重新选择。用户填写的 HTTPS 链接可使用 `browser.open`，由岛仔确认目标后交给默认浏览器。
+
+`appearance.christmas` 仅供内置的圣诞桌面插件声明。脚本使用状态页和设置，桌面渲染器由岛仔随插件启停，岛体积雪由岛仔绘制。
+
+#### 读取内置 AI 额度
+
+独立状态页声明 `quota.read` 后，用户可以在插件设置里逐个授权 AI 额度账号。只有获授权的账号会出现在 `input.quotaAccounts`。每项包括 `name`、`provider`、`snapshot`、`stale` 和 `reason`，未获授权时列表为空。快照包括宿主已有的 `plan`、`windows`、`extra`、`at` 和可选的中转额度明细 `relay`。`reason` 可为 `paused`、`stale`、`pending`、`unavailable` 或 `null`。`quota.read` 只读取现有快照，插件权限不包含刷新账号或读取凭据。
+
+Antigravity 快照可附带 `snapshot.groups`，共最多 32 个额度项。每组含 `id`、`name` 和 `windows`。内置组 ID 为 `gemini`、`third_party` 和 `argon`。其他组的 ID 和名称采用 CLI 提供的值，缺省为 `null`。每项含额度项 `id`、展示用 `label`、周期秒数 `seconds`、Unix 重置时间 `reset`、剩余比例 `remaining_pct`（0–100）、剩余数量 `remaining_amount` 和 `disabled`。额度项 ID 沿用 CLI 标识，其中旧版的 `gemini-argon-wtu-weekly` 统一为 `gemini-argon-weekly`。两个剩余值都为 `null` 时，按 `disabled` 区分已停用与不可用。
+
 #### 浏览器打开授权
 
 在 Windows 上，声明 `browser.open`（同时声明 `action`）后，状态页按钮、列表项和画布仍使用原有 `open` 字段，可指向用户保存的 HTTPS 网址。对于不在 `network.hosts` 内的链接，用户点击后岛仔会显示插件名称和实际目的地址；确认后才交给默认浏览器。限制为 HTTPS 域名、默认端口，不接受带账号密码、IP 字面量或本机地址的链接。已在清单白名单内的链接保持原行为。插件刷新和事件不会打开浏览器；此能力不增加联网取数权限。旧版本未支持时请继续提供复制网址，或为新版插件标明最低岛仔版本。
 
 点击脚本动作时，岛仔在后台调用 `action({settings, storage, today, source?, action:{id, form}})`。`form` 是字段键到文字的映射，未填的字段为 `""`。按钮和列表项只在生成它们的状态结果仍有效时接受点击。状态刷新、停用插件、修改设置或关闭所属模块都会使对应的旧结果失效。
+
+普通按钮与列表动作可连续触发，宿主按点击顺序执行，并避免同一动作在等待期间重复提交。动作执行时可继续编辑表单。脚本读取并成功提交的字段会接受返回的值，提交后继续输入的文字和未被动作读取的草稿会保留，改成其他字段或由插件明确更新初始值时使用新的定义。
 
 清单声明 `event` 并列出 `"events":["focus.finished"]`。每次专注计时结束只投递一次。同一个插件已有调用时，事件按顺序等候。插件停用或所属模块关闭期间的事件不补发。全局函数 `event(input)` 收到与 `refresh` 相同的通用字段及 `event:{name, id, at, minutes}`，`at` 为 Unix 秒，`minutes` 为本轮配置的专注分钟数。
 
@@ -615,13 +658,14 @@ function refresh({settings}) {
 - **输入状态**。Windows 的独立状态页或纯常驻插件声明 `input.state` 后，各脚本入口可读 `input.inputState`。首次采样前为 `null`。快照中的 `capsLock`、`numLock`、`scrollLock` 是布尔值。`language` 是当前输入布局的语言标记（如 `zh-CN`），`method` 是输入法显示名，`mode` 的 `native` 和 `alphanumeric` 分别表示本地文字和字母数字模式。这三个字段各自可能为 `null`。
   - 插件启用时取当前快照，前台输入状态或锁定灯变化后自动刷新，连续变化合并成最新值。单独展示输入状态时无需定时器，可搭配 `island.pinned` 常驻。同时声明外部数据源的插件随原有取数节奏读取最新快照。
   - `--plugin-test` 的模拟 JSON 可给出顶层 `inputState` 字段，例如 `{"inputState":{"capsLock":false,"numLock":true,"scrollLock":false,"language":"zh-CN","mode":"alphanumeric","method":"微软拼音"}}`。未提供模拟值时按尚未采样处理。
-- **数字键切页**。独立状态页同时声明 `event`、`navigation.goto`、`events: ["keyboard.key"]` 和 `keyboardKeys: ["1","2"]`。用户点击插件页标题旁的「键盘切页」，岛仔获得焦点后才发送声明过的单个数字 `event:{name,id,at,key}`。收起、失焦、编辑输入、锁屏或按 Esc 时退出。事件可返回 `{goto:"music"}`，只跳到已开启的内置页面。页面键与 `navigation.shortcuts` 一致。
+- **数字键切页**。独立状态页同时声明 `event`、`navigation.goto`、`events: ["keyboard.key"]` 和 `keyboardKeys: ["1","2"]`。用户点击插件页标题旁的「键盘切页」，岛仔获得焦点后才发送声明过的单个数字。事件的 `pages` 按页面管理顺序列出已启用页面的 `id` 和 `name`。事件可返回 `{goto:"music"}` 或 `{goto:"plugin:example.notes"}`，宿主按当前启用页面核对目标。收起、失焦、编辑输入、锁屏或按 Esc 时退出。
+- **全局划词**。Windows 独立状态页同时声明 `event`、`selection.read` 和 `events:["selection.triggered"]`。用户在插件设置授权并选定快捷键后，只有该插件会收到 `event:{name:"selection.triggered",at,text}`。宿主通过 Windows UI Automation 在原应用读取一次非空选区，最多 512 个 UTF-16 码元。锁屏、全屏隐藏、录制时暂停，密码字段、焦点变化、不支持的控件和超时均不发送事件。选区结果可通过已有状态页与通知接口展示。
 - **拖放并另存**。Windows 的独立状态页或纯常驻插件声明 `file.drop` 和 `fileDrop: {extensions:["xml","srt","csv"]}`。用户把文件放到展开的插件页，宿主将本次文本文件交给 `fileDrop({files,settings})`。每项为 `{name,text}`，不含文件路径。输入最多 8 项，单文件 128 KiB，合计 512 KiB，仅 UTF-8。返回 `{files:[{source:0,text,extension:"xml"}]}`，`source` 按输入从 0 编号。每个输入最多对应一个输出，省略 `extension` 沿用源扩展名。用户确认保存后，岛仔在源文件旁创建新文件，遇到重名自动加入序号。
 - **Codex 任务**。 Windows 的独立状态页或纯常驻插件声明 `codex.tasks`，向用户申请本机任务状态。接入 Hook、读取快照和点击回到会话见 [Codex 任务插件](codex-tasks.md)。
 - **DeepSeek Harness**。通过本机通知来源接入，支持完成提醒、状态卡、审批和答题。[DeepSeek Harness 接入说明](deepseek-harness.md)
 - **图片拖放**。将 `fileDrop` 写为 `{mode:"image",extensions:["png","jpg","jpeg","webp"]}`。每项输入为 `{name,width,height,format}`。脚本可返回 `{files:[{source:0,format:"jpeg",maxSide:1600,quality:82}]}`，由岛仔等比缩小、转码并在用户确认后另存。可输出 `png`、`jpeg` 或无损 `webp`。`quality` 仅适用于 JPEG，范围 1 至 100，默认 82。输入支持最多 8 张静态图片，单张 8 MiB，最长边 8192 像素，每张最多 16,777,216 像素。单批输入和输出各最多 24 MiB。[图片压缩与转码样例](../../spike/examples/image-file-drop/plugin.json)
 
-声明 `notice` 后，三个脚本入口都可返回 `notice:{id, title, body?}`。ID 为 1 至 128 字，标题为 1 至 40 字，正文可省略，最多 120 字。每个插件同一 ID 只显示一次，60 秒内最多发出一条。提醒显示和正文遵循岛仔现有的通知开关。
+声明 `notice` 后，三个脚本入口都可返回 `notice:{id, title, body?, icon?}`。`icon` 使用画布内置图标名称，例如 `star`，省略时沿用来源名称生成的图标。ID 为 1 至 128 字，标题为 1 至 40 字，正文可省略，超过 120 字时按 Unicode 字符截取前 120 字，其余状态和存储照常更新。每个插件同一 ID 只显示一次，60 秒内最多发出一条。提醒显示和正文遵循岛仔现有的通知开关。
 
 三个脚本入口共用每插件单次运行的限制，以及 30 ms、4 MiB 和 16 KiB 的展示输出上限，包含画布时展示上限为 64 KiB。可在本地试装[便签样例](../../spike/examples/sticky-notes/plugin.json)。
 

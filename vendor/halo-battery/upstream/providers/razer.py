@@ -409,7 +409,6 @@ class RazerProvider(Provider):
             if not name:
                 name = (ifaces[0].get("product_string") or f"Razer {pid:04x}").strip()
             key = f"razer:{pid:04x}:{serial}"
-            kind = "keyboard" if pid in KEYBOARD_INTERFACE else ""
             diag_from = len(self._diag)
             self._diag.append(f"[Razer] {name} pid={pid:04x}, interfaces: {len(ifaces)}")
             if pid == blackshark2020.CABLE_PID:
@@ -446,6 +445,14 @@ class RazerProvider(Provider):
             # Headset names affect presentation, not permission to send PA writes.
             is_headset = (pid in blackshark.PA_PIDS or "blackshark" in name.lower()
                           or "barracuda" in name.lower())
+            if is_headset:
+                kind = "headset"
+            elif pid in KEYBOARD_INTERFACE or pid in (0x025A, 0x025C, 0x027B):
+                kind = "keyboard"
+            elif pid in KNOWN and pid not in (0x00A4, 0x00B3):
+                kind = "mouse"
+            else:
+                kind = ""
             if pid == blackshark2020.PID:
                 # Deliberately no generic/PA fallback: the 0528 hardware rejects
                 # their reads/writes. A missing fresh feature reply means no reading.
@@ -488,7 +495,10 @@ class RazerProvider(Provider):
                 # disappears from the tray, and no Razer headset is on hand to test a
                 # sleeping one, so they keep exactly the behaviour they had before.
                 last = self._last.get(key)
-                if not is_headset and last and time.time() - last[2] < ASLEEP_KEEP:
+                if kind and pid in KNOWN:
+                    out.append(DeviceStatus(key, name, source=self.name, kind=kind,
+                                            charging_known=False, ui_params={"daozai_identity_confirmed": True}))
+                elif not is_headset and last and time.time() - last[2] < ASLEEP_KEEP:
                     out.append(DeviceStatus(key, name, last[0], last[1], False, "razer", kind=kind))
                 continue
             elif self._failing.pop(key, None) is not None:

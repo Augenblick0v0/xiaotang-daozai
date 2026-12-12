@@ -67,6 +67,7 @@ struct Region<'a> {
 pub(super) enum HoverOverlay {
     Chart(TipAt),
     Hint { text: String, anchor: Rect },
+    Details { lines: Vec<String>, anchor: Rect },
 }
 
 impl HoverOverlay {
@@ -74,6 +75,7 @@ impl HoverOverlay {
         let (text, anchor) = match self {
             Self::Chart(tip) => return tip.draw(input),
             Self::Hint { text, anchor } => (text, anchor),
+            Self::Details { lines, anchor } => return draw_details(input, &lines, anchor),
         };
         let c = input.c;
         let area = input.area.intersect(c.painter.clip_rect());
@@ -102,6 +104,47 @@ impl HoverOverlay {
         );
         skin_paint::tone_since(c.ui.ctx(), layer, first, |color, _| color);
     }
+}
+
+fn draw_details(input: &Input<'_, '_>, lines: &[String], anchor: Rect) {
+    let c = input.c;
+    let bounds = input.area.intersect(c.painter.clip_rect());
+    let min = c.to_local(bounds.min);
+    let max = c.to_local(bounds.max);
+    let available = max.x - min.x;
+    let line_height = 17.0;
+    let rows = (((max.y - min.y - 14.0) / line_height) as usize).min(lines.len());
+    if available < 60.0 || rows == 0 { return; }
+    let height = 14.0 + line_height * rows as f32;
+    let suffix_width = c.text_w(" …", 11.0, theme::W::Regular);
+    let width = lines.iter().take(rows).enumerate().map(|(index, line)| {
+        let suffix = if index + 1 == rows && rows < lines.len() { suffix_width } else { 0.0 };
+        c.text_w(line, 11.0, theme::W::Regular) + suffix + 22.0
+    })
+        .fold(0.0_f32, f32::max).min(available);
+    let right = c.to_local(anchor.max).x + 6.0;
+    let below = c.to_local(anchor.max).y + 5.0;
+    let above = c.to_local(anchor.min).y - height - 5.0;
+    let (x, y) = if right + width <= max.x {
+        (right, c.to_local(anchor.min).y)
+    } else {
+        ((max.x - width).max(min.x), if below + height <= max.y { below } else { above })
+    };
+    let y = y.clamp(min.y, max.y - height);
+    let clipped = c.clipped(min.x, min.y, available, max.y - min.y);
+    let layer = c.painter.layer_id();
+    let first = skin_paint::shape_count(c.ui.ctx(), layer);
+    let background = crate::paint::mix(input.theme.background, input.theme.token(&Token::Card), 0.82);
+    clipped.fill(x, y, width, height, 8.0, background);
+    clipped.stroke(x, y, width, height, 8.0, 1.0, input.theme.token(&Token::Dim).gamma_multiply(0.5));
+    for (index, line) in lines.iter().take(rows).enumerate() {
+        let weight = if index == 0 { theme::W::Semibold } else { theme::W::Regular };
+        let line = if index + 1 == rows && rows < lines.len() { format!("{line} …").into() }
+            else { std::borrow::Cow::Borrowed(line.as_str()) };
+        clipped.centered_text(x + width / 2.0, y + 7.0 + (index as f32 + 0.5) * line_height,
+            &clipped.fit(&line, 11.0, weight, width - 18.0), 11.0, weight, input.theme.token(&Token::Text), H::Center);
+    }
+    skin_paint::tone_since(c.ui.ctx(), layer, first, |color, _| color);
 }
 
 #[derive(Clone)]
@@ -191,14 +234,15 @@ impl InputState {
             .filter(under_pointer)
             .find(|r| r.hover.is_some())
             .map(|r| r.key);
-        let tip = regions
+        let mut tip = regions
             .iter()
             .rev()
             .filter(under_pointer)
             .find_map(|r| {
-                r.hover.and_then(|hover| hover.hint.as_ref()).map(|hint| HoverOverlay::Hint {
-                    text: hint.clone(),
-                    anchor: r.bounds,
+                r.hover.and_then(|hover| {
+                    if !hover.details.is_empty() {
+                        Some(HoverOverlay::Details { lines: hover.details.clone(), anchor: r.bounds })
+                    } else { hover.hint.as_ref().map(|hint| HoverOverlay::Hint { text: hint.clone(), anchor: r.bounds }) }
                 }).or_else(|| r.tip.clone().map(HoverOverlay::Chart))
             });
         if let Some(scroll) = regions
@@ -232,12 +276,20 @@ impl InputState {
             if !rect.is_positive() {
                 continue;
             }
+            let details = region.hover.filter(|hover| !hover.details.is_empty());
             let id = input.id.with((input.options.revision, region.key));
             let response = c.ui.interact(rect, id, egui::Sense::click());
+            if response.has_focus() && tip.is_none() {
+                if let Some(hover) = details {
+                    tip = Some(HoverOverlay::Details { lines: hover.details.clone(), anchor: region.bounds });
+                }
+            }
             if response.hovered() && under_pointer(&region) {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if response.clicked() && (pointer.is_none() || under_pointer(&region)) {
+            let keyboard_selection = details.is_some() && response.has_focus()
+                && !response.clicked_by(egui::PointerButton::Primary);
+            if response.clicked() && (keyboard_selection || pointer.is_none() || under_pointer(&region)) {
                 result.hit = Some(action.clone());
             }
         }

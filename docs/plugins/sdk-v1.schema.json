@@ -97,8 +97,10 @@
           "calendar.source",
           "lyrics.source",
           "quota.source",
+          "quota.read",
           "status.page",
           "status.canvas",
+          "appearance.christmas",
           "island.pinned",
           "appearance.skin",
           "appearance.material",
@@ -108,11 +110,13 @@
           "storage",
           "timer",
           "action",
+          "apps.launch",
           "browser.open",
           "event",
           "notice",
           "file.drop",
           "navigation.goto",
+          "selection.read",
           "codex.tasks",
           "input.state",
           "network",
@@ -132,12 +136,15 @@
       "type": "object",
       "properties": {
         "hosts": {
-          "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+          "type": "array", "maxItems": 4, "uniqueItems": true,
           "items": {
             "type": "string", "maxLength": 253,
             "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
           }
         },
+        "userUrl": {"type": "boolean", "description": "由用户在宿主授权弹窗填写一个完整 HTTPS 数据源。"},
+        "userPost": {"type": "boolean", "description": "仅在用户点击插件动作时向所授权的公网 HTTPS 地址提交 JSON。"},
+        "allowPrivate": {"type": "boolean", "description": "允许用户为白名单读取源授权一个确切的内网 IP。"},
         "url": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"},
         "sources": {
           "description": "每个来源的 key 须唯一。URL 路径和查询串可使用 settings 占位符及 UTC 时间占位符。",
@@ -176,7 +183,28 @@
           }
         }
       },
-      "required": ["hosts"],
+      "allOf": [{
+        "if": {"required": ["userUrl"], "properties": {"userUrl": {"const": true}}},
+        "then": {
+          "properties": {
+            "hosts": {"maxItems": 0},
+            "credential": {"not": {"required": ["exchange"]}}
+          },
+          "not": {"anyOf": [{"required": ["url"]}, {"required": ["sources"]}, {"required": ["credentials"]}]}
+        },
+        "else": {"required": ["hosts"], "properties": {"hosts": {"minItems": 1}}}
+      }, {
+        "if": {"required": ["userPost"], "properties": {"userPost": {"const": true}}},
+        "then": {"required": ["userUrl"], "properties": {"userUrl": {"const": true}},
+          "not": {"required": ["minRefreshSeconds"]}}
+      }, {
+        "if": {"required": ["allowPrivate"], "properties": {"allowPrivate": {"const": true}}},
+        "then": {
+          "properties": {"userUrl": {"const": false}, "userPost": {"const": false},
+            "credential": {"not": {"required": ["exchange"]}}},
+          "not": {"anyOf": [{"required": ["sources"]}, {"required": ["credentials"]}]}
+        }
+      }],
       "dependentRequired": {"credentials": ["sources"]},
       "not": {"anyOf": [{"required": ["url", "sources"]}, {"required": ["credential", "credentials"]}]},
       "if": {"required": ["sources"], "properties": {"sources": {"contains": {"required": ["credential"]}}}},
@@ -291,7 +319,7 @@
     "events": {
       "description": "订阅宿主事件，声明 event 能力时必填。",
       "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
-      "items": {"enum": ["focus.finished", "device.use", "keyboard.key"]}
+      "items": {"enum": ["focus.finished", "device.use", "keyboard.key", "selection.triggered"]}
     },
     "keyboardKeys": {
       "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": true,
@@ -318,9 +346,18 @@
       "type": "integer",
       "minimum": 1
     },
+    "writeSources": {
+      "type": "array", "minItems": 1, "maxItems": 4,
+      "items": {"type": "object", "required": ["key", "path"], "additionalProperties": false,
+        "properties": {"key": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$"},
+          "path": {"type": "string", "maxLength": 128, "pattern": "^(/[a-zA-Z0-9_-]+)+$"}}}
+    },
+    "loopbackBearer": {"type": "boolean"},
+    "loopbackDefaultUrl": {"type": "string", "maxLength": 2048, "pattern": "^[Hh][Tt][Tt][Pp]://", "description": "回环读取授权弹窗的预填地址。"},
     "permissions": {
       "type": "object",
       "properties": {
+        "source.write": {"enum": ["loopback", "https"]},
         "source.read": {
           "enum": ["file", "loopback", "https"],
           "description": "Windows 试用版 JS 插件的单一只读来源，由用户在安装后授权本地文件、本机 HTTP 或白名单内的 HTTPS 地址。"
@@ -904,8 +941,11 @@
         "font": {"type": "string", "minLength": 1},
         "image": {
           "type": "string",
-          "description": "包内相对路径，使用 / 分隔，单张最多 1024×1024。可引用尺寸合规的 cover.png。",
-          "pattern": "^(?!.*\\.\\.)(?!.*[. ]/)(?!.*[\\u0000-\\u001F\\u007F-\\u009F])[^/\\\\:<>\"|?*]+(?:/[^/\\\\:<>\"|?*]+)*\\.(?:[Pp][Nn][Gg]|[Ss][Vv][Gg])$"
+          "description": "包内 PNG/SVG 相对路径，或 input.localApps 授权的图标引用。",
+          "anyOf": [
+            {"pattern": "^(?!.*\\.\\.)(?!.*[. ]/)(?!.*[\\u0000-\\u001F\\u007F-\\u009F])[^/\\\\:<>\"|?*]+(?:/[^/\\\\:<>\"|?*]+)*\\.(?:[Pp][Nn][Gg]|[Ss][Vv][Gg])$"},
+            {"pattern": "^app:[a-fA-F0-9]{32}$"}
+          ]
         },
         "fit": {"enum": ["cover", "contain"], "default": "contain"},
         "icon": {"enum": ["heart", "cake", "ring", "plane", "star", "gift", "flag", "calendar", "coffee", "coin", "sun", "moon", "caps-lock"]},
@@ -967,7 +1007,8 @@
             "opacity": {"$ref": "#/$defs/canvasNumber", "minimum": 0, "maximum": 1},
             "lift": {"$ref": "#/$defs/canvasNumber"},
             "fill": {"$ref": "#/$defs/canvasColor"},
-            "hint": {"type": "string", "minLength": 1, "maxLength": 40}
+            "hint": {"type": "string", "minLength": 1, "maxLength": 40},
+            "details": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string", "minLength": 1, "maxLength": 96}}
           }
         },
         "scroll": {
@@ -1063,23 +1104,49 @@
   },
   "allOf": [
     {
+      "if": {"required": ["loopbackDefaultUrl"]},
+      "then": {"properties": {
+        "runtime": {"const": "js"},
+        "permissions": {"required": ["source.read"], "properties": {"source.read": {"const": "loopback"}}}
+      }}
+    },
+    {
+      "if": {"properties": {"permissions": {"required": ["source.write"], "properties": {"source.write": {"const": "loopback"}}}}},
+      "then": {"required": ["writeSources"], "properties": {
+        "runtime": {"const": "js"}, "owner": {"const": "status"},
+        "capabilities": {"allOf": [{"contains": {"const": "status.page"}}, {"contains": {"const": "action"}}]},
+        "permissions": {"const": {"source.read": "loopback", "source.write": "loopback"}}
+      }},
+      "else": {"not": {"anyOf": [{"required": ["writeSources"]}, {"required": ["loopbackBearer"]}]}}
+    },
+    {
+      "if": {"properties": {"permissions": {"required": ["source.write"], "properties": {"source.write": {"const": "https"}}}}},
+      "then": {"required": ["network"], "not": {"required": ["attribution"]}, "properties": {
+        "runtime": {"const": "js"}, "owner": {"const": "status"},
+        "capabilities": {"allOf": [{"contains": {"const": "status.page"}}, {"contains": {"const": "action"}}]},
+        "permissions": {"const": {"source.write": "https"}},
+        "network": {"required": ["userPost"], "properties": {"userPost": {"const": true}}}
+      }},
+      "else": {"properties": {"network": {"properties": {"userPost": {"const": false}}}}}
+    },
+    {
       "if": {
         "properties": {
           "runtime": {"const": "js"},
           "owner": {"const": "status"},
           "capabilities": {"contains": {"const": "timer"}},
-          "permissions": {"const": {"source.read": "loopback"}}
+          "permissions": {"required": ["source.read"], "properties": {"source.read": {"const": "loopback"}}}
         }
       },
       "else": {"properties": {"refreshSeconds": {"minimum": 60}}}
     },
     {
-      "if": {
+      "if": {"anyOf": [{
         "properties": {"permissions": {
           "required": ["source.read"],
           "properties": {"source.read": {"const": "https"}}
         }}
-      },
+      }, {"properties": {"permissions": {"required": ["source.write"], "properties": {"source.write": {"const": "https"}}}}}]},
       "then": {
         "required": ["network"],
         "properties": {"runtime": {"const": "js"}, "permissions": {"maxProperties": 1}}
@@ -1092,7 +1159,9 @@
             "capabilities": {"contains": {"const": "action"}},
             "network": {"not": {"anyOf": [
               {"required": ["url"]}, {"required": ["sources"]},
-              {"required": ["credential"]}, {"required": ["credentials"]}, {"required": ["minRefreshSeconds"]}
+              {"required": ["credential"]}, {"required": ["credentials"]}, {"required": ["minRefreshSeconds"]},
+              {"required": ["userUrl"], "properties": {"userUrl": {"const": true}}},
+              {"required": ["allowPrivate"], "properties": {"allowPrivate": {"const": true}}}
             ]}}
           }
         }
@@ -1179,6 +1248,19 @@
       "if": {"properties": {"capabilities": {"contains": {"const": "file.drop"}}}},
       "then": {"required": ["fileDrop"]},
       "else": {"not": {"required": ["fileDrop"]}}
+    },
+    {
+      "if": {"required": ["events"], "properties": {"events": {"contains": {"const": "selection.triggered"}}}},
+      "then": {"properties": {"owner": {"const": "status"}, "capabilities": {"contains": {"const": "selection.read"}}}},
+      "else": {"properties": {"capabilities": {"not": {"contains": {"const": "selection.read"}}}}}
+    },
+    {
+      "if": {"properties": {"capabilities": {"contains": {"enum": ["quota.read", "apps.launch"]}}}},
+      "then": {"properties": {"owner": {"const": "status"}, "runtime": {"const": "js"}}}
+    },
+    {
+      "if": {"properties": {"capabilities": {"contains": {"const": "apps.launch"}}}},
+      "then": {"properties": {"capabilities": {"contains": {"const": "action"}}}}
     },
     {
       "if": {"anyOf": [
@@ -1383,11 +1465,11 @@
           "dataVersion": {"const": 1},
           "entry": {"pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.js$"},
           "capabilities": {
-            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "browser.open", "event", "notice", "island.pinned", "file.drop", "navigation.goto", "codex.tasks", "input.state"]},
+            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "quota.read", "settings", "timer", "storage", "action", "apps.launch", "browser.open", "event", "notice", "island.pinned", "file.drop", "navigation.goto", "selection.read", "codex.tasks", "input.state"]},
             "contains": {"const": "status.page"}
           },
           "permissions": {
-            "properties": {"source.read": {"enum": ["file", "loopback", "https"]}},
+            "properties": {"source.read": {"enum": ["file", "loopback", "https"]}, "source.write": {"enum": ["loopback", "https"]}},
             "additionalProperties": false
           }
         },

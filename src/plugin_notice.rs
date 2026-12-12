@@ -47,6 +47,7 @@ pub(crate) struct Completion {
     pub session: Option<String>,
     pub markdown: String,
     pub title: Option<String>,
+    pub icon: Option<&'static str>,
     pub action_label: Option<String>,
     pub interaction: Option<Interaction>,
 }
@@ -147,6 +148,7 @@ impl CardInput {
             name,
             id: self.id,
             title: Some(self.title),
+            icon: None,
             markdown: self.markdown.unwrap_or_default(),
             session: self.session,
             action_label: self.action_label,
@@ -389,6 +391,7 @@ impl State {
                     session,
                     markdown: markdown.unwrap_or_default(),
                     title: None,
+                    icon: None,
                     action_label: None,
                     interaction: None,
                 };

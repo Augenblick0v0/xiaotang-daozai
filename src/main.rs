@@ -14,6 +14,10 @@ mod graphics;
 
 struct Shell {
     app: App,
+    #[cfg(all(windows, feature = "sdk-js"))]
+    desktop_snow: daozai::christmas_desktop::DesktopSnow,
+    #[cfg(windows)]
+    mcp: daozai::mcp::Host,
     t0: Instant,
     interaction_interval: Duration,
     #[cfg(windows)]
@@ -60,7 +64,6 @@ struct Shell {
     system_ready: bool,
     #[cfg(windows)]
     system_rx: std::sync::mpsc::Receiver<daozai::system::Observation>,
-    fullscreen: Option<daozai::display_layout::Bounds>,
     input_state:daozai::input::Monitor,
     #[cfg(windows)]
     input_keys:Option<daozai::input::Shortcuts>,
@@ -113,6 +116,8 @@ struct Shell {
     /// 日程模块开启时才存在。
     cal: Option<daozai::calendar::Service>,
     cal_sig: Option<(Vec<daozai::calendar::Config>, bool)>,
+    task_cal: Option<daozai::calendar::Service>,
+    task_cal_sig: Option<(Vec<daozai::calendar::Config>, bool, bool)>,
     /// 置物架模块开启且记录剪贴板时才监听系统剪贴板。
     clipboard_watch: Option<daozai::clipboard::Watcher>,
     quota: daozai::quota::Service,
@@ -129,6 +134,11 @@ impl Shell {
         if mail_on!=self.mail.is_some() {self.mail=mail_on.then(daozai::mail::Service::start);self.mail_sig=None;}
         let cal_on=self.app.module_on(app::CALENDAR_PAGE);
         if cal_on!=self.cal.is_some() {self.cal=cal_on.then(daozai::calendar::Service::start);self.cal_sig=None;}
+        let tasks_on = self.app.task_calendar_active();
+        if tasks_on != self.task_cal.is_some() {
+            self.task_cal = tasks_on.then(daozai::calendar::Service::start);
+            self.task_cal_sig = None;
+        }
         let clipboard_on=self.app.clipboard_active();
         if clipboard_on!=self.clipboard_watch.is_some() {
             self.clipboard_watch=if clipboard_on {let ctx=ctx.clone();daozai::clipboard::watch(self.app.clipboard.clone(),move||ctx.request_repaint())}else{None};
@@ -215,8 +225,8 @@ impl Shell {
             self.material_failed = false;
         }
         // 通用设置的兼容渲染开关在重启时切换后端，期间沿用当前已加载的材质。
-        let Some(spec) = spec.filter(|spec| self.app.settings.render_compat
-            || self.app.material_active_id.as_deref() == Some(spec.id)) else {
+        let Some(spec) = spec.filter(|spec| spec.id == daozai::material::GLASS_LENS_ID
+            || self.app.settings.render_compat || self.app.material_active_id.as_deref() == Some(spec.id)) else {
             if self.material.take().is_some() {
                 self.app.material_active_id = None;
                 self.material_source = None;
@@ -241,6 +251,7 @@ impl Shell {
             }
             return;
         };
+        let installed = spec.id != daozai::material::GLASS_LENS_ID;
         match Runtime::load(state, spec.source, options) {
             Ok(runtime) => {
                 self.material_source = Some(spec.source.to_owned());
@@ -253,7 +264,7 @@ impl Shell {
                 self.material_source = None;
                 self.material_failed = true;
                 Self::restore_capture_preference(&mut self.app, self.native.as_mut());
-                disable_material(&mut self.app, ctx, error, true);
+                disable_material(&mut self.app, ctx, error, installed);
             }
         }
     }
@@ -313,6 +324,11 @@ impl Shell {
         #[cfg(windows)]
         let native = {
             let mut window = daozai::native::Window::new(cc);
+            if app.settings.island_hotkey_enabled {
+                app.island_hotkey_error = !window.as_ref().is_some_and(|window| {
+                    window.set_island_hotkey(Some(&app.settings.island_hotkey))
+                });
+            }
             #[cfg(feature = "sdk-material")]
             let material_window = window.as_ref().and_then(daozai::native::Window::material_window).is_some();
             #[cfg(not(feature = "sdk-material"))]
@@ -325,10 +341,12 @@ impl Shell {
             }
             window
         };
+        #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
+        let builtin_lens = app.effective_skin() == daozai::model::Skin::GlassLens;
         #[cfg(all(windows, feature = "sdk-material"))]
         if let Some(error) = daozai::material::take_startup_failure() {
             #[cfg(feature = "sdk-js")]
-            if !material_debug {
+            if !material_debug && !builtin_lens {
                 persist_material_failure(&mut app);
             }
             app.alert("材质加载失败", error, 0, false);
@@ -337,13 +355,15 @@ impl Shell {
         } else {
             #[cfg(feature = "sdk-js")]
             if !material_debug
-                && app.settings.render_compat
+                && (app.settings.render_compat || builtin_lens)
                 && app.material_spec().is_some()
                 && native.as_ref().and_then(daozai::native::Window::material_window).is_none()
             {
                 let error = daozai::tr!("无法使用 Direct3D 12 透明交换链，已恢复普通绘制", "Direct3D 12 transparency is unavailable. Standard rendering restored.");
                 daozai::material::Runtime::report_failure(error);
-                persist_material_failure(&mut app);
+                if !builtin_lens {
+                    persist_material_failure(&mut app);
+                }
                 app.alert("材质加载失败", error, 0, false);
             }
         }
@@ -364,6 +384,10 @@ impl Shell {
         let material_requested_id = app.material_spec().map(|spec| spec.id.to_owned());
         Self {
             app,
+            #[cfg(all(windows, feature = "sdk-js"))]
+            desktop_snow: Default::default(),
+            #[cfg(windows)]
+            mcp: Default::default(),
             t0: Instant::now(),
             interaction_interval: daozai::display_layout::DEFAULT_INTERACTION_INTERVAL,
             #[cfg(windows)]
@@ -401,7 +425,6 @@ impl Shell {
             system_state,
             #[cfg(windows)] system_ready:false,
             #[cfg(windows)] system_rx,
-            fullscreen:None,
             input_state:daozai::input::Monitor::new(initial_input),
             #[cfg(windows)] input_keys:daozai::input::Shortcuts::start(),
             #[cfg(windows)] incoming,
@@ -439,6 +462,8 @@ impl Shell {
             mail_sig: None,
             cal: None,
             cal_sig: None,
+            task_cal: None,
+            task_cal_sig: None,
             clipboard_watch: None,
             quota: daozai::quota::Service::start(), quota_sig: None, quota_at: PollClock::default(),
         }
@@ -464,7 +489,10 @@ impl Shell {
             }
         }
         if let Some(t) = &self.tray {
-            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal });
+            t.sync(tray::State {
+                pet: self.app.settings.pet,
+                minimal: self.app.settings.minimal,
+            });
         }
     }
 
@@ -527,7 +555,7 @@ impl Shell {
         let desktop_cursor=desktop_cursor();
         let cursor=desktop_cursor.map(|(x,y)|Pos2::new(x as f32/ppp-origin.x,y as f32/ppp-origin.y));
         #[cfg(windows)]
-        let cursor=cursor.filter(|_|!self.native.as_ref().is_some_and(|w|w.holding_through_strip()));
+        let cursor = cursor.filter(|_| !self.native.as_ref().is_some_and(|w| w.holding_through_strip()));
         // 所在屏幕换算到窗口逻辑坐标，供通知详情等浮层避开屏幕边缘。
         #[cfg(windows)]
         let screen=self.placed_bounds.map(|b|{
@@ -575,6 +603,10 @@ impl Shell {
             },
             screen_locked,
             recording: false,
+            island_hotkey_pressed: {
+                #[cfg(windows)] { self.native.as_ref().is_some_and(|window| window.take_island_hotkey()) }
+                #[cfg(not(windows))] { false }
+            },
             fullscreen_hidden: {
                 #[cfg(windows)] {self.hidden}
                 #[cfg(not(windows))] {false}
@@ -611,6 +643,7 @@ impl eframe::App for Shell {
     #[cfg(windows)]
     fn raw_input_hook(&mut self, ctx:&egui::Context, input:&mut egui::RawInput) {
         if input.viewport_id != egui::ViewportId::ROOT {return;}
+        self.poll_tray();
         input.predicted_dt=self.interaction_interval.as_secs_f32();
         if self.native.is_none() {return;}
         let size=if self.app.settings.dock.is_side() {
@@ -628,6 +661,14 @@ impl eframe::App for Shell {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let update_start=Instant::now();
+        #[cfg(all(windows, feature = "sdk-js"))]
+        {
+            let (enabled, options, actions) = self.app.christmas_frame_request();
+            if let Some(message) = self.desktop_snow.sync(enabled, options, actions, ctx) {
+                self.app.say(message);
+            }
+            self.app.christmas_renderer_state(self.desktop_snow.status, self.desktop_snow.take_snowman_knocked());
+        }
         #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
         self.reconcile_material(ctx, _frame.wgpu_render_state());
         #[cfg(windows)]
@@ -675,8 +716,6 @@ impl eframe::App for Shell {
         self.media_enabled.set_interval(if self.media_fast_until.is_some(){smtc::POLL_FAST}else{self.app.media_poll_interval()});
         // 设置里改了岛体大小：下一帧起主窗口按新倍率栅格化，定位逻辑随像素比变化同步调整画布。
         #[cfg(windows)] eframe::set_root_viewport_scale(self.app.settings.island_scale());
-        #[cfg(windows)]
-        self.poll_tray();
         #[cfg(windows)]
         let foreground_changed=self.native.as_mut().is_some_and(|window|window.take_foreground_change());
         #[cfg(windows)]
@@ -783,12 +822,13 @@ impl eframe::App for Shell {
                 }
                 self.system_state=new;
                 self.system_ready=true;
-                self.fullscreen=observation.fullscreen;
             }
             // 看视频时全屏隐藏会自动生效，但实时字幕正是给全屏视频用的，
             // 所以字幕在跑的时候绕过这条规则，否则字幕永远看不到。
             let caption_visible=self.app.caption_bar_visible();
-            self.hidden=!caption_visible && !self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
+            let island = daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds);
+            self.hidden = daozai::system::fullscreen(foreground_changed)
+                .is_some_and(|active| active.hides_with_caption(&self.app.settings, island, self.app.dragging_position(), caption_visible));
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
             if self.app.effective_skin().is_glass() && !self.hidden {                let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
                 let ppp=ctx.pixels_per_point();
@@ -946,6 +986,21 @@ impl eframe::App for Shell {
             }
             while let Some(ev)=service.try_recv(){self.app.calendar_event(ev);}
         }
+        if let Some(service) = &self.task_cal {
+            let auto_sync = self.app.settings.calendar_tasks_auto_sync;
+            let dedicated = self.app.task_calendar_is_dedicated();
+            let read_tasks = self.app.settings.calendar_read_tasks && !cal_demo;
+            let same = self.task_cal_sig.as_ref().is_some_and(|(known, auto, source)| {
+                *auto == auto_sync && *source == dedicated
+                    && self.app.task_calendar_accounts().filter(|_| read_tasks).eq(known)
+            });
+            if !same {
+                let configs: Vec<_> = self.app.task_calendar_accounts().filter(|_| read_tasks).cloned().collect();
+                service.configure_tasks(configs.clone(), auto_sync, dedicated);
+                self.task_cal_sig = Some((configs, auto_sync, dedicated));
+            }
+            while let Some(event) = service.try_recv() { self.app.task_calendar_event(event); }
+        }
         #[cfg(feature="record")] let quota_demo=std::env::var("DAOZAI_QUOTA_DEMO").is_ok();
         #[cfg(not(feature="record"))] let quota_demo=false;
         if !quota_demo {
@@ -984,6 +1039,8 @@ impl eframe::App for Shell {
                 out = Some(draw());
             });
         let Some(out) = out else { return };
+        #[cfg(windows)]
+        self.mcp.poll(&mut self.app, ctx, env.screen_locked);
         #[cfg(windows)]
         if !self.app.settings.dock.is_side() && self.next_horizontal_width(ctx.pixels_per_point()) != self.horizontal_width {
             ctx.request_repaint();
@@ -1065,14 +1122,14 @@ impl eframe::App for Shell {
                 if !capture_transition {
                     self.layered_capture_bounds = egui::Rect::NOTHING;
                 }
-                let interactive=other_input || capture_transition || startup_capture.is_some();
+                let interactive=other_input || capture_transition || startup_capture.is_some() || out.plugin_action_changed;
                 if result != Some(false) || interactive {
                     // 输入结束后，短暂的切换过渡仍需逐帧交付。
                     let now=Instant::now();
                     // 循环画布的下一次采样交给事件循环，等待期间仍可立即响应输入。
                     let wait=if capture_transition {
                         transition_readback_wait(self.readback_at,now,self.interaction_interval,visual_interval,
-                            other_input || retry_full || startup_capture.is_some() || !interactive_transition)
+                            other_input || retry_full || startup_capture.is_some() || !interactive_transition || out.plugin_action_changed)
                     } else {daozai::layered::readback_delay(self.readback_at,now,interactive,out.repaint_after)};
                     match wait {
                         None=>{
@@ -1099,7 +1156,8 @@ impl eframe::App for Shell {
             let r = |r: egui::Rect| (r.left(), r.top(), r.width(), r.height());
             // 保留主窗口的事件循环，避免全屏隐藏后设置窗口无法关闭或重新打开。
             let region=if self.hidden {(0.0,0.0,0.0,0.0)} else {r(out.region)};
-            let hit=if self.hidden || out.click_through && out.notice_hit.is_none() {(0.0,0.0,0.0,0.0)} else {r(out.hit)};
+            let interactive = !self.hidden;
+            let hit=if !interactive || out.click_through && out.notice_hit.is_none() {(0.0,0.0,0.0,0.0)} else {r(out.hit)};
             let ppp=ctx.pixels_per_point();
             let glass=if self.hidden {None}else{out.glass.as_deref()};
             #[cfg(all(windows, feature = "sdk-material"))]
@@ -1114,21 +1172,27 @@ impl eframe::App for Shell {
             });
             native.request_crop(tight,out.geometry_transitioning);
             let native_start=Instant::now();
-            let (wait,timings)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()});
+            let (wait,timings) = native.update(
+                region, hit,
+                out.notice_hit.filter(|_| interactive).map(r),
+                out.file_drop_zone.filter(|_| interactive).map(r),
+                glass, out.blur, ppp, out.editing && interactive, interactive && out.expanded,
+                out.resident_clip.as_deref().filter(|_| !self.hidden),
+            );
             let repaint_start=Instant::now();
             if let Some(wait)=wait {
                 ctx.request_repaint_after(wait);
             }
-            let pill_hover=(!self.hidden && out.resident_clip.is_some()
+            let pill_hover=(interactive && out.resident_clip.is_some()
                 && self.app.settings.island_shape==daozai::model::IslandShape::Pill).then_some(out.hit);
-            let outside_hover_cursor=env.desktop_cursor.filter(|_| !self.hidden && out.watch_outside_hover);
+            let outside_hover_cursor=env.desktop_cursor.filter(|_| interactive && out.watch_outside_hover);
             let hover_start=Instant::now();
             native.watch_outside_hover(pill_hover,outside_hover_cursor,ppp,self.app.settings.dock);
             let now=Instant::now();
             native_cost=now-native_start;
             window_timings=Some((timings,hover_start-repaint_start,now-hover_start));
             _frame.root_window_offset=native.paint_offset();
-            native.set_page_scroll_area(out.page_scroll_area.filter(|_|!self.hidden && out.expanded),ppp);
+            native.set_page_scroll_area(out.page_scroll_area.filter(|_| interactive && out.expanded),ppp);
             if !self.hidden && self.app.settings.dock==daozai::model::Dock::Top {
                 let on_top=self.app.settings.avoid_top_bar && self.app.settings.top_bar_on_top;
                 if let Some(display)=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id)
@@ -1148,9 +1212,13 @@ impl eframe::App for Shell {
                 }
                 Err(error) => {
                     self.material = None;
-                    let installed = self.app.material_active_id.take().is_some();
+                    let active = self.app.material_active_id.take();
                     #[cfg(feature = "sdk-js")]
-                    if installed {
+                    let installed = active.as_deref().is_some_and(|id| id != daozai::material::GLASS_LENS_ID);
+                    #[cfg(not(feature = "sdk-js"))]
+                    let installed = active.is_some();
+                    #[cfg(feature = "sdk-js")]
+                    if active.is_some() {
                         self.material_source = None;
                         self.material_failed = true;
                     }
@@ -1323,15 +1391,30 @@ impl eframe::App for Shell {
                 Cmd::MailManage(request)=>match &self.mail {Some(mail)=>mail.manage(request),None=>self.app.say(module_off())},
                 Cmd::CalendarTest(cfg,password)=>match &self.cal {Some(cal)=>cal.test(cfg,password),None=>self.app.say(module_off())},
                 Cmd::CalendarSync=>match &self.cal {Some(cal)=>cal.sync_now(),None=>self.app.say(module_off())},
+                Cmd::TaskCalendarTest(id,cfg,password)=>match &self.task_cal {Some(cal)=>cal.test_tasks(id,cfg,password),None=>self.app.say(module_off())},
+                Cmd::TaskCalendarSync=>match &self.task_cal {Some(cal)=>cal.sync_now(),None=>self.app.say(module_off())},
                 Cmd::CalendarMonth(month)=>if let Some(cal)=&self.cal {cal.view_month(month);},
                 Cmd::CalendarForget=>{
                     if let Err(error)=daozai::calendar::forget_config(){self.app.say(&error);continue;}
                     if let Some(old)=self.app.forget_calendar(){daozai::calendar::secrets::delete(&old);}
                     if let Some(cal)=&self.cal {
                         let configs=self.app.calendar_configs();
-                        cal.configure(configs.clone(),self.app.settings.calendar_auto_sync);
-                        self.cal_sig=Some((configs,self.app.settings.calendar_auto_sync));
+                        let auto_sync = self.app.settings.calendar_auto_sync;
+                        cal.configure(configs.clone(), auto_sync);
+                        self.cal_sig = Some((configs, auto_sync));
                     }
+                },
+                #[cfg(windows)]
+                Cmd::SetIslandHotkey { enabled, key } => {
+                    let binding = enabled.then_some(key.as_str());
+                    let applied = self.native.as_ref().is_some_and(|window| window.set_island_hotkey(binding));
+                    self.app.island_hotkey_error = !applied;
+                    if applied {
+                        self.app.settings.island_hotkey_enabled = enabled;
+                        self.app.settings.island_hotkey = key;
+                        self.app.settings.save();
+                    }
+                    ctx.request_repaint_of(App::settings_viewport_id());
                 },
                 Cmd::Focus => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
             }
@@ -1353,6 +1436,8 @@ impl eframe::App for Shell {
         #[cfg(not(windows))] let autostart = daozai::model::AutostartState::Off;
         let settings_start=Instant::now();
         self.app.settings_ui(ctx, autostart);
+        #[cfg(windows)]
+        daozai::native::set_mouse_passthrough_key(self.app.active_mouse_passthrough_key());
         let settings_cost=settings_start.elapsed();
         #[cfg(windows)]
         if Self::sync_capture_exclusion(&mut self.app, self.native.as_mut()) {
@@ -1804,6 +1889,16 @@ mod trash_tests {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
+        return match daozai::mcp::run_stdio() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("岛仔 MCP：{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(all(windows, feature = "sdk-js"))]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--codex-task-hook") {
         daozai::sdk_spike::codex_tasks::run_hook();
@@ -1996,7 +2091,9 @@ fn run() -> eframe::Result<()> {
         #[cfg(all(windows, feature = "sdk-material"))]
         if daozai::material::report_run_failure(&result) {
             #[cfg(feature = "sdk-js")]
-            if !daozai::material::debug_requested() {
+            if !daozai::material::debug_requested()
+                && !graphics::builtin_lens_selected(&daozai::model::Settings::load())
+            {
                 use daozai::sdk_spike::LocalPlugins;
                 let mut plugins = LocalPlugins::open(daozai::model::config_dir().join("local-plugins"));
                 if let Err(error) = plugins.activate_material(None, false) {

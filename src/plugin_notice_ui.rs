@@ -216,10 +216,14 @@ impl App {
         }
         if self.plugin_notice_detail_open() && (env.screen_locked || env.fullscreen_hidden
             || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
-            self.plugin_notice_ui.detail = None;
-            self.plugin_notice_ui.answers.clear();
-            self.plugin_notice_ui.submitted = false;
+            self.close_plugin_notice_detail();
         }
+    }
+
+    pub(crate) fn close_plugin_notice_detail(&mut self) {
+        self.plugin_notice_ui.detail = None;
+        self.plugin_notice_ui.answers.clear();
+        self.plugin_notice_ui.submitted = false;
     }
 
     fn show_plugin_notice_detail(&mut self, source: &str, id: &str) {
@@ -249,7 +253,7 @@ impl App {
 
     pub(crate) fn draw_plugin_notice_banner(&mut self, c: &Card, alert: &Alert, source: &str, id: &str, cmds: &mut Vec<Cmd>) {
         let Some(notice) = self.plugin_notice_ui.find(source, id) else { return; };
-        source_icon(c, 22.0, 22.0, &alert.title);
+        source_icon(c, 22.0, 22.0, notice);
         c.centered_text(42.0, 14.0, &c.fit(&alert.title, 11.0, W::Semibold, 84.0), 11.0, W::Semibold, theme::WHITE, H::Left);
         let preview = self.settings.notification_preview && !notice.markdown.trim().is_empty();
         let session = notice.session.is_some();
@@ -275,7 +279,7 @@ impl App {
             let x = width / 2.0;
             let y = 2.0 + slot * ((offset + index) as f32 + 0.5) - scroll;
             if y < -slot || y > height + slot { continue; }
-            source_icon(c, x, y, &notice.name);
+            source_icon(c, x, y, notice);
             c.circle(x + 10.0, y - 9.0, 2.6, if status { STATUS_DOT } else { RED_DOT });
             if c.hit(0.0, y - slot / 2.0, width, slot, ("plugin-capsule", &notice.source, &notice.id))
                 .on_hover_text(format!("{} · {}", notice.name, notice_title(notice, status))).clicked() {
@@ -303,7 +307,7 @@ impl App {
             if multiple_sources {
                 c.centered_text(x, y, "+", 14.0, W::Semibold, theme::WHITE, H::Center);
             } else {
-                source_icon(c, x, y, &notice.name);
+                source_icon(c, x, y, notice);
             }
             c.circle(x + 8.0, y - 7.0, 2.6, if status { STATUS_DOT } else { RED_DOT });
             let center = if horizontal { x } else { y };
@@ -335,7 +339,7 @@ impl App {
     pub(crate) fn draw_plugin_notice_detail(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
         let Some(notice) = self.plugin_notice_ui.detail.as_ref() else { return; };
         let status = self.plugin_notice_ui.is_status(&notice.source, &notice.id);
-        source_icon(c, 24.0, 27.0, &notice.name);
+        source_icon(c, 24.0, 27.0, notice);
         let heading = format!("{} · {}", notice.name, notice_title(notice, status));
         c.centered_text(43.0, 27.0, &c.fit(&heading, size::TITLE, W::Semibold, 220.0), size::TITLE, W::Semibold, theme::WHITE, H::Left);
         let close = button(c, 364.0, 15.0, 42.0, crate::tr!("关闭", "Close"), "plugin-detail-close");
@@ -490,9 +494,14 @@ fn button(c: &Card, x: f32, y: f32, width: f32, text: &str, id: impl std::hash::
     hit.clicked()
 }
 
-fn source_icon(c: &Card, x: f32, y: f32, name: &str) {
+fn source_icon(c: &Card, x: f32, y: f32, notice: &Completion) {
     c.circle(x, y, 9.0, theme::BTN);
-    let letter = name.chars().find(|ch| ch.is_alphanumeric()).unwrap_or('·');
+    #[cfg(feature = "sdk-js")]
+    if let Some(commands) = notice.icon.and_then(|path| crate::plugin_canvas::parse_path(path, 256).ok()) {
+        crate::plugin_canvas_ui::draw_navigation_icon(&c.painter, c.rect(x - 7.0, y - 7.0, 14.0, 14.0), &commands, theme::WHITE);
+        return;
+    }
+    let letter = notice.name.chars().find(|ch| ch.is_alphanumeric()).unwrap_or('·');
     c.centered_text(x, y, &letter.to_string(), 10.5, W::Bold, theme::WHITE, H::Center);
 }
 
@@ -540,6 +549,7 @@ mod tests {
             session: Some("session-1".into()),
             markdown: "# 私有回复".into(),
             title: None,
+            icon: None,
             action_label: None,
             interaction: None,
         }

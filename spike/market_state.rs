@@ -500,6 +500,9 @@ impl LocalPlugins {
                 source_grant: None,
                 device_use_granted: false,
                 codex_tasks_granted: false,
+                selection_shortcut: None,
+                quota_accounts: BTreeSet::new(),
+                launch_apps: BTreeMap::new(),
                 source_refresh_seconds: None,
                 market_revoked: false,
                 status_page_disabled: false,
@@ -919,6 +922,9 @@ fn prepare_record(mut record: Record, package: Package, origin: &Path) -> Result
     record.values = values;
     record.device_use_granted &= package.manifest.declares_device_use();
     record.codex_tasks_granted &= package.manifest.has_capability("codex.tasks");
+    record.selection_shortcut = None;
+    if !package.manifest.has_capability("quota.read") { record.quota_accounts.clear(); }
+    record.launch_apps.clear();
     record.package = Some(package);
     record.origin = origin.to_path_buf();
     Ok(record)

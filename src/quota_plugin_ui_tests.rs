@@ -16,7 +16,7 @@ fn install(app: &mut App, id: &str, name: &str, quota: serde_json::Value) {
     .unwrap();
     fs::write(
         folder.join("main.js"),
-        format!("function refresh() {{ return {{quota:{quota}}}; }}"),
+        format!("function refresh(input) {{ return {{quota:input.quota_max_windows === 4 ? {quota} : null}}; }}"),
     )
     .unwrap();
     let manifest = folder.join("plugin.json");
@@ -33,6 +33,44 @@ fn shows(h: &H, label: &str) -> bool {
     h.shapes
         .iter()
         .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label))
+}
+
+#[test]
+fn antigravity_panel_draws_both_groups_without_opening_settings() {
+    use crate::quota::{antigravity::{Details, UsageGroup, UsageWindow}, Snapshot, Window};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let mut h = H::new();
+    let id = "antigravity-fixture";
+    let mut groups = Vec::new();
+    let mut windows = Vec::new();
+    for (group, name, remaining) in [("gemini", "Gemini", 43.0), ("third_party", "Claude", 75.0)] {
+        let mut entries = Vec::new();
+        for (period, label, seconds) in [("5h", "5 小时", 18_000), ("weekly", "本周", 604_800)] {
+            let label = format!("{name} {label}");
+            let reset = Some(1_900_000_000);
+            windows.push(Window { label: label.clone(), seconds: Some(seconds), remaining, reset, amount: None });
+            entries.push(UsageWindow { id: format!("{group}-{period}"), label, seconds: Some(seconds), reset,
+                remaining_pct: Some(remaining), remaining_amount: None, disabled: false });
+        }
+        groups.push(UsageGroup { id: Some(group.into()), name: Some(name.into()), windows: entries });
+    }
+    h.app.quota.config.accounts.push(Account { id: id.into(), alias: "反重力".into(),
+        provider: Provider::Antigravity, source: Default::default(), slot: None, enabled: true, pinned: true });
+    h.app.quota.config.selected = id.into();
+    h.app.quota.rows.insert(id.into(), Ok(Snapshot { windows,
+        antigravity: Some(Details { groups, ..Default::default() }), ..Default::default() }));
+    h.app.settings.visible_pages[crate::app::QUOTA_PAGE] = true;
+    h.app.show_page(crate::app::QUOTA_PAGE);
+    h.hover(H::local(230.0, 65.0), 0.8);
+    for label in ["Gemini 5 小时", "Gemini 本周", "Claude 5 小时", "Claude 本周"] {
+        assert!(shows(&h, label), "未显示 {label}");
+    }
+    if let Some(path) = std::env::var_os("DAOZAI_PLUGIN_QUOTA_PREVIEW") {
+        let path = std::path::PathBuf::from(path);
+        fs::create_dir_all(&path).unwrap();
+        shoot_feature(&mut h, &mut feature_raster(), &path, "反重力四项额度", 25,
+            Some(H::local(230.0, 65.0)), "2026-12-07");
+    }
 }
 
 #[test]
@@ -63,8 +101,11 @@ fn plugin_quota_uses_the_existing_panel_without_changing_builtin_accounts() {
         "example.panel-first",
         "模拟积分源",
         json!({
-            "windows":[{"label":"当月模拟积分","remaining":680,"limit":1000,"unit":"积分"},
-                       {"label":"当月费用","used":2.5,"unit":"USD"}]
+            "windows":[{"label":"当月模拟积分","remaining":680,"limit":1000,"unit":"积分","reset_at":1893456000},
+                       {"label":"当月费用","used":2.5,"unit":"USD","reset_at":1893456000},
+                       {"label":"三号额度","remaining_pct":66,"reset_at":1893456000},
+                       {"label":"四号额度","remaining_pct":24,"reset_at":1893456000}],
+            "expires_at":1893456000
         }),
     );
     install(
@@ -93,6 +134,8 @@ fn plugin_quota_uses_the_existing_panel_without_changing_builtin_accounts() {
     assert!(shows(&h, "当月模拟积分"));
     assert!(shows(&h, "680 / 1000 积分"));
     assert!(shows(&h, "已用 2.5 USD"));
+    assert!(shows(&h, "四号额度"));
+    assert!(shows(&h, "24%"));
     assert_eq!(h.app.quota.config, original);
     assert_eq!(h.app.quota.rows.len(), 1);
     if let Some(path) = std::env::var_os("DAOZAI_PLUGIN_QUOTA_PREVIEW") {
