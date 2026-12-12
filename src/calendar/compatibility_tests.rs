@@ -1,7 +1,7 @@
 use super::*;
 use std::{io::{Read,Write},net::TcpListener};
 
-fn read_request(socket:&mut std::net::TcpStream)->String{
+pub(super) fn read_request(socket:&mut std::net::TcpStream)->String{
     socket.set_nonblocking(false).unwrap();socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut bytes=Vec::new();loop{let mut buffer=[0;4096];let n=socket.read(&mut buffer).unwrap();if n==0{break;}bytes.extend_from_slice(&buffer[..n]);
         let text=String::from_utf8_lossy(&bytes);if let Some(end)=text.find("\r\n\r\n"){

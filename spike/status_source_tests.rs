@@ -147,7 +147,7 @@ fn short_loopback_refresh_tracks_visibility_without_skipping_retry_backoff() -> 
         };
         write!(stream, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
         drop(stream);
-        wait(|| host.jobs[PRINTER].result.is_finished());
+        wait(|| host.jobs[PRINTER].worker.is_finished());
         wait_for_deadline(host, seconds, visible);
         let expected = if success { StatusHealth::Ready } else { StatusHealth::Offline };
         assert_eq!(status(host, PRINTER).1, expected);

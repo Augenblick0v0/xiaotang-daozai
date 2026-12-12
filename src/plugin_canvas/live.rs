@@ -175,6 +175,8 @@ pub(crate) struct Hover {
     pub lift: Option<Num>,
     pub fill: Option<Color>,
     pub hint: Option<String>,
+    #[serde(default)]
+    pub details: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

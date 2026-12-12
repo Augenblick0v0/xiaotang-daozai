@@ -1,6 +1,6 @@
 //! Windows 消息客户端的通用生命周期、窗口检查和后台唤起。
 use super::{AccountHistory,Capture,Messenger,OpenError,Target,Unread};
-use crate::model::{Settings,WechatWakeMethod,WechatWakeShortcut};
+use crate::model::{Settings,WechatWakeMethod,KeyCombination};
 use std::{collections::HashMap,sync::mpsc,time::{Duration,Instant}};
 use windows::{core::{w,PCWSTR,PWSTR},Win32::{
     Foundation::{CloseHandle,HWND,LPARAM},
@@ -386,7 +386,7 @@ impl Runtime {
     pub fn request(&self,unread:Unread,settings:&Settings)->OpenRequest{
         let allow_tray = (unread.source.adapter().tray_enabled)(settings);
         let shortcut = if allow_tray && unread.source == Messenger::Wechat && settings.wechat_wake_method == WechatWakeMethod::Shortcut {
-            WechatWakeShortcut::parse(&settings.wechat_wake_shortcut)
+            KeyCombination::parse(&settings.wechat_wake_shortcut)
         } else {
             None
         };
@@ -444,7 +444,7 @@ fn resolve_open_target(target:Target,paths:&[String])->Result<Target,OpenError>{
 }
 
 #[derive(Clone,Copy)]
-pub struct OpenRequest {unread:Unread,target:Option<Target>,allow_tray:bool,shortcut:Option<WechatWakeShortcut>}
+pub struct OpenRequest {unread:Unread,target:Option<Target>,allow_tray:bool,shortcut:Option<KeyCombination>}
 static OPEN:crate::resources::Lane=crate::resources::Lane::new("daozai-messenger-open",1);
 impl OpenRequest {
     pub fn start(self,ctx:eframe::egui::Context)->Result<mpsc::Receiver<Result<Target,OpenError>>,OpenError>{

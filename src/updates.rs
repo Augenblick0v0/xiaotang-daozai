@@ -1422,8 +1422,8 @@ while (-not [IO.File]::Exists((Join-Path $WorkPath 'finish')) -and [DateTime]::U
         std::env::set_var("DAOZAI_DATA_DIR", dest.join("data"));
         let ctx = egui::Context::default();
         let mut app = crate::app::App::new(&ctx, Default::default());
-        app.updates.result = Some(Ok(Some(Release { version: "v0.6.63".into(),
-            notes: "- 更新下载支持 Windows 系统代理\n- 连接失败及时提示，避免长时间停在 0%\n- 新增网盘下载入口".into(), page: RELEASES.into(),
+        app.updates.result = Some(Ok(Some(Release { version: format!("v{}", env!("CARGO_PKG_VERSION")),
+            notes: include_str!("../docs/next-release-notes.txt").into(), page: RELEASES.into(),
             package: Some(Package { url: String::new(), size: 100, hash: String::new() }) })));
         app.updates.dialog_open = true;
         app.settings_tab = 9;

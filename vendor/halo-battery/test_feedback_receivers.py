@@ -9,7 +9,7 @@ from unittest.mock import patch
 from worker import Engine, Gateway, Receiver, ScopedProvider
 with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
     import feedback_receivers as readers
-    from providers import lamzu, rapoo
+    from providers import flydigi, lamzu, rapoo
 
 
 L8 = readers.MachenikeL8MaxProvider
@@ -40,13 +40,15 @@ class FakeDevice:
         self.replies = deque(replies)
         self.pending = deque(pending)
         self.opened = []
+        self.open_read_only = []
         self.writes = []
         self.reads = []
         self.closed = 0
         self.nonblocking = False
 
-    def open_path(self, path):
+    def open_path(self, path, *, read_only=False):
         self.opened.append(path)
+        self.open_read_only.append(read_only)
 
     def close(self):
         self.closed += 1
@@ -77,6 +79,238 @@ class FakeDevice:
 
 
 class FeedbackReceiversTests(unittest.TestCase):
+    def test_neon75_queries_only_the_battery_status_of_an_online_keyboard(self):
+        provider = readers.VgnNeon75Provider
+        query = report("00 F7 00 00 00 00 00 00 08", 65)
+        sample = report("00 01 64 00 00 00 00 01 00 00 00", 65)
+        device_row = row(provider)
+        zero = report("00 01 00 00 00 00 00 03 00 00 00", 65)
+        for reply, level in ((sample, 100), (sample[1:], 100), (zero, 0)):
+            dev = FakeDevice((0, 0, 65), [reply])
+            reading, = self.poll(provider, dev, device_row)
+            self.assertEqual(reading.level, level)
+            self.assertFalse(reading.charging_known)
+            self.assertEqual(dev.writes, [("feature", query)])
+            self.assertEqual(dev.reads, [("feature", 0, 65)])
+        for index, value in ((1, 0), (2, 101), (4, 1), (7, 2), (7, 0)):
+            wrong = bytearray(sample)
+            wrong[index] = value
+            self.assertEqual(self.poll(provider, FakeDevice((0, 0, 65), [wrong]), device_row), [])
+        for wrong in (sample[:10], query):
+            self.assertEqual(self.poll(provider, FakeDevice((0, 0, 65), [wrong]), device_row), [])
+        dev = FakeDevice((0, 0, 65), [sample])
+        self.assertEqual(self.poll(provider, dev, {**device_row, provider.report_proof: False}), [])
+        self.assertEqual(dev.opened, [])
+
+    def test_edifier_halo_space_queries_battery_and_checks_the_report(self):
+        provider = readers.EdifierHaloSpaceProvider
+        query = report("2E AA EC D0 00 00 66", 64)
+        # 灵脉抓包的 35% 回包。设备可能在有效帧后留下旧数据。
+        sample = report("2F BB EC D0 00 01 86 FE 5A A3 A1 A5", 64)
+        device_row = row(provider)
+        stale = report("2F BB EC D0 00 01 85 FD", 64)
+        dev = FakeDevice((64, 64, 0), [sample], [stale])
+        reading, = self.poll(provider, dev, device_row)
+        self.assertEqual(reading.level, 35)
+        self.assertFalse(reading.charging_known)
+        self.assertEqual(dev.writes, [("output", query)])
+        self.assertEqual(len(dev.reads), 3)
+        for wrong in (sample[:8], query,
+                      report("2F BB EC C9 00 01 86 F7", 64),
+                      report("2F BB EC D0 00 00 86 FD", 64),
+                      report("2F BB EC D0 00 01 86 00", 64),
+                      report("2F BB EC D0 00 01 C0 38", 64)):
+            dev = FakeDevice((64, 64, 0), [wrong])
+            self.assertEqual(self.poll(provider, dev, device_row), [])
+            self.assertEqual(dev.writes, [("output", query)])
+        for wrong_row, caps in (({**device_row, "interface_number": 3}, (64, 64, 0)),
+                                ({**device_row, "usage_page": 0xFF13}, (64, 64, 0)),
+                                (device_row, (62, 62, 0))):
+            dev = FakeDevice(caps, [sample])
+            self.assertEqual(self.poll(provider, dev, wrong_row), [])
+            self.assertEqual(dev.writes, [])
+
+    def test_pulse_explore_reads_only_the_online_earbuds_on_the_shared_dongle(self):
+        provider = readers.SonyPulseExploreProvider
+        frame = bytearray(report("B0 50 01", 64))
+        frame[29], frame[39], frame[55], frame[56] = 0x11, 1, 0xE6, 0x30
+        selected = row(provider)
+        for online, expected in ((0x30, 40), (0x10, 40), (0x20, 93), (0, None)):
+            with self.subTest(online=online):
+                frame[56] = online
+                device = FakeDevice((64, 0, 64), [frame])
+                samples = self.poll(provider, device, selected)
+                if expected is None:
+                    self.assertEqual(samples, [])
+                else:
+                    sample, = samples
+                    self.assertEqual(sample.level, expected)
+                    self.assertTrue(sample.approx.startswith("about "))
+                    self.assertFalse(sample.charging_known)
+                self.assertEqual(device.open_read_only, [True])
+                self.assertEqual(device.writes, [])
+                self.assertEqual(device.reads, [("feature", 0xB0, 64)])
+        frame[56] = 0x30
+        for index, value in ((0, 0x82), (29, 0x10), (30, 1), (39, 0)):
+            wrong = bytearray(frame)
+            wrong[index] = value
+            self.assertEqual(self.poll(provider, FakeDevice((64, 0, 64), [wrong]), selected), [])
+        device = FakeDevice((64, 0, 64), [frame])
+        self.assertEqual(self.poll(provider, device, {**selected, provider.report_proof: False}), [])
+        self.assertEqual(device.opened, [])
+
+    def test_latest_receiver_reports_require_their_own_collection_and_payload(self):
+        cases = [
+            (readers.GanssEs101tProvider, (33, 33, 0), "output",
+             "00 20 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 21", "20 01 00 55", 32, 85),
+            (readers.ValkyrieVkM5ProProvider, (0, 0, 65), "feature",
+             "00 F7 00 00 00 00 00 00 08", "00 2C 64 00 00 00 03", 64, 100),
+            (readers.GamesirNova2LiteProvider, (65, 65, 0), "output",
+             "00 01 01 00", "00 01 00 00 00 00 00 00 00 00 00 28 00 00 00 00 00 04 02 48", 65, 72),
+        ]
+        for provider, caps, mode, command, response, size, level in cases:
+            with self.subTest(model=provider.name):
+                selected = row(provider)
+                dev = FakeDevice(caps, [report(response, size)])
+                sample, = self.poll(provider, dev, selected)
+                self.assertEqual(sample.level, level)
+                expected = report(command, caps[2] if mode == "feature" else caps[1])
+                self.assertEqual(dev.writes, [(mode, expected)])
+                wrong = FakeDevice(caps, [report(response, size)])
+                self.assertEqual(self.poll(provider, wrong, {**selected, "usage": 0}), [])
+                self.assertEqual(wrong.opened, [])
+                self.assertEqual(self.poll(provider, FakeDevice(caps, [expected]), selected), [])
+
+        mouse = readers.ValkyrieVkM5ProProvider
+        offline = report("00 2C 64 00 01 00 03", 64)
+        self.assertEqual(self.poll(mouse, FakeDevice((0, 0, 65), [offline]), row(mouse)), [])
+
+    def test_rapoo_max_receivers_listen_for_real_report_without_writing(self):
+        for pid, name in ((0x1452, "雷柏 VT6 Max"), (0x1421, "雷柏 VT3S Max")):
+            sample = bytes.fromhex("07 20 00 D6 06 D6 06 01 53 00 04 84 00 52 46 00 02 03 AE")
+            record = {"product_id": pid, "path": b"receiver", "usage_page": 0xFF00, "usage": 2,
+                      "rapoo_passive_vt_report_verified": True, "interface_number": 1}
+            device = FakeDevice((19, 0, 0), [sample] if pid == 0x1452 else [])
+            with patch.object(rapoo.hidlist, "enumerate", return_value=[record]), \
+                 patch.object(rapoo, "hid", SimpleNamespace(device=lambda: device)), \
+                 patch.object(device, "open_path") as opened:
+                result = rapoo.RapooProvider().poll()
+                self.assertEqual([(s.name, s.level, s.charging) for s in result],
+                                 [(name, 83, False)] if pid == 0x1452 else [])
+                opened.assert_called_once_with(b"receiver", read_only=True)
+                self.assertEqual(device.writes, [])
+
+    def test_new_receiver_protocols_require_matching_collection_and_reply(self):
+        cases = [
+            (readers.EweadnS9Pro103dProvider, (0, 0, 64), "feature", "03 22 50 00 02 4F 81",
+             "03 50 00 0B 02 01 49", 64, 73, False),
+            (readers.VgnFalcon3Provider, (33, 33, 0), "output", "A0 02 25", "A0 02 25 3D", 33, 61, None),
+            (readers.HecateG5MaxProvider, (16, 8, 0), "output", "D0 35 BB 01 00",
+             "D0 35 BB 04 00 01 46 01", 16, 70, True),
+            (readers.DarkrimShadowProvider, (65, 65, 0), "output", "00 FE 00 10 00 02 00 00 03 00 09 01 00 E2 3C",
+             "FE 00 11 00 03 00 00 03 00 01 01 5A 98 B4", 64, 90, False),
+        ]
+        with patch.object(readers, "process_running", return_value=False), patch.object(readers.time, "sleep"):
+            for provider, caps, mode, cmd, reply, length, level, charging in cases:
+                with self.subTest(model=provider.name):
+                    selected = row(provider)
+                    dev = FakeDevice(caps, [report(reply, length)])
+                    status, = self.poll(provider, dev, selected)
+                    self.assertEqual((status.level, status.charging_known), (level, charging is not None))
+                    if charging is not None:
+                        self.assertEqual(status.charging, charging)
+                    request = report(cmd, caps[2] if mode == "feature" else caps[1])
+                    self.assertEqual(dev.writes, [(mode, request)])
+                    if provider is readers.HecateG5MaxProvider:
+                        self.assertEqual(dev.reads[-1][1], caps[0])
+                    self.assertEqual(self.poll(provider, FakeDevice(caps, [request]), selected), [])
+                    blocked = FakeDevice(caps)
+                    self.assertEqual(self.poll(provider, blocked, {**selected, provider.report_proof: False}), [])
+                    self.assertEqual(blocked.opened, [])
+
+    def test_headsets_drop_offline_frames_bad_checksums_and_yield_to_driver(self):
+        provider = readers.DarkrimShadowProvider
+        with patch.object(readers, "process_running", return_value=True):
+            dev = FakeDevice((65, 65, 0))
+            self.assertEqual(self.poll(provider, dev, row(provider)), [])
+            self.assertEqual(dev.opened, [])
+        with patch.object(readers, "process_running", return_value=False):
+            for prefix in ("FE 00 11 00 03 00 00 03 00 01 01 5A 98 B5", "FE 00 11 00 03 00 00 FF"):
+                self.assertEqual(self.poll(provider, FakeDevice((65, 65, 0), [report(prefix, 64)]), row(provider)), [])
+        provider = readers.HecateG5MaxProvider
+        for prefix in ("D0 35 BB 04 00 00 48 00", "D0 35 BB 04 00 01 FF 01", "D0 35 BB FA 00 01 48 01"):
+            self.assertEqual(self.poll(provider, FakeDevice((16, 16, 0), [report(prefix, 16)]), row(provider)), [])
+
+    def test_sc800_max_queries_link_then_exact_paired_body_then_battery(self):
+        provider = readers.AulaSc800MaxProvider
+        selected = row(provider, aula_hx_input_id=12)
+        link = report("0C D0 02 00 01", 64)
+        identity = report("0C A0 0C 00 A6 38 E0 2E", 64)
+        state = bytearray(report("0C 81 13 00", 64))
+        state[17:19] = bytes((0, 71))
+        device = FakeDevice((64, 64, 0), [link, identity, state])
+        reading, = self.poll(provider, device, selected)
+        self.assertEqual((reading.name, reading.level, reading.charging), ("狼蛛 SC800 Max", 71, False))
+        self.assertEqual(device.writes, [("output", bytes((11, op)).ljust(64, b"\0")) for op in (0xd0, 0xa0, 0x81)])
+        for replies, queries in (([report("0C D0 02 00 00", 64)], 1),
+                                 ([link, report("0C A0 0C 00 A6 38 12 34", 64)], 2),
+                                 ([link, identity, report("0C 81 13 01", 64)], 3)):
+            dev = FakeDevice((64, 64, 0), replies)
+            self.assertEqual(self.poll(provider, dev, selected), [])
+            self.assertEqual(len(dev.writes), queries)
+
+    def test_black_warrior_models_take_their_name_and_battery_tier_from_the_reply(self):
+        for model, expected in ((85, "飞智黑武士 4 Pro"), (91, "飞智黑武士 4 Pro"),
+                                (105, "飞智黑武士 4 Pro"), (130, "飞智黑武士 5 Pro"), (84, None)):
+            dev = FakeDevice((33, 33, 0))
+            packet = bytearray(report("5A A5 01 00 00", 32))
+            packet[5], packet[6], packet[11] = model, 2, 3
+            dev.read = lambda *_: bytes(packet) if len(dev.writes) >= 2 else b""
+            hid = SimpleNamespace(device=lambda: dev)
+            rows = [{"product_id": 0x2401, "usage_page": 0xFFA0, "usage": 1, "path": b"pad"}]
+            with patch.object(flydigi, "hid", hid), patch.object(flydigi.hidlist, "enumerate", return_value=rows):
+                sample = flydigi.read_connected([])
+            if expected:
+                self.assertEqual((sample.name, sample.level, sample.charging), (expected, 60, False))
+            else:
+                self.assertIsNone(sample)
+
+    def test_g3m_and_incott_feedback_paths(self):
+        provider = readers.HecateG3mProProvider
+        dev = FakeDevice((64, 64, 0), [report("04 20 00 1A 06 00 00 00 36", 64)])
+        result, = self.poll(provider, dev, row(provider))
+        self.assertEqual((result.level, result.charging, result.charging_known), (54, False, True))
+        incott = readers.Incott8kProvider(None)
+        dev = FakeDevice((8, 0, 0), pending=[report("09 DF", 8)])
+        with patch.object(dev, "open_path") as opened, patch.object(readers, "hid", SimpleNamespace(
+                enumerate=lambda *_: [{"path": b"incott", "incott_8k_verified": True}], device=lambda: dev)):
+            status, = incott.poll()
+            self.assertEqual((status.level, status.charging), (95, True))
+            opened.assert_called_once_with(b"incott", read_only=True)
+            self.assertFalse(dev.writes)
+
+    def test_x23_tracks_only_descriptor_proven_read_only_pushes(self):
+        provider = readers.EweadnX23Provider(None)
+        dev = FakeDevice((32, 0, 0), pending=[report("07 00 00 00 45", 32), report("04 00 00 00 38", 32)])
+        row = {"path": b"x23", "x23_input_id": 4, "x23_verified": True}
+        with patch.object(dev, "open_path") as opened, patch.object(readers, "hid",
+                SimpleNamespace(enumerate=lambda *_: [row], device=lambda: dev)):
+            sample, = provider.poll()
+            self.assertEqual((sample.level, sample.charging_known), (56, False))
+            self.assertEqual(provider.poll()[0].ui_params, sample.ui_params)
+            opened.assert_called_once_with(b"x23", read_only=True)
+            self.assertEqual(dev.writes, [])
+
+    def test_v87_and_s99_keep_distinct_names_on_shared_receiver(self):
+        provider = readers.VgnV87Provider
+        dev = FakeDevice((64, 64, 0), [report("04 00 00 1A 00 00 00 00 42 02", 64)])
+        status, = self.poll(provider, dev, row(provider, product_string="VXE V87 2.4G Dongle"))
+        self.assertEqual((status.name, status.level, status.charging), ("VXE V87", 66, True))
+        for product in ("VGN S99 2.4G Dongle", "Unknown Keyboard", "VXE V87 PRO"):
+            other = FakeDevice((64, 64, 0))
+            self.assertEqual(self.poll(provider, other, row(provider, product_string=product)), [])
+            self.assertEqual(other.opened, [])
+
     def test_falchion_reads_percent_instead_of_ten_step_gauge(self):
         provider = readers.RogFalchionWirelessProvider
         request = report("00 12 01", 65)
@@ -205,6 +439,13 @@ class FeedbackReceiversTests(unittest.TestCase):
             echo = FakeDevice((64, 64, 64), [report("05 01 16", 64)])
             self.assertEqual(self.poll(provider, echo, row(provider)), [])
 
+    def test_xiaomi_m002_compact_firmware_report(self):
+        decode = readers._decode_xiaomi_gaming_mouse_2
+        self.assertEqual(decode(report("05 01 16 03 01 2E 1C", 64)), (46, False))
+        self.assertEqual(decode(report("05 01 16 03 02 2F 1C", 64)), (47, True))
+        for invalid in ("05 51 16 01 00", "05 01 16 00 00 2E", "05 01 16 03 01 FF"):
+            self.assertIsNone(decode(report(invalid, 64)))
+
     def test_ak820_max_plus_passively_keeps_last_real_sample(self):
         records = ({"path": b"passive", "ajazz_ak820_max_plus_report_verified": True},)
         device = FakeDevice((9, 0, 0), pending=[
@@ -235,6 +476,23 @@ class FeedbackReceiversTests(unittest.TestCase):
         wrong = FakeDevice((64, 64, 0), [reply])
         self.assertEqual(self.poll(provider, wrong, row(provider, product_string="MCHOSE G87 V2 2.4G")), [])
         self.assertEqual(wrong.writes, [])
+
+    def test_g87_v3_runs_through_the_scoped_worker(self):
+        provider = readers.Mchose1015KeyboardProvider
+        receiver = Receiver(*provider.receiver, r"USB\VID_3837&PID_1015\G87")
+        frame = bytes.fromhex("4D 01 01 14 00 09 00 00 37 38 23 20 00 00 00 00 00 00 01 00 55") + bytes(7)
+        reply = (frame + bytes((readers.mchose._mc_xor(frame[2:]),))).ljust(64, bytes(1))
+        device = FakeDevice((64, 64, 0), [reply])
+        windows = SimpleNamespace(paths_by_receiver=lambda items: {receiver.identity: (receiver.identity,)},
+                                  parent_for=lambda path: path,
+                                  metadata=lambda path, root: row(provider, path.encode(), product_string="MCHOSE G87 V3 2.4G"))
+        gate = Gateway(SimpleNamespace(invoke=lambda action, _: action(), device=lambda: device), windows)
+        hid = ModuleType("hid")
+        gate.install(hid)
+        gate.update([receiver])
+        with patch.object(readers, "hid", hid):
+            status, = ScopedProvider(provider, gate).poll()
+        self.assertEqual((status.name, status.level), ("迈从 G87 V3", 85))
 
     def test_wh80_uses_active_profile_and_keeps_charging_unknown(self):
         reader = readers.NuphyWh80Provider

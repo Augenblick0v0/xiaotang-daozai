@@ -1,4 +1,5 @@
 //! Windows USB 接收器的 HID 报告传输。
+use super::DeviceKind;
 use std::{ffi::c_void, time::Instant};
 use windows::{
     core::{Owned, HRESULT, PCWSTR},
@@ -44,10 +45,55 @@ impl Drop for Preparsed {
 }
 
 pub(super) fn collections(instance: &str) -> Vec<Collection> {
+    let mut collections = Vec::new();
+    visit_hid_nodes(instance, |node, id, interface| {
+        if hardware_usages(node)
+            .into_iter()
+            .any(|(page, usage)| supported_usage(page, usage, interface))
+        {
+            if let Some(paths) = present_paths(id) {
+                collections.extend(
+                    paths
+                        .split_inclusive(|&unit| unit == 0)
+                        .filter(|path| path.len() > 1 && path.last() == Some(&0))
+                        .filter_map(|path| collection_for(path, interface)),
+                );
+            }
+        }
+    });
+    collections
+}
+
+pub(super) fn receiver_kind(instance: &str) -> Option<DeviceKind> {
+    let mut usages = Vec::new();
+    visit_hid_nodes(instance, |node, _, _| usages.extend(hardware_usages(node)));
+    unambiguous_kind(usages)
+}
+
+fn unambiguous_kind(usages: impl IntoIterator<Item = (u16, u16)>) -> Option<DeviceKind> {
+    let mut found = None;
+    for usage in usages {
+        let kind = match usage {
+            (0x01, 0x02) => DeviceKind::Mouse,
+            (0x01, 0x04 | 0x05) => DeviceKind::Gamepad,
+            (0x01, 0x06 | 0x07) => DeviceKind::Keyboard,
+            (0x0d, 0x02) => DeviceKind::Pen,
+            (0x0d, 0x05) => DeviceKind::Trackpad,
+            _ => continue,
+        };
+        if found.is_some_and(|previous| previous != kind) {
+            return None;
+        }
+        found = Some(kind);
+    }
+    found
+}
+
+fn visit_hid_nodes(instance: &str, mut visit: impl FnMut(u32, PCWSTR, Option<u8>)) {
     let instance = instance.strip_prefix("usb:").unwrap_or(instance);
     let instance = instance.to_ascii_uppercase();
     if !instance.starts_with("USB\\VID_") {
-        return Vec::new();
+        return;
     }
     let instance: Vec<_> = instance.encode_utf16().chain([0]).collect();
     let mut root = 0;
@@ -59,9 +105,8 @@ pub(super) fn collections(instance: &str) -> Vec<Collection> {
         )
     } != CR_SUCCESS
     {
-        return Vec::new();
+        return;
     }
-    let mut collections = Vec::new();
     let mut pending = vec![(root, None)];
     while let Some((node, parent_interface)) = pending.pop() {
         let mut id = [0u16; MAX_DEVICE_ID_LEN as usize];
@@ -88,15 +133,8 @@ pub(super) fn collections(instance: &str) -> Vec<Collection> {
             continue;
         }
         let interface = interface.or(parent_interface);
-        if bus == "HID" && supported_collection(node, interface) {
-            if let Some(paths) = present_paths(PCWSTR(id.as_ptr())) {
-                collections.extend(
-                    paths
-                        .split_inclusive(|&unit| unit == 0)
-                        .filter(|path| path.len() > 1 && path.last() == Some(&0))
-                        .filter_map(|path| collection_for(path, interface)),
-                );
-            }
+        if bus == "HID" {
+            visit(node, PCWSTR(id.as_ptr()), interface);
         }
         let mut child = 0;
         if unsafe { CM_Get_Child(&mut child, node, 0) } == CR_SUCCESS {
@@ -110,7 +148,6 @@ pub(super) fn collections(instance: &str) -> Vec<Collection> {
             }
         }
     }
-    collections
 }
 
 fn present_paths(instance: PCWSTR) -> Option<Vec<u16>> {
@@ -185,7 +222,7 @@ fn supported_usage(page: u16, usage: u16, interface: Option<u8>) -> bool {
         || (page, usage, interface) == (0x000a, 0x0000, Some(2))
 }
 
-fn supported_collection(node: u32, interface: Option<u8>) -> bool {
+fn hardware_usages(node: u32) -> Vec<(u16, u16)> {
     let mut kind = DEVPROPTYPE::default();
     let mut ids = [0u16; 512];
     let mut size = std::mem::size_of_val(&ids) as u32;
@@ -201,21 +238,19 @@ fn supported_collection(node: u32, interface: Option<u8>) -> bool {
     } != CR_SUCCESS
         || kind != DEVPROP_TYPE_STRING_LIST
     {
-        return false;
+        return Vec::new();
     }
     String::from_utf16_lossy(&ids[..size as usize / 2])
         .to_ascii_uppercase()
         .split('\0')
-        .filter_map(|id| id.strip_prefix("HID_DEVICE_UP:")?.split_once("_U:"))
-        .any(|(page, usage)| {
-            let (Ok(page), Ok(usage)) = (
-                u16::from_str_radix(page, 16),
-                u16::from_str_radix(usage, 16),
-            ) else {
-                return false;
-            };
-            supported_usage(page, usage, interface)
+        .filter_map(|id| {
+            let (page, usage) = id.strip_prefix("HID_DEVICE_UP:")?.split_once("_U:")?;
+            Some((
+                u16::from_str_radix(page, 16).ok()?,
+                u16::from_str_radix(usage, 16).ok()?,
+            ))
         })
+        .collect()
 }
 
 fn open_path(path: &[u16], access: u32) -> Option<Owned<HANDLE>> {
@@ -411,6 +446,20 @@ impl Handle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hid_classification_requires_one_device_type() {
+        for (usage, expected) in [
+            ((1, 2), DeviceKind::Mouse),
+            ((1, 5), DeviceKind::Gamepad),
+            ((1, 6), DeviceKind::Keyboard),
+            ((0x0d, 5), DeviceKind::Trackpad),
+        ] {
+            assert_eq!(unambiguous_kind([usage, usage, (0x0c, 1), (0xff00, 1)]), Some(expected));
+        }
+        assert_eq!(unambiguous_kind([(1, 2), (1, 6)]), None);
+        assert_eq!(unambiguous_kind([(0x0c, 1), (0xff00, 1)]), None);
+    }
 
     #[test]
     fn hid_collection_keeps_the_observed_nonvendor_input_exception_narrow() {

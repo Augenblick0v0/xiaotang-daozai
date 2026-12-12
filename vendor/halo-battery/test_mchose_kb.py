@@ -10,7 +10,7 @@ from test_worker import FakeTransport
 
 with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
     from provider_registry import PROVIDERS, MchoseKbProvider
-    from providers import mchose_kb
+    from providers import mchose_k99, mchose_kb
 
 
 G98_V2_REPLY = bytes.fromhex("13 4A 01 00 02 39 00 00 00 00 00 00 00 00 00 00 00 00 00 99")
@@ -18,6 +18,60 @@ REQUEST = bytes.fromhex("13 4A 01") + bytes(16) + b"\x5e"
 
 
 class MchoseKeyboardTests(unittest.TestCase):
+    def test_k99_input_requests_a_sample_and_keeps_its_type_when_idle(self):
+        receiver = Receiver(0x3837, 0x3033, r"USB\VID_3837&PID_3033\RADIO")
+        windows = Mock()
+        windows.paths_by_receiver.return_value = {receiver.identity: ("control", "keys")}
+        windows.parent_for.return_value = receiver.identity
+        windows.metadata.side_effect = lambda path, _: {
+            "path": path.encode(), "vendor_id": receiver.vid, "product_id": receiver.pid,
+            "product_string": "MCHOSE K99 V3 2.4G",
+            "usage_page": 1, "usage": 0 if path == "control" else 6,
+        }
+        gate = Gateway(FakeTransport(), windows)
+        gate.update([receiver])
+        engine = Engine.__new__(Engine)
+        engine.gate, engine.observed = gate, {}
+        provider = mchose_k99.MchoseK99Provider
+        scoped = ScopedProvider(provider, gate)
+        scoped.wake = Mock()
+        with patch.object(mchose_k99.hidlist, "enumerate", gate.enumerate), \
+                patch.object(mchose_k99.KeyboardActivity, "start", return_value=True), \
+                patch.object(provider, "_read", return_value=(57, True, 185)) as read:
+            self.assertTrue(getattr(provider, "poll_on_activity", False))
+            idle, = scoped.poll()
+            identity, = engine.project([idle], {idle.key})
+            self.assertEqual((identity["name"], identity["kind"], identity["level"], identity["fresh"]),
+                             ("MCHOSE K99 V3", "keyboard", None, True))
+            read.assert_not_called()
+
+            activity = scoped.instances[receiver.identity][1].activity
+            activity.observe(1, b"other-keyboard")
+            scoped.wake.assert_not_called()
+            activity.observe(1, b"keys")
+            scoped.wake.assert_called_once_with()
+            sampled, = scoped.poll()
+            reading, = engine.project([sampled], {sampled.key})
+            read.assert_called_once_with(b"control")
+            self.assertEqual((reading["level"], reading["charging"], reading["fresh"]), (57, True, True))
+
+            activity.last = None
+            cached, = scoped.poll()
+            self.assertEqual(cached.level, 57)
+            read.assert_called_once()
+
+    def test_shared_glw_receiver_names_an_idle_keyboard_from_its_own_descriptor(self):
+        for product, expected in (("MCHOSE G75 V2 2.4G", "迈从 G75 V2"), ("MCHOSE K99 V3 2.4G", "MCHOSE K99 V3"),
+                                  ("2.4G Receiver", "迈从 2.4G 键盘")):
+            record = dict(product_id=0x3033, product_string=product, usage_page=1, usage=0, path=b"glw")
+            activity = Mock()
+            activity.active.return_value = False
+            with patch.object(mchose_k99.hidlist, "enumerate", return_value=[record]), patch.object(mchose_k99, "hid", Mock()):
+                status, = mchose_k99.MchoseK99Provider(activity).poll()
+                self.assertEqual(status.name, expected)
+                self.assertIsNone(status.level)
+                mchose_k99.hid.device.assert_not_called()
+
     def poll(self, pid, rows, frame=G98_V2_REPLY):
         receiver = Receiver(0x41E4, pid, rf"USB\VID_41E4&PID_{pid:04X}\RADIO")
         device = Mock()
@@ -65,12 +119,18 @@ class MchoseKeyboardTests(unittest.TestCase):
         self.assertEqual(results, [])
         device.write.assert_not_called()
 
+    def test_g87_v2_can_share_the_2001_receiver_without_becoming_a_k87(self):
+        for product, name in (("MCHOSE G87 V2 2.4G", "迈从 G87 V2"), ("2.4G Receiver", "迈从 2.4G 键盘")):
+            results, _ = self.poll(0x2001, {"control": {
+                "usage_page": 0xFF02, "usage": 2, "interface_number": 1, "product_string": product}})
+            self.assertEqual(results[0]["name"], name)
+
     def test_k87_preserves_original_interface_and_charging_semantics(self):
         body = bytearray(G98_V2_REPLY[:-1])
         body[5:7] = bytes((50, 0x10))
         frame = bytes(body) + bytes((sum(body) & 0xFF,))
         results, device = self.poll(0x2001, {
-            "control": {"usage_page": 0xFF02, "usage": 2, "interface_number": 1},
+            "control": {"usage_page": 0xFF02, "usage": 2, "interface_number": 1, "product_string": "MCHOSE K87"},
         }, frame)
         self.assertEqual((results[0]["name"], results[0]["level"], results[0]["charging"]),
                          ("MCHOSE K87", 50, True))

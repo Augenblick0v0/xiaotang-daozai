@@ -25,8 +25,12 @@ pub mod resources;
 pub mod anim;
 pub mod oled_shift;
 pub mod app;
+#[cfg(windows)]
+pub mod mcp;
 pub mod messenger;
 pub mod child_process;
+#[cfg(all(windows, feature = "sdk-js"))]
+pub mod christmas_desktop;
 mod settings_window;
 pub mod bt;
 mod bluetooth_ui;
@@ -36,6 +40,7 @@ mod local_calendar;
 mod lunar_calendar;
 mod calendar_editor;
 pub mod glass;
+mod animated_skin;
 pub mod skin_paint;
 pub mod icons;
 pub mod input;

@@ -71,6 +71,8 @@ class WraithProvider(Provider):
         out: List[DeviceStatus] = []
         for pid in PIDS:
             entries = [d for d in infos if d.get("product_id") == pid]
+            if any((d.get("product_string") or "").strip().casefold() == "incott 8k wireless mouse" for d in entries):
+                continue
             colls = [d for d in entries if d.get("usage_page") == PAGE
                      and (d.get("feature_report_byte_length") or 0) >= 9]
             if not colls:

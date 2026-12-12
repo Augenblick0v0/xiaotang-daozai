@@ -41,9 +41,9 @@ pub fn outline_docked(rect: Rect, dock: Dock, flare: f32, flare_h: f32, radius: 
 
 /// 贴着 `dock` 边缘的抗锯齿填充。
 #[allow(clippy::too_many_arguments)]
-pub fn fill_docked(painter: &egui::Painter, rect: Rect, dock: Dock, flare: f32, flare_h: f32, radius: f32, color: Color32, feather: f32) {
+pub fn fill_docked(painter: &egui::Painter, rect: Rect, dock: Dock, flare: f32, flare_h: f32, radius: f32, color: Color32, feather: f32) -> egui::layers::ShapeIdx {
     let (map, frame) = EdgeMap::of(rect, dock);
-    fill_mapped(painter, frame, map, flare, flare_h, radius, color, color, frame.height(), feather);
+    fill_mapped(painter, frame, map, flare, flare_h, radius, color, color, frame.height(), feather)
 }
 
 /// 从贴边处向外的渐变（毛玻璃柔光）。
@@ -111,8 +111,8 @@ fn edge_normal(pts: &[Pos2], i: usize) -> Vec2 {
 }
 
 /// 抗锯齿填充。`feather` 是羽化宽度（逻辑点，通常 = 1 / ppp）。
-pub fn fill(painter: &egui::Painter, rect: Rect, flare: f32, flare_h: f32, radius: f32, color: Color32, feather: f32) {
-    fill_gradient(painter, rect, flare, flare_h, radius, color, color, rect.height(), feather);
+pub fn fill(painter: &egui::Painter, rect: Rect, flare: f32, flare_h: f32, radius: f32, color: Color32, feather: f32) -> egui::layers::ShapeIdx {
+    fill_mapped(painter, rect, EdgeMap::TOP, flare, flare_h, radius, color, color, rect.height(), feather)
 }
 
 /// 自上而下的渐变填充：顶边为 `top`，向下 `span` 逻辑点处过渡到 `bottom`，此后保持 `bottom`。
@@ -123,11 +123,11 @@ pub fn fill_gradient(painter: &egui::Painter, rect: Rect, flare: f32, flare_h: f
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fill_mapped(painter: &egui::Painter, rect: Rect, map: EdgeMap, flare: f32, flare_h: f32, radius: f32, top: Color32, bottom: Color32, span: f32, feather: f32) {
+fn fill_mapped(painter: &egui::Painter, rect: Rect, map: EdgeMap, flare: f32, flare_h: f32, radius: f32, top: Color32, bottom: Color32, span: f32, feather: f32) -> egui::layers::ShapeIdx {
     let span=if top==bottom {0.0} else {span};
     let key=([rect.min.x,rect.min.y,rect.max.x,rect.max.y,flare,flare_h,radius,feather,span,map.code(),map.edge].map(f32::to_bits),top,bottom);
     let mesh=painter.ctx().memory_mut(|memory|memory.caches.cache::<FillCache>().get(key));
-    painter.add(egui::Shape::Mesh(mesh));
+    painter.add(egui::Shape::Mesh(mesh))
 }
 
 type FillKey=([u32;11],Color32,Color32);

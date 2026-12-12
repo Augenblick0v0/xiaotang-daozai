@@ -351,13 +351,17 @@ impl PinnedDisplay {
         }
     }
 
+    pub(crate) fn content_height(&self, vertical: bool) -> f32 {
+        self.canvas_for_dock(vertical).map_or(crate::plugin_canvas::PINNED_DEFAULT_HEIGHT, |slide| slide.canvas.height)
+    }
+
     pub(crate) fn entry_rect(&self, card: &crate::paint::Card, x: f32, y: f32, width: f32, vertical: bool) -> Option<eframe::egui::Rect> {
         if !card.live || self.preview || self.masked || width <= 0.0 { return None; }
         if let Some(press) = self.active_press(card.ui.ctx()) {
             let rect = press.rect.intersect(card.painter.clip_rect());
             return (press.target != PinnedPrimary::Page && rect.is_positive()).then_some(rect);
         }
-        let height = if vertical { crate::side_dock::PINNED_HEIGHT } else { 22.0 };
+        let height = if vertical { crate::side_dock::PINNED_HEIGHT } else { self.content_height(false) };
         let rect = card.rect(x - width / 2.0, y - height / 2.0, width, height)
             .intersect(card.painter.clip_rect());
         (self.target(vertical) != &PinnedPrimary::Page && rect.is_positive()).then_some(rect)
@@ -407,7 +411,7 @@ impl PinnedDisplay {
         let Some(target) = hover else { return };
         use crate::{paint::H, theme::{self, W}};
         use eframe::egui::Color32;
-        let h = if vertical { crate::side_dock::PINNED_HEIGHT } else { 22.0 };
+        let h = if vertical { crate::side_dock::PINNED_HEIGHT } else { self.content_height(false) };
         let left = x - width / 2.0;
         let top = y - h / 2.0;
         if let PinnedPrimary::Action { label, .. } = target {
@@ -522,7 +526,7 @@ impl PinnedDisplay {
         if width <= 0.0 { return (None, None, false); }
         let height = if vertical && self.side_slide.is_none() && self.payroll_counter(now).is_some() {
             crate::side_dock::PINNED_HEIGHT
-        } else { 22.0 };
+        } else { self.content_height(vertical) };
         let (click, hover) = self.interact(card, x, y, width, height, vertical);
         let (repaint, animating) = self.paint_content(card, x, y, width, vertical, theme, now);
         self.paint_hover(card, x, y, width, vertical, hover.as_ref());
@@ -552,7 +556,8 @@ impl PinnedDisplay {
             let scrolling = slide.scrolls_on_pin();
             let canvas_width = if !vertical || scrolling { natural.min(width) } else { natural };
             let card = if vertical { card.scaled(x, y, (width / canvas_width).min(1.0)) } else { card.clone() };
-            let area = card.rect(x - canvas_width / 2.0, y - 11.0, canvas_width, 22.0);
+            let height = slide.canvas.height;
+            let area = card.rect(x - canvas_width / 2.0, y - height / 2.0, canvas_width, height);
             let surface = if self.preview { "pinned-preview" } else { "pinned" };
             return plugin_canvas_ui::draw_pinned(&card, &format!("{}:{surface}", self.plugin), &slide.canvas, area, theme, self.elapsed, |name, pixels, fit| {
                     self.images.get(name)?.texture(card.ui.ctx(), name, pixels, fit)
@@ -1089,12 +1094,14 @@ mod tests {
             "width":width, "height":height,
             "nodes": vec![json!({"rect":[0,0,10,10]}); count]
         });
-        for (width, height, count) in [(0,22,1), (157,22,1), (30,23,1), (30,22,61)] {
+        for (width, height, count) in [(0,22,1), (157,22,1), (30,21,1), (30,29,1), (30,22,61)] {
             assert!(Canvas::parse_pinned(canvas(width,height,count)).is_err());
         }
         assert!(Canvas::parse_pinned(canvas(156,22,60)).is_ok());
+        assert_eq!(Canvas::parse_pinned(canvas(28,28,1)).unwrap().1.height, 28.0);
+        assert_eq!(Canvas::parse_pinned(json!({"width":28,"nodes":[]})).unwrap().1.height, 22.0);
         assert!(Canvas::parse_pinned(json!({"width":30,"nodes":[{"rect":[0,0,10,10],"hit":{"action":"test"}}]})).is_err());
-        let pinned: Pinned = serde_json::from_value(json!({"canvas":[canvas(70,22,1),canvas(80,22,2)]})).unwrap();
+        let pinned: Pinned = serde_json::from_value(json!({"canvas":[canvas(70,22,1),canvas(80,28,2)]})).unwrap();
         assert!(pinned.valid());
         let mut state = PinnedState::default();
         state.order.push("test.canvas".into());
@@ -1107,13 +1114,37 @@ mod tests {
         assert_eq!(first[1].text, "在旁显示");
         let first = first.remove(0);
         assert_eq!(first.width(156.0), 80.0);
+        assert_eq!(first.content_height(false), 22.0);
         assert_eq!(first.slide.unwrap().width, 70.0);
         assert_eq!(next, Some(ROTATION));
         let second = state.displays(false, instant + ROTATION, now).0.remove(0);
+        assert_eq!(second.content_height(false), 28.0);
         assert_eq!(second.slide.unwrap().width, 80.0);
         assert_eq!(second.elapsed, Duration::ZERO);
         let first_again = state.displays(false, instant + ROTATION * 2, now).0.remove(0);
         assert_eq!(first_again.elapsed, ROTATION);
+    }
+
+    #[test]
+    fn taller_pinned_canvas_paints_and_registers_the_full_height() {
+        let pinned: Pinned = serde_json::from_value(json!({
+            "canvas":{"width":28,"height":28,"nodes":[{"rect":[0,0,28,28],"fill":"#45CC88"}]}
+        })).unwrap();
+        let display = pinned.display(chrono::Utc::now()).0;
+        let ctx = egui::Context::default();
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(30.0, 30.0));
+        let output = ctx.run(egui::RawInput { screen_rect: Some(bounds), ..Default::default() }, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                let card = crate::paint::Card::new(ui, egui::Pos2::ZERO, bounds);
+                display.draw(&card, 15.0, 15.0, 28.0, false, CanvasTheme {
+                    palette: None, accent: None, background: egui::Color32::BLACK,
+                });
+            });
+        });
+        let painted_area = egui::Rect::from_min_max(egui::pos2(1.0, 1.0), egui::pos2(29.0, 29.0));
+        assert!(output.shapes.iter().any(|shape| shape.clip_rect == painted_area));
+        let hit = ctx.read_response(egui::Id::new(("card", true, ("plugin-pinned", &display.plugin)))).unwrap();
+        assert_eq!(hit.rect, painted_area);
     }
 
     #[test]

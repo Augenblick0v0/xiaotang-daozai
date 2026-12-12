@@ -6,8 +6,8 @@ use windows::Win32::{Devices::{DeviceAndDriverInstallation::*,Properties::*},Fou
 
 mod airpods_monitor;
 
-struct Apartment;
-impl Apartment {fn new()->Option<Self>{unsafe {RoInitialize(RO_INIT_MULTITHREADED).ok()?;}Some(Self)}}
+pub(super) struct Apartment;
+impl Apartment {pub(super) fn new()->Option<Self>{unsafe {RoInitialize(RO_INIT_MULTITHREADED).ok()?;}Some(Self)}}
 impl Drop for Apartment {fn drop(&mut self){unsafe {RoUninitialize();}}}
 
 fn wait<T:RuntimeType+'static>(op:windows::core::Result<IAsyncOperation<T>>,stop:&AtomicBool)->Option<T> {

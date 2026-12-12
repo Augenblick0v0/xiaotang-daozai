@@ -118,6 +118,8 @@ struct ArtworkCache {
     #[cfg(windows)]
     kugou:kugou_metadata::Cache,
     #[cfg(windows)]
+    kugou_timeline:KugouTimeline,
+    #[cfg(windows)]
     system:Option<(NowPlaying,std::time::Instant)>,
     #[cfg(windows)]
     manager:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>,
@@ -484,6 +486,58 @@ fn media_text(value:windows::core::Result<windows::core::HSTRING>)->Option<Strin
 }
 
 #[cfg(windows)]
+#[derive(Default)]
+struct KugouTimeline {
+    track: Option<(String, String)>,
+    system: Option<(Option<u64>, Option<f64>, f64)>,
+    stale_system: Option<(Option<u64>, Option<f64>, f64)>,
+    position: Option<f64>,
+    previous_track: Option<(f64, std::time::Instant)>,
+    accessible: Option<(std::time::Instant, Option<(f64,f64)>)>,
+}
+
+#[cfg(windows)]
+impl KugouTimeline {
+    fn begin(&mut self, title:&str, artist:&str, stamp:Option<u64>, raw:Option<f64>, duration:f64, now:std::time::Instant)->bool {
+        if !self.track.as_ref().is_some_and(|(t,a)|t==title && a==artist) {
+            self.track=Some((title.to_owned(),artist.to_owned()));
+            self.stale_system=self.system;
+            self.accessible=None;
+            self.previous_track=self.position.take().map(|pos|(pos,now));
+        }
+        self.system=Some((stamp,raw,duration));
+        if self.system==self.stale_system {return false;}
+        self.stale_system=None;
+        true
+    }
+
+    fn fallback(&mut self, pos:f64, duration:f64, now:std::time::Instant)->Option<f64> {
+        if !pos.is_finite() || pos<0.0 || (duration>0.0 && pos>duration+1.0) {return None;}
+        if let Some((old,at))=self.previous_track {
+            let elapsed=now.saturating_duration_since(at).as_secs_f64();
+            if pos>2.0 && (old-1.0..=old+elapsed+2.0).contains(&pos) {return None;}
+        }
+        self.previous_track=None;
+        self.position=Some(pos);
+        Some(pos)
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn kugou_track_change_rejects_the_previous_timeline_and_accepts_a_new_position() {
+    let now=std::time::Instant::now();
+    let mut clock=KugouTimeline::default();
+    assert!(clock.begin("第一首","歌手",Some(10),Some(58.0),180.0,now));
+    assert_eq!(clock.fallback(58.0,180.0,now),Some(58.0));
+    assert!(!clock.begin("第二首","歌手",Some(10),Some(58.0),180.0,now));
+    assert_eq!(clock.fallback(59.0,220.0,now),None);
+    assert!(!clock.begin("第二首","歌手",Some(10),Some(58.0),180.0,now));
+    assert_eq!(clock.fallback(0.0,220.0,now),Some(0.0));
+    assert!(clock.begin("第二首","歌手",Some(20),Some(1.0),220.0,now));
+}
+
+#[cfg(windows)]
 fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportControlsSession,artwork:&mut ArtworkCache)->Option<NowPlaying>{
     let props=media_result(||session.TryGetMediaPropertiesAsync())?;
     let title = media_text(props.Title())?;
@@ -496,6 +550,7 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
     let mut duration = 0.0;
     let mut sampled_at=None;
     let mut event_time_ms=None;
+    let mut raw_position=None;
     let mut playback_type=props.PlaybackType().ok().and_then(|kind|kind.Value().ok());
     if let Ok(info) = session.GetPlaybackInfo() {
         let info_type=info.PlaybackType().ok().and_then(|kind|kind.Value().ok());
@@ -510,6 +565,7 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
         sampled_at=Some(std::time::Instant::now());
         if let Ok(p) = tl.Position() {
             position = p.Duration as f64 / 10_000_000.0;
+            raw_position=Some(position);
         }
         // SMTC 只在事件发生时更新 Position；播放中要按 LastUpdatedTime 外推到「现在」。
         if playing {
@@ -535,12 +591,35 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
         }
     }
     if source.to_ascii_lowercase().contains("kugou") {
+        let clock=&mut artwork.kugou_timeline;
+        let now=std::time::Instant::now();
+        let fresh=clock.begin(&title,&artist,event_time_ms,raw_position,duration,now);
+        if !fresh {duration=0.0;event_time_ms=None;}
+        has_position=fresh && duration>0.0 && raw_position.is_some_and(|p|
+            (0.0..=duration).contains(&p) && (p>0.0 || event_time_ms.is_some()));
         if let Some((singer,total))=artwork.kugou.get(&title,&artist,duration<=0.0) {
             artist=singer;
             if duration<=0.0{duration=total;}
         }
-        if let Some(current)=netease_timeline::kugou_position(playing) {
-            position=current;sampled_at=Some(std::time::Instant::now());has_position=true;
+        if has_position {
+            position=position.min(duration);
+            clock.position=Some(position);
+            clock.previous_track=None;
+        } else {
+            let accessible=match clock.accessible {
+                Some((at,reading)) if now.saturating_duration_since(at)<Duration::from_secs(if reading.is_some(){1}else{5})=>reading,
+                _=>{
+                    let reading=player_seek::kugou_progress(duration,None);
+                    clock.accessible=Some((now,reading));
+                    reading
+                }
+            };
+            if let Some((_,total))=accessible {duration=total;}
+            let reading=accessible.map(|(pos,_)|pos).or_else(||netease_timeline::kugou_position(playing))
+                .and_then(|pos|clock.fallback(pos,duration,now));
+            position=reading.unwrap_or(0.0);
+            has_position=reading.is_some();
+            sampled_at=reading.map(|_|std::time::Instant::now());
         }
     }
     let mut album=media_text(props.AlbumTitle())?;
@@ -657,12 +736,7 @@ pub fn seek(seconds:f64,source:&str)->bool {
     static LOCK:Mutex<()>=Mutex::new(());
     let Ok(_lock)=LOCK.lock()else{return false;};
     if source.eq_ignore_ascii_case("kwmusic.exe"){return kuwo::seek(seconds);}
-    if matches!(source.to_ascii_lowercase().as_str(),"kugou"|"kugou.exe") {
-        let native=kugou_control::seek(seconds);
-        music_log::state("酷狗跳转",if native{"本机接口可用"}else{"本机接口不可用，改用系统跳转"});
-        music_compat::set("KuGou.exe",music_compat::Item::Seek,if native{music_compat::Support::Ok}else{music_compat::Support::Unavailable("本机跳转接口不可用（较旧版本），改用系统跳转".into())});
-        if native{return true;}
-    }
+    let kugou=matches!(source.to_ascii_lowercase().as_str(),"kugou"|"kugou.exe");
     let _apartment=init_winrt();
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
     let session=media_result(Manager::RequestAsync).and_then(|mgr|mgr.GetSessions().ok())
@@ -679,7 +753,28 @@ pub fn seek(seconds:f64,source:&str)->bool {
         .and_then(|c|c.IsPlaybackPositionEnabled().ok()).unwrap_or(false);
     let paused_qq=native && session.as_ref().and_then(|s|s.GetPlaybackInfo().ok())
         .and_then(|info|info.PlaybackStatus().ok()).is_some_and(|status|status!=windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-    let accepted=(!native || enabled) && session.as_ref().and_then(|s|media_result(||s.TryChangePlaybackPositionAsync((target*10_000_000.0)as i64)))==Some(true);
+    let accepted=(!(native || kugou) || enabled) && session.as_ref().and_then(|s|media_result(||s.TryChangePlaybackPositionAsync((target*10_000_000.0)as i64)))==Some(true);
+    if kugou {
+        let arrived=|include_ui:bool| {
+            let start=std::time::Instant::now();
+            loop {
+                let reported=timeline().filter(|(_,total)|*total>0.0 && (duration<=0.0 || (*total-duration).abs()<1.5));
+                let elapsed=start.elapsed().as_secs_f64();
+                if reported.is_some_and(|(pos,_)|seek_arrived(pos,target,elapsed)) {return true;}
+                if include_ui && player_seek::kugou_progress(duration,None).is_some_and(|(pos,_)|seek_arrived(pos,target,elapsed)) {return true;}
+                if start.elapsed()>=Duration::from_millis(650) {return false;}
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        let outcome=if accepted && arrived(false) {Some("系统进度已确认")}
+            else if player_seek::kugou_progress(duration,Some(target)).is_some() && arrived(true) {Some("播放器滑块已确认")}
+            else if kugou_control::seek(target) {Some("播放器本机接口已受理")}
+            else {None};
+        music_log::state("酷狗跳转",outcome.unwrap_or("播放器未确认跳转"));
+        music_compat::set("KuGou.exe",music_compat::Item::Seek,if outcome.is_some(){music_compat::Support::Ok}
+            else{music_compat::Support::Unavailable("播放器未确认目标位置".into())});
+        return outcome.is_some();
+    }
     if !native{return accepted;}
     // 依次尝试：系统接口 → QQ 音乐自带的 /seekto 命令 → 点击界面进度条（旧版）。每一级都回读位置确认。
     for stage in 0..3 {

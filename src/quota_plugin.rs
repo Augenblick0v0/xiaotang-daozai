@@ -3,6 +3,7 @@
 const MAX_TIMESTAMP: i64 = 253_402_300_799;
 const MAX_PERIOD_SECONDS: i64 = 366 * 24 * 60 * 60;
 const MAX_AMOUNT: f64 = 1_000_000_000_000_000.0;
+pub(crate) const MAX_WINDOWS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,7 +27,7 @@ pub(crate) struct PluginQuotaWindow {
 
 impl PluginQuota {
     pub(crate) fn valid(&self) -> bool {
-        (1..=3).contains(&self.windows.len())
+        (1..=MAX_WINDOWS).contains(&self.windows.len())
             && self.expires_at.is_none_or(valid_timestamp)
             && self.windows.iter().all(PluginQuotaWindow::valid)
     }
@@ -165,11 +166,13 @@ mod tests {
             assert!(!quota.valid(), "{quota:?}");
         }
         let window = json!({"label":"本周","remaining_pct":35});
-        let quota: PluginQuota = serde_json::from_value(json!({
-            "windows":[window.clone(),window.clone(),window.clone(),window.clone()]
-        }))
-        .unwrap();
-        assert!(!quota.valid());
+        for (windows, valid) in [(4, true), (5, false)] {
+            let quota: PluginQuota = serde_json::from_value(json!({
+                "windows": vec![window.clone(); windows]
+            }))
+            .unwrap();
+            assert_eq!(quota.valid(), valid);
+        }
         let quota: PluginQuota = serde_json::from_value(json!({
             "windows":[window], "expires_at": -1
         }))

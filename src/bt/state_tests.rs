@@ -68,7 +68,9 @@ fn phone_records_stay_out_of_wireless_devices_and_battery_targets() {
 
 #[test]
 fn fresh_gatt_wins_cached_pnp_and_zero_is_valid(){
-    let now=Instant::now();let mut state=State::default();state.discover(vec![endpoint("ble","AABBCCDDEE01",None)],now);
+    let now=Instant::now();let mut state=State::default();
+    let mut ble=endpoint("ble","AABBCCDDEE01",None);ble.ble=true;
+    state.discover(vec![ble],now);
     let t=state.targets().remove(0);
     state.ingest(sample(&t.key,t.session,BatterySource::Gatt,0,now));
     state.ingest(sample(&t.key,t.session,BatterySource::Windows,90,now+Duration::from_secs(1)));
@@ -81,8 +83,31 @@ fn fresh_gatt_wins_cached_pnp_and_zero_is_valid(){
 }
 
 #[test]
+fn release_feedback_classic_battery_ignores_old_and_late_ble_samples() {
+    let now = Instant::now();
+    let classic = endpoint("classic", "AABBCCDDEE01", None);
+    let mut ble = endpoint("ble", "AABBCCDDEE01", None);
+    ble.ble = true;
+    let mut state = State::default();
+    state.discover(vec![classic.clone(), ble], now);
+    let target = state.targets().remove(0);
+    state.ingest(sample(&target.key, target.session, BatterySource::Gatt, 100, now));
+    state.ingest(sample(&target.key, target.session, BatterySource::Windows, 90, now));
+    assert_eq!(state.devices(now)[0].battery, Some(100));
+
+    let later = now + Duration::from_secs(5);
+    state.discover(vec![classic], later);
+    assert_eq!(state.devices(later)[0].battery, Some(90));
+    let late_sample = later + Duration::from_secs(1);
+    state.ingest(sample(&target.key, target.session, BatterySource::Gatt, 100, late_sample));
+    assert_eq!(state.devices(late_sample)[0].battery, Some(90));
+}
+
+#[test]
 fn late_samples_cannot_overwrite_newer_samples_or_reconnected_devices(){
-    let now=Instant::now();let mut state=State::default();let endpoints=vec![endpoint("ble","AABBCCDDEE01",None)];
+    let now=Instant::now();let mut state=State::default();
+    let mut ble=endpoint("ble","AABBCCDDEE01",None);ble.ble=true;
+    let endpoints=vec![ble];
     state.discover(endpoints.clone(),now);let old=state.targets().remove(0);
     state.ingest(sample(&old.key,old.session,BatterySource::Gatt,70,now+Duration::from_secs(2)));
     state.ingest(sample(&old.key,old.session,BatterySource::Gatt,80,now));

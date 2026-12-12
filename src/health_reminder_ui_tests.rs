@@ -36,6 +36,36 @@ fn health_reminders_wait_without_repeating_or_advancing_timers(){
 }
 
 #[test]
+fn release_feedback_health_alerts_fire_after_global_mute_is_lifted() {
+    use crate::app::Cmd;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.notifications = false;
+    h.app.settings.system_notify = true;
+    h.app.settings.lunch_rest = false;
+    h.app.settings.water_start = 0;
+    h.app.settings.water_end = 0;
+    h.frame(vec![]);
+    h.app.water.remind = true;
+    h.app.settings.sit_remind = true;
+    h.t += 61.0 * 60.0;
+    h.cmds.clear();
+    h.frame(vec![]);
+    assert_eq!(h.app.health_pending, [false, false], "静音时不能提前消耗到点提醒");
+    assert!(h.app.health_badges().is_empty());
+    assert!(!h.cmds.iter().any(|cmd| matches!(cmd, Cmd::Notify(..))));
+
+    h.app.settings.notifications = true;
+    h.frame(vec![]);
+    assert_eq!(h.app.health_pending, [true, true]);
+    for kind in crate::extras::HealthReminder::ALL {
+        assert!(h.cmds.iter().any(|cmd| matches!(cmd, Cmd::Notify(title, ..) if title == kind.title())));
+    }
+    assert!(h.app.notice.as_ref().is_some_and(|notice| notice.health().is_some()));
+}
+
+#[test]
 fn health_badges_confirm_independently_and_do_not_record_water(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=due();
     click_badge(&mut h,"water");

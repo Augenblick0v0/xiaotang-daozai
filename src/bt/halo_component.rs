@@ -18,7 +18,7 @@ const MAX_SIZE: u64 = 96 * 1024 * 1024;
 const RECEIPT: &str = "component.json";
 const CHOICE: &str = "enabled";
 const TEST_FEED: &str = "wireless-battery-test.json";
-const BUNDLED_VERSION: &str = "1.19.7";
+const BUNDLED_VERSION: &str = "1.19.14";
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
@@ -479,28 +479,40 @@ fn prepare_component(
     if let Some((path, version)) = test_component(cancel)? {
         return Ok(Prepared::existing(path, version));
     }
-    let bundled = bundled_asset();
+    let bundled = bundled_asset().zip(component_version(BUNDLED_VERSION));
     if refresh {
-        let minimum = bundled.and_then(|_| component_version(BUNDLED_VERSION));
-        if let Some(online) = download(directory, cancel, minimum)? {
+        if let Some(online) = download(directory, cancel, bundled.map(|(_, version)| version))? {
             return Ok(online);
         }
     }
-    cached(directory, cancel).map(|(path, version)| Prepared::existing(path, version)).or_else(|error| {
-        if let Some(bytes) = bundled {
-            let package = Package {
-                url: String::new(),
-                size: bytes.len() as u64,
-                hash: ring::digest::digest(&ring::digest::SHA256, bytes)
-                    .as_ref().iter().map(|byte| format!("{byte:02x}")).collect(),
-            };
-            prepare(directory, package, component_version(BUNDLED_VERSION), cancel, bytes)
-        } else if allow_download && !cancel.load(Ordering::Relaxed) {
+    prepare_local_component(directory, cancel, bundled).or_else(|error| {
+        if bundled.is_none() && allow_download && !cancel.load(Ordering::Relaxed) {
             download(directory, cancel, None)?.ok_or(error)
         } else {
             Err(error)
         }
     })
+}
+
+fn prepare_local_component(
+    directory: &Path,
+    cancel: &AtomicBool,
+    bundled: Option<(&[u8], ComponentVersion)>,
+) -> Result<Prepared, String> {
+    let installed = cached(directory, cancel).map(|(path, version)| Prepared::existing(path, version));
+    let Some((bytes, version)) = bundled else { return installed; };
+    // 保留经过校验的较新版本，也保留版本未知的旧安装。
+    if installed.as_ref().is_ok_and(|cached| cached.version.is_none_or(|cached| cached >= version)) {
+        return installed;
+    }
+    let package = Package {
+        url: String::new(),
+        size: bytes.len() as u64,
+        hash: ring::digest::digest(&ring::digest::SHA256, bytes)
+            .as_ref().iter().map(|byte| format!("{byte:02x}")).collect(),
+    };
+    prepare(directory, package, Some(version), cancel, bytes)
+        .or_else(|error| installed.map_err(|_| error))
 }
 
 fn test_component(cancel: &AtomicBool) -> Result<Option<(PathBuf, Option<ComponentVersion>)>, String> {
@@ -630,6 +642,23 @@ fn prepare(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn upgrades_an_older_wireless_cache_from_the_bundle_without_network() {
+        let directory = std::env::temp_dir().join(format!(
+            "daozai-bundled-halo-{}-{}", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
+        ));
+        let cancel = AtomicBool::new(false);
+        let install = |bytes: &[u8], version| prepare_local_component(&directory, &cancel, Some((bytes, version)))
+            .unwrap().install(&directory).unwrap();
+        let (old, _) = install(b"old", [1, 19, 10]);
+        let (new, version) = install(b"new", [1, 19, 14]);
+        assert_ne!(old, new);
+        assert_eq!(version, Some([1, 19, 14]));
+        assert_eq!(fs::read(&new).unwrap(), b"new");
+        let (path, version) = install(b"older bundle", [1, 19, 12]);
+        assert_eq!((path, version), (new, Some([1, 19, 14])));
+    }
 
     #[test]
     fn airpods_enhancement_requires_both_plugin_and_enhancement_switches() {
