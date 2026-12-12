@@ -57,7 +57,7 @@ fn native_icon_kind(protocol: BatteryProtocol, id: &str) -> Option<DeviceKind> {
     match protocol {
         CompXKeyboard => Some(DeviceKind::Keyboard),
         Haute4ds => Some(DeviceKind::Gamepad),
-        InphicIn10 | EndgameXm2we | MouseFeature83 | Vaxee4k | MchoseM7Ultra | MchoseA5ProMax
+        InphicIn10 | EndgameXm2we | MouseFeature83 | Vaxee4k | MchoseM7Ultra | MchoseA5ProMax | MchoseA5Ultra
         | AlienwareAw610m => {
             Some(DeviceKind::Mouse)
         }
@@ -287,6 +287,19 @@ mod tests {
         assert_eq!(devices[0].battery, None);
         battery.sync(&devices, None, now, false);
         assert!(battery.targets.is_empty());
+    }
+
+    #[test]
+    fn mchose_mouse_and_keyboard_report_independent_levels_without_a_plugin() {
+        for (hardware, level, icon) in [
+            ("VID_3837&PID_100C", 80, DeviceKind::Mouse),
+            ("VID_41E4&PID_2001", 76, DeviceKind::Keyboard),
+        ] {
+            let device = native_receiver_fixture(hardware, level);
+            assert_eq!(device.icon_kind(), icon);
+            assert_eq!(device.battery, Some(level));
+            assert_eq!(device.reading.unwrap().source, BatterySource::UsbReceiver);
+        }
     }
 
     #[test]

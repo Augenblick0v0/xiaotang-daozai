@@ -25,6 +25,7 @@ pub(super) enum BatteryProtocol {
     Vaxee4k,
     MchoseM7Ultra,
     MchoseA5ProMax,
+    MchoseA5Ultra,
     Haute4ds,
     AlienwareAw610m,
 }
@@ -139,6 +140,7 @@ impl ReceiverTable {
                 Some("mouse-feature-83") => Some(BatteryProtocol::MouseFeature83),
                 Some("vaxee-4k") => Some(BatteryProtocol::Vaxee4k),
                 Some("mchose-m7-ultra") => Some(BatteryProtocol::MchoseM7Ultra),
+                Some("mchose-a5-ultra") if (vid, pid) == (0x3837, 0x100c) => Some(BatteryProtocol::MchoseA5Ultra),
                 Some("mchose-a5-pro-max") => Some(BatteryProtocol::MchoseA5ProMax),
                 Some("alienware-aw610m") => Some(BatteryProtocol::AlienwareAw610m),
                 Some(id)

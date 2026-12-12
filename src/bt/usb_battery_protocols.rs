@@ -48,6 +48,7 @@ pub(super) fn read(instance: &str, protocol: BatteryProtocol) -> Option<(u8, Opt
         BatteryProtocol::MouseFeature83 => feature_mice::read_report_83(instance),
         BatteryProtocol::Vaxee4k => feature_mice::read_vaxee(instance),
         BatteryProtocol::MchoseM7Ultra => mchose::read_m7_ultra(instance),
+        BatteryProtocol::MchoseA5Ultra => mchose::read_a5_ultra(instance),
         BatteryProtocol::MchoseA5ProMax => mchose::read_a5_pro_max(instance),
         BatteryProtocol::AlienwareAw610m => aw610m::read(instance),
         BatteryProtocol::Haute4ds => {
