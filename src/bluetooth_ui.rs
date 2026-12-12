@@ -321,7 +321,9 @@ impl App {
             }
             let old=fx.last_level;
             let old_band=band(fx.band_level);
-            if old!=Some((r.source,r.percent)) {
+            // 充电时抑制的低电量提醒，拔线时即使百分比没变也要重新判断。
+            let unplugged = was.is_some_and(|report| report.charging) && r.charging == Some(false);
+            if old!=Some((r.source,r.percent)) || unplugged {
                 // 换来源时容忍两个百分点的偏差，百分比仍展示原值。
                 let hold=old.is_some_and(|(source,_)|source!=r.source&&fx.band_level.abs_diff(r.percent)<=2);
                 if !hold {fx.band_level=r.percent;}
@@ -330,7 +332,7 @@ impl App {
                     fx.morph=Some((from,now));fx.morph_from_band=old_band;
                 }
                 fx.last_level=Some((r.source,r.percent));
-                if !charging(device,Some(fx))&&new_band<2&&(old.is_none()||new_band<old_band) {
+                if !charging(device,Some(fx))&&new_band<2&&(old.is_none()||new_band<old_band||unplugged) {
                     fx.nudge=Some(now);
                     events.push(if new_band==0 {"电量即将耗尽，请尽快充电"} else {"电量偏低"});
                 }
@@ -355,7 +357,7 @@ impl App {
         self.enqueue_alert(crate::extras::Alert{
             source:crate::extras::AlertSource::Internal,title:"蓝牙设备".into(),
             body:format!("{} · {event} · {}",device.name,battery_percent(level,device.reading.as_ref())),page:BLUETOOTH_PAGE,at:self.t,duration:2.6,
-            bluetooth:Some((device.kind,true)),meeting:None,unread:None,download:None,        },false);
+            bluetooth:Some((device.icon_kind(),true)),meeting:None,unread:None,download:None,        },false);
     }
 
     /// 常驻候选：自动模式取有电量读数的设备，自定义只取勾选的；按电量从低到高，最多两台。

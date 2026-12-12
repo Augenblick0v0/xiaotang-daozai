@@ -414,6 +414,82 @@ fn ring_only_resident_shows_numbers_for_low_or_charging(){
     assert!(texts(&h).iter().any(|s|s=="82%"));assert!(h.app.wireless_bar_width()>narrow);
 }
 
+#[cfg(windows)]
+#[test]
+fn mchose_low_battery_alerts_are_independent_and_reach_the_island() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.bluetooth_notifications = false;
+    h.app.settings.bluetooth_battery_notifications = true;
+    h.app.settings.show_bluetooth = false;
+    h.receivers = vec![
+        crate::bt::native_receiver_fixture("VID_3837&PID_100C", 20),
+        crate::bt::native_receiver_fixture("VID_41E4&PID_2001", 20),
+    ];
+    let count = |h: &H, text: &str| h.app.history.iter().filter(|a| a.body.contains(text)).count();
+    h.frame(vec![]);
+    assert_eq!(count(&h, "电量偏低"), 0);
+    for d in &mut h.receivers { set_level(d, 19); }
+    h.frame(vec![]);
+    for (d, kind) in h.receivers.iter().zip([DeviceKind::Mouse, DeviceKind::Keyboard]) {
+        let body = format!("{} · 电量偏低 · 19%", d.name);
+        assert!(h.app.notice.iter().chain(h.app.alerts.iter()).any(|a|
+            a.body == body && a.bluetooth == Some((kind, true)) && a.page == BLUETOOTH_PAGE));
+    }
+    assert!(h.app.notice.as_ref().is_some_and(|a| a.body.contains("电量偏低")));
+    for level in [20, 19, 10] {
+        set_level(&mut h.receivers[0], level);
+        h.t += 1.0;
+        h.frame(vec![]);
+    }
+    assert_eq!(count(&h, "电量偏低"), 2);
+    assert_eq!(count(&h, "即将耗尽"), 0);
+    for level in [9, 8, 9] {
+        set_level(&mut h.receivers[0], level);
+        h.frame(vec![]);
+    }
+    assert_eq!(count(&h, "即将耗尽"), 1);
+    h.t += 601.0;
+    h.frame(vec![]);
+    assert_eq!(count(&h, "即将耗尽"), 1);
+    for level in [20, 19] {
+        set_level(&mut h.receivers[0], level);
+        h.frame(vec![]);
+    }
+    assert_eq!(count(&h, "电量偏低"), 3);
+}
+
+#[cfg(windows)]
+#[test]
+fn mchose_low_battery_requires_fresh_unplugged_reading_and_enabled_alerts() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.bluetooth_battery_notifications = true;
+    let mut keyboard = crate::bt::native_receiver_fixture("VID_41E4&PID_2001", 8);
+    let warned = |h: &H| h.app.history.iter().any(|a| a.body.contains("即将耗尽"));
+    keyboard.connected = false;
+    h.receivers = vec![keyboard.clone()];
+    h.frame(vec![]);
+    assert!(!warned(&h));
+    keyboard.connected = true;
+    h.receivers[0] = keyboard.clone();
+    h.receivers[0].reading.as_mut().unwrap().observed -= crate::bt::FRESH_FOR + std::time::Duration::from_secs(1);
+    h.frame(vec![]);
+    assert!(!warned(&h));
+    h.receivers[0] = keyboard.clone();
+    h.receivers[0].reading.as_mut().unwrap().charging = Some(true);
+    h.frame(vec![]);
+    assert!(!warned(&h));
+    h.receivers[0] = keyboard;
+    h.frame(vec![]);
+    assert!(warned(&h));
+    h.app.settings.bluetooth_battery_notifications = false;
+    h.receivers.push(crate::bt::native_receiver_fixture("VID_3837&PID_100C", 15));
+    h.frame(vec![]);
+    assert!(!h.app.history.iter().any(|a| a.body.contains("电量偏低")));
+    assert!(!h.app.alerts.iter().chain(h.app.notice.iter()).any(|a| a.page == BLUETOOTH_PAGE));
+}
+
 #[test]
 fn battery_events_notify_once_and_respect_setting(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.bt=fixture();h.app.settings.bluetooth_notifications=false;
