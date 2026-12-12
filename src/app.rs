@@ -2181,11 +2181,13 @@ impl App {
     /// v0.5.4：把系统音量与蓝牙设备状态同步进界面；只在连接/断开时提示一次。
     fn sync_device(&mut self, env: &Env) {
         if !(self.open&&self.page==BLUETOOTH_PAGE) {self.wireless_enter_at=None;}
-        self.track_wireless_changes(&env.bt);
-        self.wireless_devices=env.bt.clone();
+        // 两种来源合并后只跟踪一次，避免清掉另一组设备的上次读数和动效。
+        let mut wireless = env.bt.clone();
         if self.module_on(BLUETOOTH_PAGE) {
-            self.wireless_devices.extend(env.receivers.iter().cloned());
+            wireless.extend(env.receivers.iter().cloned());
         }
+        self.track_wireless_changes(&wireless);
+        self.wireless_devices = wireless;
         if self.wireless_focus.as_ref().is_some_and(|id|!self.wireless_devices.iter().any(|d|&d.id==id)) {
             self.wireless_focus=None;
         }

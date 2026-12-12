@@ -1888,7 +1888,39 @@ mod trash_tests {
     }
 }
 
+// 验收包手动诊断：使用与无线设备页相同的采集服务，输出到调用者的标准输出。
+// 不上报设备地址、序列号或历史记录，不打开 GUI，也不修改设置。
+#[cfg(windows)]
+fn wireless_snapshot() -> std::process::ExitCode {
+    use daozai::bt;
+    use std::time::{Duration, Instant};
+    let store = bt::compat::Store::default();
+    let bluetooth = bt::spawn(store.clone());
+    let receivers = bt::spawn_receivers(store, || {});
+    let mut devices = [None, None];
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(6) {
+        for (i, service) in [&bluetooth, &receivers].iter().enumerate() {
+            while let Ok(snapshot) = service.rx.try_recv() { devices[i] = Some(snapshot); }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for (source, snapshot) in ["bluetooth", "usb"].into_iter().zip(devices) {
+        let Some(snapshot) = snapshot else { return std::process::ExitCode::FAILURE; };
+        let rows: Vec<_> = snapshot.iter().map(|d| serde_json::json!({
+            "name": d.name, "connected": d.connected, "battery": d.battery,
+            "charging": d.reading.as_ref().and_then(|r| r.charging),
+        })).collect();
+        println!("{}", serde_json::json!({"source": source, "devices": rows}));
+    }
+    std::process::ExitCode::SUCCESS
+}
+
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if option_env!("DAOZAI_TEST_BUILD").is_some() && std::env::args_os().nth(1).is_some_and(|arg| arg == "--wireless-snapshot") {
+        return wireless_snapshot();
+    }
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
         return match daozai::mcp::run_stdio() {
